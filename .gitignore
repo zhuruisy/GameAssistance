@@ -21,3 +21,6 @@ Desktop.ini
 .venv/
 __pycache__/
 *.pyc
+
+# Captured screenshots (may show private content)
+captures/

@@ -110,12 +110,11 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
-Still open, to be decided with the user when each is first needed: the capture
-library, the AI models, the text-to-speech provider, the UI component
-libraries, and the protocol between frontend and backend. Candidates found in
-research so far, none of them decided:
+Still open, to be decided with the user when each is first needed: the AI
+models, the text-to-speech provider, the UI component libraries, and the
+protocol between frontend and backend. Candidates found in research so far,
+none of them decided:
 
-- Capture: `windows-capture` (Python package).
 - UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
   markdown, Motion for animation.
 - Frontend-to-backend streaming: the Vercel AI SDK stream protocol over SSE,
@@ -123,6 +122,9 @@ research so far, none of them decided:
 
 Decided on 2026-11-28 for the first version:
 
+- Capture uses `windows-capture` (Python package), a wrapper around the
+  Windows Graphics Capture API. Confirmed on 2026-11-28 by capturing The
+  Bazaar in maximized windowed mode, the only display mode tested.
 - The first model provider is Google (Gemini), called through Google's
   official SDK directly. No agent framework yet: ADK and the others come
   later as alternative engines.
@@ -141,5 +143,10 @@ yet. Start it with:
 
     uv --directory backend run uvicorn app.main:app --reload
 
-The next step is to capture one frame of a game window, send it to a model,
-and get a streamed reply. Record further decisions here as they are made.
+`backend/app/capture.py` saves one frame of a window as a PNG in
+`backend/captures/`, which git ignores. Run it with part of the window title:
+
+    uv --directory backend run python -m app.capture "<part of the window title>"
+
+The next step is task 003: shrink a frame and compress it to JPEG. Record
+further decisions here as they are made.
