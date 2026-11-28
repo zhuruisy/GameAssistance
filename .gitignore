@@ -1,0 +1,12 @@
+# Secrets (API keys and similar)
+.env
+.env.*
+!.env.example
+
+# Personal Claude Code settings
+.claude/settings.local.json
+
+# Operating system clutter
+Thumbs.db
+Desktop.ini
+.DS_Store
