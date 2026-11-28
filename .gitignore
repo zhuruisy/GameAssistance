@@ -10,3 +10,8 @@
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Python
+.venv/
+__pycache__/
+*.pyc

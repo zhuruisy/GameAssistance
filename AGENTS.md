@@ -74,6 +74,14 @@ is mostly Chinese.
 Commit messages carry no Claude or AI attribution: no `Co-Authored-By` line
 and no "Generated with" line. Commits should read exactly like the user's own.
 
+## Secrets
+
+Secrets such as API keys live in `.env` at the repository root, which git
+ignores. `.env.example` is the committed template: it lists the variable names
+with empty values. When code first needs a new secret, add its name to
+`.env.example`. Never commit `.env`, print its contents, or copy its values
+anywhere.
+
 ## Tech stack
 
 Decided on 2026-11-28. Three layers, built in this order:
@@ -82,11 +90,17 @@ Decided on 2026-11-28. Three layers, built in this order:
    model calls and voice. Python was chosen because the agent frameworks the
    user wants to try (LangChain / LangGraph, Google ADK, OpenAI Agents SDK)
    are all first-class in Python. Keep the agent framework swappable.
+   It lives in `backend/`, is managed with uv, and pins Python 3.12 in
+   `backend/.python-version`. 3.12 was the only version supported by the
+   latest release of every library under consideration on 2026-11-28.
 2. **React + TypeScript frontend** — the chat interface. Chosen for its
    ready-made libraries for streaming chat, animation and component effects.
    It runs in the browser during development.
 3. **Tauri shell** — added last, and only when a standalone desktop window is
    needed.
+
+The frontend will live in `frontend/`, and the Tauri shell in
+`frontend/src-tauri/`.
 
 Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
@@ -105,6 +119,10 @@ research so far, none of them decided:
 
 ## Current status
 
-The tech stack is decided and no code has been written yet. The next step is
-the Python backend: capture one frame of a game window, send it to a model,
+The backend skeleton exists and the server starts, but it has no endpoints
+yet. Start it with:
+
+    uv --directory backend run uvicorn app.main:app --reload
+
+The next step is to capture one frame of a game window, send it to a model,
 and get a streamed reply. Record further decisions here as they are made.

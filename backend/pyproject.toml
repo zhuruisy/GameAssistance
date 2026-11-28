@@ -1,0 +1,9 @@
+[project]
+name = "game-assistance-backend"
+version = "0.1.0"
+description = "GameAssistance backend: capture, agents and voice"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "uvicorn>=0.54.0",
+]
