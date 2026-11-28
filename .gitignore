@@ -9,6 +9,9 @@
 # Local task files for agents (may contain sensitive notes)
 tasks/
 
+# Editor settings
+.vscode/
+
 # Operating system clutter
 Thumbs.db
 Desktop.ini

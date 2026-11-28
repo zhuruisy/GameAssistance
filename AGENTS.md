@@ -121,6 +121,19 @@ research so far, none of them decided:
 - Frontend-to-backend streaming: the Vercel AI SDK stream protocol over SSE,
   or AG-UI.
 
+Decided on 2026-11-28 for the first version:
+
+- The first model provider is Google (Gemini), called through Google's
+  official SDK directly. No agent framework yet: ADK and the others come
+  later as alternative engines.
+- The first working version is timed proactive commentary: the assistant
+  looks at the game on a timer and comments on its own. Answering the user's
+  questions comes after that.
+
+The planned module layout and the step-by-step task list are in
+`tasks/roadmap.md`, a local file that git ignores. Read it before working on
+the backend.
+
 ## Current status
 
 The backend skeleton exists and the server starts, but it has no endpoints
