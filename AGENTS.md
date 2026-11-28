@@ -15,26 +15,96 @@ and then talks back to you. What it says can be:
   such as telling you that you did really well.
 - **Normal conversation** — just chatting, with the game as shared context.
 
+In technical terms: capture the game window, gather information from it, pass
+that information to one or more AI models, and deliver the result as text or
+voice.
+
 That is the big picture and the ideal end state. How to get there is still open.
+
+## What the interface should be like
+
+The assistant needs a desktop interface, not only a terminal.
+
+- **Light.** It runs next to a game while capturing the screen, so it must not
+  take much memory or compete with the game.
+- **Works well with agent frameworks.** Streaming answers and agent activity
+  should be easy to show.
+- **Feels like the Claude Code extension in VS Code.** A small chat panel with
+  tasteful animation and text effects: not complicated, not bare.
+- **No overlay for now.** Showing information on top of the game is set aside
+  as scope creep. Do not design for it or let it influence technical choices
+  until the user brings it back.
 
 ## The nature of this project
 
 This is a side project. Much of the functionality is experimental, and learning
-along the way is part of the point. Expectations are modest:
+along the way is part of the point.
 
-- Prefer the simplest thing that works over a polished or general solution.
+- Because it is a side project, the user is deliberately handing over more
+  control than usual so the tech stack can be ambitious. Languages and tools
+  the user has never used are welcome when they are the right fit. Do not
+  steer away from an option only because it is harder to learn.
+- Use existing libraries, frameworks and tools wherever they exist. Do not
+  reinvent the wheel.
+- Within the chosen stack, prefer the simplest approach that works.
 - It is fine to try something, find out it does not work, and throw it away.
 - Take small steps so each one is easy to understand and easy to undo.
 
 ## How we work together
 
 - The agent writes most of the code in this project.
-- After every change, the agent explains **where** the change was made (which
-  files and which parts) and **how** it works, so the user learns as the
-  project grows. Do not leave changes unexplained.
+- After every small piece of work, the agent explains **where** the change was
+  made (which files and which parts), **how** it works, and **why** it works.
+  That includes how the language or framework itself behaves and why it is
+  designed that way, because the user is learning the stack as the project
+  grows. Do not leave changes unexplained.
+
+## Language
+
+The user writes in either Chinese or English. Think and work in whichever
+language gives the best result, but always write the final reply in Chinese,
+whichever language the user wrote in.
+
+The reply does not have to be pure Chinese. Keep technical terms, names and
+short explanations in English where English is clearer, as long as the reply
+is mostly Chinese.
+
+## Git
+
+Commit messages carry no Claude or AI attribution: no `Co-Authored-By` line
+and no "Generated with" line. Commits should read exactly like the user's own.
+
+## Tech stack
+
+Decided on 2026-11-28. Three layers, built in this order:
+
+1. **Python backend (FastAPI)** — the brain: screen capture, agent logic,
+   model calls and voice. Python was chosen because the agent frameworks the
+   user wants to try (LangChain / LangGraph, Google ADK, OpenAI Agents SDK)
+   are all first-class in Python. Keep the agent framework swappable.
+2. **React + TypeScript frontend** — the chat interface. Chosen for its
+   ready-made libraries for streaming chat, animation and component effects.
+   It runs in the browser during development.
+3. **Tauri shell** — added last, and only when a standalone desktop window is
+   needed.
+
+Capture, voice and text-to-speech use whichever Python libraries or model
+providers fit best. The text-to-speech provider may differ from the provider
+of the main model, to get a more fitting voice.
+
+Still open, to be decided with the user when each is first needed: the capture
+library, the AI models, the text-to-speech provider, the UI component
+libraries, and the protocol between frontend and backend. Candidates found in
+research so far, none of them decided:
+
+- Capture: `windows-capture` (Python package).
+- UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
+  markdown, Motion for animation.
+- Frontend-to-backend streaming: the Vercel AI SDK stream protocol over SSE,
+  or AG-UI.
 
 ## Current status
 
-Empty scaffold. Nothing technical has been decided yet: not the language, the
-capture method, the AI model, or the interface. Decide these with the user
-before building on them, and record the decisions here as they are made.
+The tech stack is decided and no code has been written yet. The next step is
+the Python backend: capture one frame of a game window, send it to a model,
+and get a streamed reply. Record further decisions here as they are made.
