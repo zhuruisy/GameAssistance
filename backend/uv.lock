@@ -66,6 +66,8 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "numpy" },
+    { name = "opencv-python" },
     { name = "uvicorn" },
     { name = "windows-capture" },
 ]
@@ -73,6 +75,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "opencv-python", specifier = ">=5.1.0.95" },
     { name = "uvicorn", specifier = ">=0.54.0" },
     { name = "windows-capture", specifier = ">=2.0.1" },
 ]

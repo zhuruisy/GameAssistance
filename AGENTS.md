@@ -148,5 +148,12 @@ yet. Start it with:
 
     uv --directory backend run python -m app.capture "<part of the window title>"
 
-The next step is task 003: shrink a frame and compress it to JPEG. Record
-further decisions here as they are made.
+`backend/app/encode.py` shrinks a frame and returns it as JPEG bytes in
+memory. Its defaults (longer side 1280 px, quality 80) are provisional until
+task 005, when a model reads the picture. To compare several sizes on the
+newest capture, run:
+
+    uv --directory backend run python -m app.encode
+
+The next step is task 004: prepare access to the Google API and read the key
+from `.env`. Record further decisions here as they are made.
