@@ -6,6 +6,9 @@
 # Personal Claude Code settings
 .claude/settings.local.json
 
+# Local task files for agents (may contain sensitive notes)
+tasks/
+
 # Operating system clutter
 Thumbs.db
 Desktop.ini

@@ -74,6 +74,10 @@ is mostly Chinese.
 Commit messages carry no Claude or AI attribution: no `Co-Authored-By` line
 and no "Generated with" line. Commits should read exactly like the user's own.
 
+The `tasks/` folder holds task files written for agents, with finished ones
+archived in `tasks/done/`. It is git-ignored because it may contain sensitive
+notes. Never commit it or copy its contents into committed files.
+
 ## Secrets
 
 Secrets such as API keys live in `.env` at the repository root, which git
