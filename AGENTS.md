@@ -125,9 +125,12 @@ Decided on 2026-11-28 for the first version:
 - Capture uses `windows-capture` (Python package), a wrapper around the
   Windows Graphics Capture API. Confirmed on 2026-11-28 by capturing The
   Bazaar in maximized windowed mode, the only display mode tested.
-- The first model provider is Google (Gemini), called through Google's
-  official SDK directly. No agent framework yet: ADK and the others come
-  later as alternative engines.
+- The first model provider is OpenAI, called directly through the official
+  `openai` Python SDK and its Responses API, with the key read from `.env`.
+  This replaced Google (Gemini) on 2026-11-30, because the user had OpenAI
+  API credit that was about to expire. Gemini stays planned as a later
+  engine. No agent framework yet: the OpenAI Agents SDK, ADK and the others
+  come later as alternative engines.
 - The first working version is timed proactive commentary: the assistant
   looks at the game on a timer and comments on its own. Answering the user's
   questions comes after that.
@@ -155,5 +158,12 @@ newest capture, run:
 
     uv --directory backend run python -m app.encode
 
-The next step is task 004: prepare access to the Google API and read the key
-from `.env`. Record further decisions here as they are made.
+`backend/app/config.py` reads settings and secrets from `.env` at the
+repository root. `backend/app/engines/openai_responses.py` talks to OpenAI;
+for now it only sends one short sentence and prints the reply, the time and
+the tokens. To check the connection, run:
+
+    uv --directory backend run python -m app.engines.openai_responses
+
+The next step is task 005: send one JPEG frame to the model with a fixed
+prompt. Record further decisions here as they are made.

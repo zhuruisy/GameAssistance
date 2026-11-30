@@ -6,7 +6,9 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
     "numpy>=2.5.5",
+    "openai>=3.60.0",
     "opencv-python>=5.1.0.95",
+    "pydantic-settings>=2.16.3",
     "uvicorn>=0.54.0",
     "windows-capture>=2.0.1",
 ]
