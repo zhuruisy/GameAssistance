@@ -176,5 +176,16 @@ Both use `OPENAI_MODEL` from `.env` (default `gpt-6-luna`) unless a model
 is given on the command line. When no effort is given, Luna and Terra use
 `none` and the other models use `low`, the fastest setting each accepts.
 
-Task 005 is under way: sending one frame works. Its remaining steps are in
-`tasks/roadmap.md`. Record further decisions here as they are made.
+Experiments that are not part of the assistant itself live in
+`backend/experiments/`. `compare_models.py` there sends the same screenshots
+to several models and writes a Markdown report, with timings, token counts,
+estimated costs and every reply, to `backend/captures/compare-<time>.md`.
+Each combination is sent only once, because a repeated image hits OpenAI's
+prompt cache and looks faster than real use. Add `--help` to see the options:
+
+    uv --directory backend run python -m experiments.compare_models
+
+Task 005 is under way. Sending one frame works, and the first comparison
+narrowed the commentary model to `gpt-6-luna` and `gpt-6.2-sol` (effort
+`low`). The remaining steps are in `tasks/roadmap.md`. Record further
+decisions here as they are made.
