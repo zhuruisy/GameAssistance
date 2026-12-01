@@ -159,11 +159,22 @@ newest capture, run:
     uv --directory backend run python -m app.encode
 
 `backend/app/config.py` reads settings and secrets from `.env` at the
-repository root. `backend/app/engines/openai_responses.py` talks to OpenAI;
-for now it only sends one short sentence and prints the reply, the time and
-the tokens. To check the connection, run:
+repository root. `backend/app/engines/openai_responses.py` talks to OpenAI.
+Its `ask_once` sends one streamed request, with or without one JPEG frame,
+and returns the reply, the timings (time to first token and total) and the
+token counts. When a call fails it raises `EngineError`; only the
+command-line entry point turns that into an exit.
+
+Run it without arguments to check the connection with one short sentence,
+or give it a screenshot to send one frame with a fixed prompt. The image
+path is relative to `backend/`:
 
     uv --directory backend run python -m app.engines.openai_responses
+    uv --directory backend run python -m app.engines.openai_responses captures/<file>.png [model] [effort]
 
-The next step is task 005: send one JPEG frame to the model with a fixed
-prompt. Record further decisions here as they are made.
+Both use `OPENAI_MODEL` from `.env` (default `gpt-6-luna`) unless a model
+is given on the command line. When no effort is given, Luna and Terra use
+`none` and the other models use `low`, the fastest setting each accepts.
+
+Task 005 is under way: sending one frame works. Its remaining steps are in
+`tasks/roadmap.md`. Record further decisions here as they are made.
