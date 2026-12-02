@@ -128,9 +128,12 @@ Decided on 2026-11-28 for the first version:
 - The first model provider is OpenAI, called directly through the official
   `openai` Python SDK and its Responses API, with the key read from `.env`.
   This replaced Google (Gemini) on 2026-11-30, because the user had OpenAI
-  API credit that was about to expire. Gemini stays planned as a later
-  engine. No agent framework yet: the OpenAI Agents SDK, ADK and the others
-  come later as alternative engines.
+  API credit that was about to expire. On 2026-12-02 that credit expired,
+  and Gemini became the engine in use: the official `google-genai` SDK
+  calling the Gemini Developer API (`generate_content`) with a Google AI
+  Studio API key from `.env`. The OpenAI engine stays in the code. No agent
+  framework yet: the OpenAI Agents SDK, ADK and the others come later as
+  alternative engines.
 - The first working version is timed proactive commentary: the assistant
   looks at the game on a timer and comments on its own. Answering the user's
   questions comes after that.
@@ -176,10 +179,29 @@ Both use `OPENAI_MODEL` from `.env` (default `gpt-6-luna`) unless a model
 is given on the command line. When no effort is given, Luna and Terra use
 `none` and the other models use `low`, the fastest setting each accepts.
 
+`backend/app/engines/gemini.py` does the same for Gemini, with the same
+`ask_once`, `ReplyResult` and `EngineError`. For now each engine has its
+own copy of these; they will merge into `engines/base.py`. It reads
+`GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and
+uses the lowest thinking level each model accepts. An image costs a fixed
+number of tokens set by `--resolution`, not by its pixel size: on
+`gemini-3.5-flash-lite`, the server default was 1100 tokens and `low` was
+264. Run it without arguments to check the connection, with
+`--list-models` to see which models the key can call, or with a
+screenshot. Add `--help` to see the options:
+
+    uv --directory backend run python -m app.engines.gemini
+    uv --directory backend run python -m app.engines.gemini --list-models
+    uv --directory backend run python -m app.engines.gemini captures/<file>.png
+
+Both keys are optional in `config.py`, so either engine runs without the
+other's key. The engine that needs a key reports it when it is missing.
+
 Experiments that are not part of the assistant itself live in
-`backend/experiments/`. `compare_models.py` there sends the same screenshots
-to several models and writes a Markdown report, with timings, token counts,
-estimated costs and every reply, to `backend/captures/compare-<time>.md`.
+`backend/experiments/`. `compare_models.py` there (OpenAI models only, for
+now) sends the same screenshots to several models and writes a Markdown
+report, with timings, token counts, estimated costs and every reply, to
+`backend/captures/compare-<time>.md`.
 Each combination is sent only once, because a repeated image hits OpenAI's
 prompt cache and looks faster than real use. Add `--help` to see the options:
 

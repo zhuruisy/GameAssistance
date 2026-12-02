@@ -39,6 +39,7 @@ from app.engines.openai_responses import (
     ImageDetail,
     ReasoningEffort,
     ReplyResult,
+    api_key_from,
     ask_once,
     create_client,
     default_effort_for,
@@ -299,7 +300,7 @@ def main() -> None:
     ]
 
     settings = load_settings()
-    client = create_client(settings.openai_api_key.get_secret_value())
+    client = create_client(api_key_from(settings))
 
     all_calls = baselines + image_calls
     print(f"{len(baselines)} text-only calls, then {len(image_calls)} image calls.")

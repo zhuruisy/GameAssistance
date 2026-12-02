@@ -12,7 +12,7 @@ from typing import Literal
 import openai
 from openai import OpenAI
 
-from app.config import load_settings
+from app.config import Settings, load_settings
 
 ImageDetail = Literal["low", "high", "auto", "original"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -49,6 +49,13 @@ class ReplyResult:
 def create_client(api_key: str) -> OpenAI:
     """Return an OpenAI client that uses ``api_key``."""
     return OpenAI(api_key=api_key)
+
+
+def api_key_from(settings: Settings) -> str:
+    """Return the OpenAI key, or raise ``EngineError`` if .env has none."""
+    if settings.openai_api_key is None:
+        raise EngineError("OPENAI_API_KEY is missing. Add it to .env.")
+    return settings.openai_api_key.get_secret_value()
 
 
 def default_effort_for(model: str) -> ReasoningEffort:
@@ -205,7 +212,7 @@ def _print_stats(result: ReplyResult) -> None:
 def check_connection() -> None:
     """Send one short text request and stream the reply, timings, and tokens."""
     settings = load_settings()
-    client = create_client(settings.openai_api_key.get_secret_value())
+    client = create_client(api_key_from(settings))
     effort = default_effort_for(settings.openai_model)
 
     print(f"Asking {settings.openai_model} (effort={effort}): {CHECK_USER_TEXT}")
@@ -235,7 +242,7 @@ def check_vision(image_path: Path, model: str | None = None, effort: ReasoningEf
     settings = load_settings()
     chosen_model = model or settings.openai_model
     chosen_effort = effort if effort is not None else default_effort_for(chosen_model)
-    client = create_client(settings.openai_api_key.get_secret_value())
+    client = create_client(api_key_from(settings))
 
     print(
         f"Sending {image_path.name} ({len(jpeg) / 1024:.0f} KB JPEG) to "
