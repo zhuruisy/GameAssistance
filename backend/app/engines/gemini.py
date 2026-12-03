@@ -78,11 +78,18 @@ def default_thinking_for(model: str) -> ThinkingLevel:
     """Pick the lowest thinking level a Gemini 3 or 4 model accepts.
 
     Thinking cannot be switched off on these models. ``minimal`` is the
-    lowest level for Flash-Lite and most Flash models, but Gemini 4, Pro and
-    ``gemini-3.8-flash`` reject it, so their lowest is ``low``. This comes
-    from Google's thinking guide, read on 2026-12-02.
+    lowest level for Flash-Lite and most Flash models, but Gemini 4, Pro,
+    ``gemini-3.7-flash`` and ``gemini-3.8-flash`` reject it, so their lowest
+    is ``low``. This comes from Google's thinking guide, read on 2026-12-02,
+    except for ``gemini-3.7-flash``, which the guide does not list: it
+    rejected ``minimal`` when tried that day.
     """
-    if model.startswith("gemini-4") or "pro" in model or "3.8-flash" in model:
+    if (
+        model.startswith("gemini-4")
+        or "pro" in model
+        or "3.7-flash" in model
+        or "3.8-flash" in model
+    ):
         return "low"
     return "minimal"
 

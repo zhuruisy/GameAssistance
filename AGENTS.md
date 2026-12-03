@@ -138,6 +138,23 @@ Decided on 2026-11-28 for the first version:
   looks at the game on a timer and comments on its own. Answering the user's
   questions comes after that.
 
+Decided on 2026-12-02 for the Gemini pipeline (exact state schema and decision
+questions are still open):
+
+- **Decision / routing model:** `gemini-decision-1` via the Gemini Decisions
+  API (`v1beta`, `client.decisions.create`), returning calibrated
+  probabilities with 0 output tokens to decide routing, state updates and
+  capture mode.
+- **Main generation models:** `gemini-4-hydrogen` for everyday / companion
+  tasks (`media_resolution="high"`), and `gemini-4-neon` for complex
+  analysis / advice (`media_resolution="high"` or `"ultra_high"`).
+- **Encoding:** `backend/app/encode.py` keeps default `max_side = 1280` and
+  `quality = 80` (verified on 2026-12-02: `1920` gives the same Gemini image
+  token count with higher upload latency and no clear accuracy gain).
+- **Future extensibility:** keep the pipeline modular so smaller LLMs or
+  local OCR models can be added later for fast state extraction and HUD
+  number reading.
+
 The planned module layout and the step-by-step task list are in
 `tasks/roadmap.md`, a local file that git ignores. Read it before working on
 the backend.
@@ -155,9 +172,9 @@ yet. Start it with:
     uv --directory backend run python -m app.capture "<part of the window title>"
 
 `backend/app/encode.py` shrinks a frame and returns it as JPEG bytes in
-memory. Its defaults (longer side 1280 px, quality 80) are provisional until
-task 005, when a model reads the picture. To compare several sizes on the
-newest capture, run:
+memory. Its defaults (longer side 1280 px, quality 80) were confirmed on
+2026-12-02 for Gemini vision calls. To compare several sizes on the newest
+capture, run:
 
     uv --directory backend run python -m app.encode
 
@@ -198,16 +215,31 @@ Both keys are optional in `config.py`, so either engine runs without the
 other's key. The engine that needs a key reports it when it is missing.
 
 Experiments that are not part of the assistant itself live in
-`backend/experiments/`. `compare_models.py` there (OpenAI models only, for
-now) sends the same screenshots to several models and writes a Markdown
-report, with timings, token counts, estimated costs and every reply, to
-`backend/captures/compare-<time>.md`.
-Each combination is sent only once, because a repeated image hits OpenAI's
-prompt cache and looks faster than real use. Add `--help` to see the options:
+`backend/experiments/`. `compare_models.py` there sends the same
+screenshots to several models and writes a Markdown report, with timings,
+token counts, estimated costs and every reply, to
+`backend/captures/compare-<time>.md`. It picks the engine from each model's
+name (`gpt-` for OpenAI, `gemini-` and `gemma-` for Gemini) and by default
+compares every Gemini API model that reads images and writes text. Each
+combination is sent only once, because a repeated image can hit the
+provider's prompt cache and look faster than real use. Add `--help` to see
+the options:
 
     uv --directory backend run python -m experiments.compare_models
 
-Task 005 is under way. Sending one frame works, and the first comparison
-narrowed the commentary model to `gpt-6-luna` and `gpt-6.2-sol` (effort
-`low`). The remaining steps are in `tasks/roadmap.md`. Record further
-decisions here as they are made.
+Two Gemini-native experiment scripts also live in `backend/experiments/`:
+
+- `bench_gemini_vision.py` compares Gemini `media_resolution` tiers
+  (`low` / `medium` / `high` / `ultra_high`), JPEG sizes, and real roles
+  (`read`, `companion`, `analyze`) on `gemini-4-hydrogen` and `gemini-4-neon`,
+  writing reports to `backend/captures/gemini-vision-<time>.md`.
+- `bench_gemini_decisions.py` tests `gemini-decision-1` (`v1beta` Decisions
+  API) on real screenshots paired with simulated internal game states to
+  evaluate parallel routing, state-update, urgency and capture-mode
+  decisions, writing reports to `backend/captures/gemini-decisions-<time>.md`.
+
+Task 005 is nearing completion: the Gemini model trio (`gemini-decision-1`,
+`gemini-4-hydrogen`, `gemini-4-neon`) and image settings (`1280 px`, `high`)
+have been selected and benchmarked. Next up: finish `engines/base.py` + async
+for task 005, then task 006 (continuous capture). The remaining steps are in
+`tasks/roadmap.md`. Record further decisions here as they are made.
