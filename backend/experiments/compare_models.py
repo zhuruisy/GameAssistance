@@ -30,6 +30,7 @@ The report is written to backend/captures/compare-<time>.md.
 """
 
 import argparse
+import asyncio
 import io
 import sys
 import time
@@ -38,18 +39,14 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 import cv2
-import openai
 
 from app.capture import CAPTURES_DIR
 from app.config import load_settings
 from app.encode import DEFAULT_MAX_SIDE, encode_jpeg
+from app.engines import EngineError, EngineRequest, ReplyResult, collect_stream
 from app.engines import gemini, openai_responses
 
 Provider = Literal["openai", "gemini"]
-
-# Each engine returns its own ReplyResult. Both have the fields this script
-# reads, so a Call can hold either.
-ReplyResult = openai_responses.ReplyResult | gemini.ReplyResult
 
 # The default run compares every Gemini API model that reads images and
 # writes text, from `--list-models` on 2026-12-02. Left out: the Nano Banana
@@ -92,8 +89,9 @@ PROMPTS = {
         "描述这张截图。",
     ),
     "comment": (
-        openai_responses.VISION_DEVELOPER_PROMPT,
-        openai_responses.VISION_USER_TEXT,
+        "你是一位正在陪玩家玩《The Bazaar》的朋友。请用自然的中文回复，简洁一点，1 到 2 句话。"
+        "如果画面上没有写物品名字，只描述卡图样子和标价，不要猜测或编造物品名。",
+        "看看我现在这个画面，简短说一句。",
     ),
 }
 
@@ -234,54 +232,65 @@ def cost_summary(calls: list[Call]) -> str:
     return text
 
 
-def make_clients(models: list[str]) -> dict[Provider, Any]:
-    """Create one client for each engine the run uses.
+def make_engines(models: list[str]) -> dict[Provider, Any]:
+    """Create one async engine for each provider the run uses.
 
     A run with only Gemini models needs no OpenAI key, and the other way
     round. A missing key stops the run here, before it spends anything.
     """
     settings = load_settings()
     providers = {provider_of(model) for model in models}
-    clients: dict[Provider, Any] = {}
+    engines: dict[Provider, Any] = {}
     if "openai" in providers:
-        clients["openai"] = openai_responses.create_client(
+        engines["openai"] = openai_responses.OpenAIResponsesEngine(
             openai_responses.api_key_from(settings)
         )
     if "gemini" in providers:
-        clients["gemini"] = gemini.create_client(gemini.api_key_from(settings))
-    return clients
+        engines["gemini"] = gemini.GeminiEngine(gemini.api_key_from(settings))
+    return engines
 
 
-def run_call(clients: dict[Provider, Any], call: Call) -> None:
-    """Send one request through the model's engine and store its result or error."""
+async def run_call(engines: dict[Provider, Any], call: Call) -> None:
+    """Send one request through the model's async engine and store its result or error."""
     instructions, user_text = PROMPTS[call.prompt]
+    images = [call.jpeg] if call.jpeg is not None else []
+    request = EngineRequest(
+        instructions=instructions,
+        text=user_text,
+        images=images,
+        tier="fast",
+    )
     try:
         if provider_of(call.model) == "gemini":
-            call.result = gemini.ask_once(
-                clients["gemini"],
-                model=call.model,
-                system_prompt=instructions,
-                user_text=user_text,
-                image_bytes=call.jpeg,
-                media_resolution=(
-                    None if call.image_setting in (None, "default") else call.image_setting
-                ),
-                thinking=call.effort,
+            engine: gemini.GeminiEngine = engines["gemini"]
+            engine.fast_model = call.model
+            engine.fast_thinking = call.effort  # type: ignore[assignment]
+            engine.fast_resolution = (
+                None if call.image_setting in (None, "default") else call.image_setting  # type: ignore[assignment]
             )
+            call.result = await collect_stream(engine.stream(request))
         else:
-            call.result = openai_responses.ask_once(
-                clients["openai"],
-                model=call.model,
-                developer_prompt=instructions,
-                user_text=user_text,
-                image_bytes=call.jpeg,
-                detail=call.image_setting or "high",
-                effort=call.effort,
-            )
-    except (openai_responses.EngineError, gemini.EngineError, openai.OpenAIError) as err:
+            oai_engine: openai_responses.OpenAIResponsesEngine = engines["openai"]
+            oai_engine.fast_model = call.model
+            oai_engine.fast_effort = call.effort  # type: ignore[assignment]
+            oai_engine.detail = call.image_setting or "high"  # type: ignore[assignment]
+            call.result = await collect_stream(oai_engine.stream(request))
+    except EngineError as err:
         # One failing model (for example a name the account cannot use)
         # should not stop the rest of the comparison.
-        call.error = f"{type(err).__name__}: {err}"
+        call.error = str(err)
+
+
+async def run_all(models: list[str], all_calls: list[Call]) -> None:
+    """Run all comparison calls and close every opened engine."""
+    engines = make_engines(models)
+    try:
+        for index, call in enumerate(all_calls, start=1):
+            await run_call(engines, call)
+            print_progress(call, index, len(all_calls))
+    finally:
+        for engine in engines.values():
+            await engine.aclose()
 
 
 def describe_call(call: Call) -> str:
@@ -459,16 +468,12 @@ def main() -> None:
         if provider_of(model) == provider
     ]
 
-    try:
-        clients = make_clients(args.models)
-    except (openai_responses.EngineError, gemini.EngineError) as err:
-        raise SystemExit(str(err))
-
     all_calls = baselines + image_calls
     print(f"{len(baselines)} text-only calls, then {len(image_calls)} image calls.")
-    for index, call in enumerate(all_calls, start=1):
-        run_call(clients, call)
-        print_progress(call, index, len(all_calls))
+    try:
+        asyncio.run(run_all(args.models, all_calls))
+    except EngineError as err:
+        raise SystemExit(str(err))
 
     report = write_report(args, baselines, image_calls)
     print(f"\nEstimated cost: {cost_summary(all_calls)}")

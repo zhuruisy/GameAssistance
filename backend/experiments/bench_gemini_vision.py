@@ -24,6 +24,7 @@ Reports are saved to ``backend/captures/gemini-vision-<time>.md``.
 """
 
 import argparse
+import asyncio
 import io
 import sys
 import time
@@ -37,7 +38,9 @@ import cv2
 from app.capture import CAPTURES_DIR
 from app.config import load_settings
 from app.encode import DEFAULT_MAX_SIDE, encode_jpeg
+from app.engines import EngineError, EngineRequest, ReplyResult, collect_stream
 from app.engines import gemini
+from app.engines.gemini import GeminiEngine
 
 DEFAULT_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"]
 DEFAULT_RESOLUTIONS = ["low", "medium", "high", "ultra_high"]
@@ -109,7 +112,7 @@ class RunItem:
     max_side: int
     resolution: str  # "low" | "medium" | "high" | "ultra_high" | "default"
     jpeg: bytes = field(repr=False)
-    result: gemini.ReplyResult | None = None
+    result: ReplyResult | None = None
     error: str | None = None
 
 
@@ -165,7 +168,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def estimate_cost(model: str, result: gemini.ReplyResult) -> float | None:
+def estimate_cost(model: str, result: ReplyResult) -> float | None:
     """Return estimated USD cost for one call at list price."""
     if model not in PRICES:
         return None
@@ -194,24 +197,35 @@ def describe_item(item: RunItem) -> str:
     )
 
 
-def run_item(client: gemini.genai.Client, item: RunItem) -> None:
-    """Send one image request through the Gemini engine and store result or error."""
+async def run_item(engine: GeminiEngine, item: RunItem) -> None:
+    """Send one image request through ``GeminiEngine`` and store result or error."""
     system_prompt, user_text = TASKS[item.task]
-    media_resolution: gemini.MediaResolution | None = (
+    engine.fast_model = item.model
+    engine.fast_thinking = item.thinking
+    engine.fast_resolution = (
         None if item.resolution == "default" else item.resolution  # type: ignore[assignment]
     )
+    request = EngineRequest(
+        instructions=system_prompt,
+        text=user_text,
+        images=[item.jpeg],
+        tier="fast",
+    )
     try:
-        item.result = gemini.ask_once(
-            client,
-            model=item.model,
-            system_prompt=system_prompt,
-            user_text=user_text,
-            image_bytes=item.jpeg,
-            media_resolution=media_resolution,
-            thinking=item.thinking,
-        )
-    except gemini.EngineError as err:
+        item.result = await collect_stream(engine.stream(request))
+    except EngineError as err:
         item.error = str(err)
+
+
+async def run_all(api_key: str, items: list[RunItem]) -> None:
+    """Run all planned benchmark items over one shared async ``GeminiEngine``."""
+    engine = GeminiEngine(api_key)
+    try:
+        for index, item in enumerate(items, start=1):
+            await run_item(engine, item)
+            print_progress(item, index, len(items))
+    finally:
+        await engine.aclose()
 
 
 def print_progress(item: RunItem, index: int, total: int) -> None:
@@ -394,13 +408,11 @@ def main() -> None:
 
     settings = load_settings()
     try:
-        client = gemini.create_client(gemini.api_key_from(settings))
-    except gemini.EngineError as err:
+        api_key = gemini.api_key_from(settings)
+    except EngineError as err:
         raise SystemExit(str(err))
 
-    for index, item in enumerate(items, start=1):
-        run_item(client, item)
-        print_progress(item, index, len(items))
+    asyncio.run(run_all(api_key, items))
 
     report_path = write_report(args, items)
     total_cost = sum(

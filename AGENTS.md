@@ -179,40 +179,33 @@ capture, run:
     uv --directory backend run python -m app.encode
 
 `backend/app/config.py` reads settings and secrets from `.env` at the
-repository root. `backend/app/engines/openai_responses.py` talks to OpenAI.
-Its `ask_once` sends one streamed request, with or without one JPEG frame,
-and returns the reply, the timings (time to first token and total) and the
-token counts. When a call fails it raises `EngineError`; only the
-command-line entry point turns that into an exit.
+repository root. Both `GEMINI_API_KEY` and `OPENAI_API_KEY` are optional, so
+either engine runs without the other's key (the engine that needs a key checks
+for it when instantiated). Defaults match the 2026-12-02 decisions:
+`ENGINE=gemini`, `GEMINI_MODEL=gemini-4-hydrogen` (`fast` tier),
+`GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
+`GEMINI_DECISION_MODEL=gemini-decision-1`, and `high` media resolution.
 
-Run it without arguments to check the connection with one short sentence,
-or give it a screenshot to send one frame with a fixed prompt. The image
-path is relative to `backend/`:
+`backend/app/engines/base.py` defines the provider-agnostic async `Engine`
+protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),
+shared types (`EngineRequest`, `Turn`, `ReplyResult`, `TextDelta`,
+`ReplyDone`, `EngineError`), and `collect_stream`. All engines are stateless:
+history is text-only and passed in on every call. `backend/app/engines/__init__.py`
+exposes `create_engine(settings)`, which lazily imports only the configured
+provider.
 
-    uv --directory backend run python -m app.engines.openai_responses
-    uv --directory backend run python -m app.engines.openai_responses captures/<file>.png [model] [effort]
+`backend/app/engines/gemini.py` implements `GeminiEngine` (async streaming via
+`client.aio.models.generate_content_stream`, plus `decide(...)` via the
+`v1beta` Decisions API on the same client). `backend/app/engines/openai_responses.py`
+implements `OpenAIResponsesEngine` on `AsyncOpenAI` (Responses API,
+`store=False`). Both modules contain production engine code only; manual
+smoke-test commands live in `backend/experiments/check_engine.py`:
 
-Both use `OPENAI_MODEL` from `.env` (default `gpt-6-luna`) unless a model
-is given on the command line. When no effort is given, Luna and Terra use
-`none` and the other models use `low`, the fastest setting each accepts.
-
-`backend/app/engines/gemini.py` does the same for Gemini, with the same
-`ask_once`, `ReplyResult` and `EngineError`. For now each engine has its
-own copy of these; they will merge into `engines/base.py`. It reads
-`GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and
-uses the lowest thinking level each model accepts. An image costs a fixed
-number of tokens set by `--resolution`, not by its pixel size: on
-`gemini-3.5-flash-lite`, the server default was 1100 tokens and `low` was
-264. Run it without arguments to check the connection, with
-`--list-models` to see which models the key can call, or with a
-screenshot. Add `--help` to see the options:
-
-    uv --directory backend run python -m app.engines.gemini
-    uv --directory backend run python -m app.engines.gemini --list-models
-    uv --directory backend run python -m app.engines.gemini captures/<file>.png
-
-Both keys are optional in `config.py`, so either engine runs without the
-other's key. The engine that needs a key reports it when it is missing.
+    uv --directory backend run python -m experiments.check_engine
+    uv --directory backend run python -m experiments.check_engine --list-models
+    uv --directory backend run python -m experiments.check_engine captures/<file>.png
+    uv --directory backend run python -m experiments.check_engine captures/<file>.png --tier strong
+    uv --directory backend run python -m experiments.check_engine --engine openai
 
 Experiments that are not part of the assistant itself live in
 `backend/experiments/`. `compare_models.py` there sends the same
@@ -238,8 +231,9 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   evaluate parallel routing, state-update, urgency and capture-mode
   decisions, writing reports to `backend/captures/gemini-decisions-<time>.md`.
 
-Task 005 is nearing completion: the Gemini model trio (`gemini-decision-1`,
-`gemini-4-hydrogen`, `gemini-4-neon`) and image settings (`1280 px`, `high`)
-have been selected and benchmarked. Next up: finish `engines/base.py` + async
-for task 005, then task 006 (continuous capture). The remaining steps are in
-`tasks/roadmap.md`. Record further decisions here as they are made.
+Task 005 is complete: the Gemini model trio (`gemini-decision-1`,
+`gemini-4-hydrogen`, `gemini-4-neon`), image settings (`1280 px`, `high`),
+unified async `engines/base.py` interface, and async `GeminiEngine` /
+`OpenAIResponsesEngine` are in place and verified. Next up is task 006
+(continuous capture). The remaining steps are in `tasks/roadmap.md`. Record
+further decisions here as they are made.

@@ -1,6 +1,7 @@
 """Settings and secrets, read from the .env file at the repository root."""
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -8,12 +9,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+EngineName = Literal["gemini", "openai"]
+GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
+
 
 class Settings(BaseSettings):
     """Every setting the backend reads from the environment or from .env.
 
-    A field named ``openai_api_key`` is filled from the variable
-    ``OPENAI_API_KEY``. The upper and lower case spellings both match.
+    A field named ``gemini_api_key`` is filled from the variable
+    ``GEMINI_API_KEY``. The upper and lower case spellings both match.
 
     Each provider's key is optional here, so a missing OpenAI key does not
     stop the Gemini engine from starting, and the other way round. The
@@ -27,11 +31,18 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    engine: EngineName = "gemini"
+
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6-luna"
+    openai_strong_model: str = "gpt-6.2-sol"
 
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_model: str = "gemini-4-hydrogen"
+    gemini_strong_model: str = "gemini-4-neon"
+    gemini_decision_model: str = "gemini-decision-1"
+    gemini_media_resolution: GeminiResolution = "high"
+    gemini_strong_media_resolution: GeminiResolution = "high"
 
 
 def load_settings() -> Settings:

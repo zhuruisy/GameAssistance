@@ -1,54 +1,27 @@
 """Engine that talks to OpenAI models through the official SDK's Responses API."""
 
 import base64
-import io
-import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Literal
+from collections.abc import AsyncIterator, Sequence
+from typing import Any, Literal
 
 import openai
-from openai import OpenAI
+from openai import AsyncOpenAI
 
-from app.config import Settings, load_settings
+from app.config import Settings
+from app.engines.base import (
+    EngineError,
+    EngineEvent,
+    EngineRequest,
+    ReplyDone,
+    ReplyResult,
+    TextDelta,
+    Tier,
+    Turn,
+)
 
 ImageDetail = Literal["low", "high", "auto", "original"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-
-CHECK_DEVELOPER_PROMPT = "You are a concise, friendly game companion."
-CHECK_USER_TEXT = "A player is about to start a game. Wish them luck in one short sentence."
-
-VISION_DEVELOPER_PROMPT = (
-    "你是一位正在陪玩家玩《The Bazaar》的朋友。请用自然的中文回复，简洁一点，1 到 2 句话。"
-    "如果画面上没有写物品名字，只描述卡图样子和标价，不要猜测或编造物品名。"
-)
-VISION_USER_TEXT = "看看我现在这个画面，简短说一句。"
-
-
-class EngineError(Exception):
-    """A model call failed. The message is safe to show to the user."""
-
-
-@dataclass
-class ReplyResult:
-    """One completed model call: text, exact model snapshot, timings, and tokens."""
-
-    text: str
-    model: str
-    ttft_s: float | None
-    total_s: float
-    input_tokens: int
-    output_tokens: int
-    reasoning_tokens: int
-    cached_tokens: int = 0
-    cache_write_tokens: int = 0
-
-
-def create_client(api_key: str) -> OpenAI:
-    """Return an OpenAI client that uses ``api_key``."""
-    return OpenAI(api_key=api_key)
 
 
 def api_key_from(settings: Settings) -> str:
@@ -73,20 +46,37 @@ def default_effort_for(model: str) -> ReasoningEffort:
 def build_input(
     developer_prompt: str,
     user_text: str,
-    image_bytes: bytes | None = None,
     *,
+    images: Sequence[bytes] = (),
+    history: Sequence[Turn] = (),
     mime_type: str = "image/jpeg",
     detail: ImageDetail = "high",
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Build the Responses API ``input`` list with the developer prompt first.
 
     Putting fixed instructions in the leading ``developer`` message (instead of
     top-level ``instructions``) keeps the stable prefix at the front for
-    GPT-6.2 prompt caching.
+    GPT-6.2 prompt caching. History is text-only so old frames are never
+    replayed.
     """
-    user_content: list[dict] = [{"type": "input_text", "text": user_text}]
-    if image_bytes is not None:
-        b64 = base64.b64encode(image_bytes).decode("ascii")
+    payload: list[dict[str, Any]] = [
+        {
+            "role": "developer",
+            "content": [{"type": "input_text", "text": developer_prompt}],
+        }
+    ]
+    for turn in history:
+        content_type = "output_text" if turn.role == "assistant" else "input_text"
+        payload.append(
+            {
+                "role": turn.role,
+                "content": [{"type": content_type, "text": turn.text}],
+            }
+        )
+
+    user_content: list[dict[str, Any]] = [{"type": "input_text", "text": user_text}]
+    for data in images:
+        b64 = base64.b64encode(data).decode("ascii")
         user_content.append(
             {
                 "type": "input_image",
@@ -94,75 +84,17 @@ def build_input(
                 "detail": detail,
             }
         )
-    return [
-        {
-            "role": "developer",
-            "content": [{"type": "input_text", "text": developer_prompt}],
-        },
-        {
-            "role": "user",
-            "content": user_content,
-        },
-    ]
+    payload.append({"role": "user", "content": user_content})
+    return payload
 
 
-def ask_once(
-    client: OpenAI,
+def _reply_from_response(
     *,
-    model: str,
-    developer_prompt: str,
-    user_text: str,
-    image_bytes: bytes | None = None,
-    mime_type: str = "image/jpeg",
-    detail: ImageDetail = "high",
-    effort: ReasoningEffort | None = None,
-    on_text_delta: Callable[[str], None] | None = None,
+    chunks: list[str],
+    final_response: Any,
+    ttft_s: float | None,
+    total_s: float,
 ) -> ReplyResult:
-    """Send one streamed Responses request (text-only or with one image)."""
-    chosen_effort = effort if effort is not None else default_effort_for(model)
-    payload = build_input(
-        developer_prompt,
-        user_text,
-        image_bytes,
-        mime_type=mime_type,
-        detail=detail,
-    )
-
-    chunks: list[str] = []
-    ttft_s: float | None = None
-    final_response = None
-    started = time.perf_counter()
-
-    try:
-        with client.responses.create(
-            model=model,
-            input=payload,
-            reasoning={"effort": chosen_effort},
-            store=False,
-            stream=True,
-        ) as stream:
-            for event in stream:
-                if event.type == "response.output_text.delta":
-                    if ttft_s is None:
-                        ttft_s = time.perf_counter() - started
-                    chunks.append(event.delta)
-                    if on_text_delta is not None:
-                        on_text_delta(event.delta)
-                elif event.type == "response.completed":
-                    final_response = event.response
-                elif event.type == "response.incomplete":
-                    final_response = event.response
-                elif event.type == "response.failed":
-                    raise EngineError(f"OpenAI response failed: {event.response.error}")
-    except openai.AuthenticationError:
-        # OpenAI's own message for this error repeats part of the key, so it
-        # is replaced with ours. "from None" keeps the original error out of
-        # the traceback, so the key fragment does not reach logs either.
-        raise EngineError(
-            "OpenAI rejected the API key. Check OPENAI_API_KEY in .env."
-        ) from None
-
-    total_s = time.perf_counter() - started
     if final_response is None:
         raise EngineError("OpenAI stream ended without a completed response.")
 
@@ -198,96 +130,99 @@ def ask_once(
     )
 
 
-def _print_stats(result: ReplyResult) -> None:
-    ttft_text = f"{result.ttft_s:.2f} s" if result.ttft_s is not None else "n/a"
-    print(f"\nModel: {result.model}")
-    print(f"Time: TTFT {ttft_text}, total {result.total_s:.2f} s")
-    print(
-        f"Tokens: {result.input_tokens} in "
-        f"(cached {result.cached_tokens}, write {result.cache_write_tokens}), "
-        f"{result.output_tokens} out ({result.reasoning_tokens} reasoning)"
-    )
+class OpenAIResponsesEngine:
+    """Stateless async engine backed by ``AsyncOpenAI`` and the Responses API."""
 
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        fast_model: str = "gpt-6-luna",
+        strong_model: str = "gpt-6.2-sol",
+        detail: ImageDetail = "high",
+        fast_effort: ReasoningEffort | None = None,
+        strong_effort: ReasoningEffort | None = None,
+    ) -> None:
+        self._client = AsyncOpenAI(api_key=api_key)
+        self.fast_model = fast_model
+        self.strong_model = strong_model
+        self.detail = detail
+        self.fast_effort = fast_effort
+        self.strong_effort = strong_effort
 
-def check_connection() -> None:
-    """Send one short text request and stream the reply, timings, and tokens."""
-    settings = load_settings()
-    client = create_client(api_key_from(settings))
-    effort = default_effort_for(settings.openai_model)
-
-    print(f"Asking {settings.openai_model} (effort={effort}): {CHECK_USER_TEXT}")
-    print("Reply: ", end="", flush=True)
-    result = ask_once(
-        client,
-        model=settings.openai_model,
-        developer_prompt=CHECK_DEVELOPER_PROMPT,
-        user_text=CHECK_USER_TEXT,
-        effort=effort,
-        on_text_delta=lambda chunk: print(chunk, end="", flush=True),
-    )
-    _print_stats(result)
-
-
-def check_vision(image_path: Path, model: str | None = None, effort: ReasoningEffort | None = None) -> None:
-    """Shrink one screenshot to JPEG, send it to the model, and stream the reply."""
-    import cv2
-
-    from app.encode import encode_jpeg
-
-    image = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
-    if image is None:
-        raise SystemExit(f"Could not read an image from {image_path}")
-
-    jpeg = encode_jpeg(image)
-    settings = load_settings()
-    chosen_model = model or settings.openai_model
-    chosen_effort = effort if effort is not None else default_effort_for(chosen_model)
-    client = create_client(api_key_from(settings))
-
-    print(
-        f"Sending {image_path.name} ({len(jpeg) / 1024:.0f} KB JPEG) to "
-        f"{chosen_model} (effort={chosen_effort})..."
-    )
-    print("Reply: ", end="", flush=True)
-    result = ask_once(
-        client,
-        model=chosen_model,
-        developer_prompt=VISION_DEVELOPER_PROMPT,
-        user_text=VISION_USER_TEXT,
-        image_bytes=jpeg,
-        detail="high",
-        effort=chosen_effort,
-        on_text_delta=lambda chunk: print(chunk, end="", flush=True),
-    )
-    _print_stats(result)
-
-
-def main() -> None:
-    # When output goes to a pipe or a file instead of a console window, Windows
-    # Python encodes it with the system code page (such as cp1252), which
-    # cannot encode Chinese. UTF-8 can encode every character.
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8")
-
-    if len(sys.argv) > 4:
-        print(
-            "Usage: uv --directory backend run python -m app.engines.openai_responses "
-            "[image_path] [model] [effort]"
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "OpenAIResponsesEngine":
+        return cls(
+            api_key_from(settings),
+            fast_model=settings.openai_model,
+            strong_model=settings.openai_strong_model,
         )
-        raise SystemExit(1)
 
-    try:
-        if len(sys.argv) == 1:
-            check_connection()
+    def _config_for_tier(self, tier: Tier) -> tuple[str, ReasoningEffort]:
+        if tier == "strong":
+            model = self.strong_model
+            effort = self.strong_effort or default_effort_for(model)
         else:
-            image_path = Path(sys.argv[1])
-            model = sys.argv[2] if len(sys.argv) >= 3 else None
-            effort = sys.argv[3] if len(sys.argv) == 4 else None
-            check_vision(image_path, model=model, effort=effort)  # type: ignore[arg-type]
-    except EngineError as err:
-        # On the command line, end with one readable line instead of a traceback.
-        raise SystemExit(str(err))
+            model = self.fast_model
+            effort = self.fast_effort or default_effort_for(model)
+        return model, effort
 
+    async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
+        """Stream one stateless Responses request (``store=False``)."""
+        model, effort = self._config_for_tier(request.tier)
+        payload = build_input(
+            request.instructions,
+            request.text,
+            images=request.images,
+            history=request.history,
+            mime_type=request.mime_type,
+            detail=self.detail,
+        )
 
-if __name__ == "__main__":
-    main()
+        chunks: list[str] = []
+        ttft_s: float | None = None
+        final_response = None
+        started = time.perf_counter()
+
+        try:
+            response_stream = await self._client.responses.create(
+                model=model,
+                input=payload,
+                reasoning={"effort": effort},
+                store=False,
+                stream=True,
+            )
+            async with response_stream as stream:
+                async for event in stream:
+                    if event.type == "response.output_text.delta":
+                        if ttft_s is None:
+                            ttft_s = time.perf_counter() - started
+                        chunks.append(event.delta)
+                        yield TextDelta(text=event.delta)
+                    elif event.type in ("response.completed", "response.incomplete"):
+                        final_response = event.response
+                    elif event.type == "response.failed":
+                        raise EngineError(f"OpenAI response failed: {event.response.error}")
+        except EngineError:
+            raise
+        except openai.AuthenticationError:
+            # OpenAI's own message for this error repeats part of the key, so it
+            # is replaced with ours. "from None" keeps the original error out of
+            # the traceback, so the key fragment does not reach logs either.
+            raise EngineError(
+                "OpenAI rejected the API key. Check OPENAI_API_KEY in .env."
+            ) from None
+        except openai.OpenAIError as err:
+            raise EngineError(f"OpenAI request failed: {err}") from err
+
+        result = _reply_from_response(
+            chunks=chunks,
+            final_response=final_response,
+            ttft_s=ttft_s,
+            total_s=time.perf_counter() - started,
+        )
+        yield ReplyDone(result=result)
+
+    async def aclose(self) -> None:
+        """Close the underlying async HTTP client."""
+        await self._client.close()
