@@ -1,0 +1,495 @@
+"""In-memory frame and video buffers for continuous window capture.
+
+This module provides the two memory buffers behind ``CaptureSource``:
+
+- ``SharedFrameBuffer`` — a fixed-size, lock-free multi-slot BGR ring buffer
+  backed by ``multiprocessing.shared_memory.SharedMemory`` and protected by a
+  per-slot Seqlock sequence counter.
+- ``VideoRingBuffer`` — a worker-private bounded ``collections.deque`` of
+  compressed ``EncodedFrame`` snapshots guarded by a lightweight
+  ``threading.Lock`` for O(1) memory accounting and microsecond slicing.
+
+``SharedFrameBuffer`` binary layout (little-endian, all 8-byte fields 8-byte
+aligned, every slot 16-byte aligned)::
+
+    Offset 0..16: Global Header (16 B)
+        +0..4    latest_slot   uint32 (0xFFFFFFFF means no frame written yet)
+        +4..16   reserved      12 B
+
+    Slot i (offset = 16 + i * slot_stride):
+        Slot Header (48 B):
+            +0..8    seq           uint64 (odd = writing, even = complete; frame_id = seq // 2)
+            +8..12   width         uint32
+            +12..16  height        uint32
+            +16..20  nbytes        uint32
+            +20..24  padding       4 B (aligns float64 to +24)
+            +24..32  captured_at   float64 (time.monotonic() seconds)
+            +32..40  wgc_timespan  int64   (WGC 100-ns ticks)
+            +40..48  reserved      8 B
+        Pixel Payload (max_side * max_side * 3 B, padded up to 16-byte stride):
+            contiguous uint8 BGR bytes of shape (height, width, 3)
+"""
+
+import math
+import struct
+import threading
+from collections import deque
+from multiprocessing.shared_memory import SharedMemory
+from types import TracebackType
+from typing import Self
+
+import numpy as np
+
+from app.capture.base import CapturedFrame, CaptureError, ClipResult, EncodedFrame
+
+DEFAULT_MAX_SIDE = 1280
+DEFAULT_SLOTS = 3
+NO_SLOT = 0xFFFFFFFF
+
+DEFAULT_VIDEO_SECONDS = 15.0
+DEFAULT_VIDEO_MAX_FRAMES = 64
+
+GLOBAL_HEADER_SIZE = 16
+GLOBAL_SLOT_STRUCT = struct.Struct("<I")
+
+SLOT_HEADER_SIZE = 48
+SEQ_STRUCT = struct.Struct("<Q")
+META_STRUCT = struct.Struct("<III4xdq")
+
+
+def _align_up_16(size: int) -> int:
+    return (size + 15) & ~15
+
+
+class SharedFrameBuffer:
+    """Single-writer, lock-free multi-slot BGR frame buffer in shared memory.
+
+    The parent process calls :meth:`create` (owning lifecycle cleanup via
+    :meth:`close` and :meth:`unlink`) and reads frames with
+    :meth:`read_latest`. The capture worker process calls :meth:`attach`
+    (calling only :meth:`close` on exit) and writes frames with :meth:`write`.
+
+    No ``memoryview`` or ``numpy.ndarray`` pointing into ``SharedMemory.buf``
+    is ever stored on the instance or returned to callers, so :meth:`close`
+    never fails with ``BufferError: cannot close exported pointers exist``.
+    """
+
+    def __init__(
+        self,
+        shm: SharedMemory,
+        *,
+        max_side: int,
+        slots: int,
+        owner: bool,
+    ) -> None:
+        self._shm = shm
+        self._shm_name = shm.name
+        self._max_side = max_side
+        self._slots = slots
+        self._owner = owner
+
+        self._slot_payload_bytes = max_side * max_side * 3
+        self._slot_stride = _align_up_16(
+            SLOT_HEADER_SIZE + self._slot_payload_bytes
+        )
+        self._total_bytes = GLOBAL_HEADER_SIZE + slots * self._slot_stride
+
+        # Writer-side state (single writer only).
+        self._last_written_slot = -1
+        self._next_seq = 1
+
+        self._closed = False
+        self._unlinked = False
+
+    @classmethod
+    def buffer_size(
+        cls,
+        max_side: int = DEFAULT_MAX_SIDE,
+        slots: int = DEFAULT_SLOTS,
+    ) -> int:
+        """Return the minimum shared-memory byte size for ``(max_side, slots)``."""
+        cls._validate_geometry(max_side=max_side, slots=slots)
+        slot_payload_bytes = max_side * max_side * 3
+        slot_stride = _align_up_16(SLOT_HEADER_SIZE + slot_payload_bytes)
+        return GLOBAL_HEADER_SIZE + slots * slot_stride
+
+    @classmethod
+    def create(
+        cls,
+        max_side: int = DEFAULT_MAX_SIDE,
+        slots: int = DEFAULT_SLOTS,
+    ) -> Self:
+        """Allocate a new shared-memory ring buffer owned by the caller."""
+        total_bytes = cls.buffer_size(max_side=max_side, slots=slots)
+        try:
+            shm = SharedMemory(create=True, size=total_bytes)
+        except OSError as exc:
+            raise CaptureError(
+                f"Failed to create shared frame buffer ({total_bytes} bytes): {exc}"
+            ) from exc
+
+        try:
+            instance = cls(shm, max_side=max_side, slots=slots, owner=True)
+            buf = instance._require_buf()
+            GLOBAL_SLOT_STRUCT.pack_into(buf, 0, NO_SLOT)
+            for slot_idx in range(slots):
+                SEQ_STRUCT.pack_into(buf, instance._slot_offset(slot_idx), 0)
+            return instance
+        except Exception:
+            shm.close()
+            try:
+                shm.unlink()
+            except FileNotFoundError:
+                pass
+            raise
+
+    @classmethod
+    def attach(
+        cls,
+        name: str,
+        max_side: int = DEFAULT_MAX_SIDE,
+        slots: int = DEFAULT_SLOTS,
+    ) -> Self:
+        """Attach to an existing shared-memory ring buffer created by another process."""
+        if not name or not name.strip():
+            raise ValueError("Shared memory name must not be empty.")
+        expected_bytes = cls.buffer_size(max_side=max_side, slots=slots)
+
+        try:
+            shm = SharedMemory(name=name, create=False)
+        except (FileNotFoundError, OSError) as exc:
+            raise CaptureError(
+                f"Failed to attach to shared frame buffer {name!r}: {exc}"
+            ) from exc
+
+        # Windows rounds SharedMemory allocations up to 4 KB page multiples,
+        # so shm.size may legitimately be larger than expected_bytes.
+        if shm.size < expected_bytes:
+            actual_size = shm.size
+            shm.close()
+            raise CaptureError(
+                f"Shared frame buffer {name!r} is too small: "
+                f"got {actual_size} bytes, expected at least {expected_bytes} bytes."
+            )
+
+        return cls(shm, max_side=max_side, slots=slots, owner=False)
+
+    @staticmethod
+    def _validate_geometry(*, max_side: int, slots: int) -> None:
+        if max_side <= 0:
+            raise ValueError("max_side must be positive.")
+        if slots < 2:
+            raise ValueError("slots must be at least 2.")
+
+    @property
+    def name(self) -> str:
+        """OS shared-memory segment name to pass to a worker process."""
+        return self._shm_name
+
+    @property
+    def max_side(self) -> int:
+        return self._max_side
+
+    @property
+    def slots(self) -> int:
+        return self._slots
+
+    @property
+    def slot_payload_bytes(self) -> int:
+        return self._slot_payload_bytes
+
+    @property
+    def slot_stride(self) -> int:
+        return self._slot_stride
+
+    @property
+    def total_bytes(self) -> int:
+        """Logical byte size of the header plus all slots."""
+        return self._total_bytes
+
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
+
+    def _slot_offset(self, slot_idx: int) -> int:
+        return GLOBAL_HEADER_SIZE + slot_idx * self._slot_stride
+
+    def _require_buf(self) -> memoryview:
+        if self._closed or self._shm.buf is None:
+            raise CaptureError("SharedFrameBuffer is closed.")
+        return self._shm.buf
+
+    def write(
+        self,
+        bgr: np.ndarray,
+        captured_at: float,
+        wgc_timespan: int,
+    ) -> int:
+        """Write one scaled BGR frame into the next slot and publish it.
+
+        Returns the monotonically increasing 1-based frame sequence number.
+        """
+        buf = self._require_buf()
+
+        if bgr.ndim != 3 or bgr.shape[2] != 3:
+            raise ValueError(
+                f"Expected BGR array with shape (H, W, 3), got {bgr.shape}."
+            )
+        if bgr.dtype != np.uint8:
+            raise ValueError(
+                f"Expected uint8 BGR array, got dtype {bgr.dtype}."
+            )
+
+        height, width = int(bgr.shape[0]), int(bgr.shape[1])
+        if height <= 0 or width <= 0:
+            raise ValueError(
+                f"Frame dimensions must be positive, got {width}x{height}."
+            )
+        if height > self._max_side or width > self._max_side:
+            raise ValueError(
+                f"Frame {width}x{height} exceeds max_side={self._max_side}."
+            )
+
+        contiguous = np.ascontiguousarray(bgr)
+        nbytes = contiguous.nbytes
+        if nbytes > self._slot_payload_bytes:
+            raise ValueError(
+                f"Frame payload ({nbytes} bytes) exceeds slot capacity "
+                f"({self._slot_payload_bytes} bytes)."
+            )
+
+        frame_id = self._next_seq
+        odd_seq = 2 * frame_id - 1
+        even_seq = 2 * frame_id
+        target_slot = (self._last_written_slot + 1) % self._slots
+        slot_offset = self._slot_offset(target_slot)
+        payload_start = slot_offset + SLOT_HEADER_SIZE
+
+        # Seqlock write protocol:
+        # 1. Mark slot as in-progress with an odd sequence number.
+        SEQ_STRUCT.pack_into(buf, slot_offset, odd_seq)
+
+        # 2. Write metadata and pixel payload into the slot.
+        META_STRUCT.pack_into(
+            buf,
+            slot_offset + 8,
+            width,
+            height,
+            nbytes,
+            captured_at,
+            wgc_timespan,
+        )
+        with memoryview(contiguous).cast("B") as src:
+            buf[payload_start : payload_start + nbytes] = src
+
+        # 3. Mark slot complete with an even sequence number.
+        SEQ_STRUCT.pack_into(buf, slot_offset, even_seq)
+
+        # 4. Publish the completed slot index to readers.
+        GLOBAL_SLOT_STRUCT.pack_into(buf, 0, target_slot)
+
+        self._last_written_slot = target_slot
+        self._next_seq = frame_id + 1
+        return frame_id
+
+    def read_latest(self, max_retries: int = 5) -> CapturedFrame | None:
+        """Read the newest complete frame without locking.
+
+        Returns an owned ``CapturedFrame`` copy detached from shared memory, or
+        ``None`` if no frame has been published yet (or all retries raced with
+        an active writer).
+        """
+        buf = self._require_buf()
+        if max_retries < 1:
+            raise ValueError("max_retries must be at least 1.")
+
+        for _ in range(max_retries):
+            (slot_idx,) = GLOBAL_SLOT_STRUCT.unpack_from(buf, 0)
+            if slot_idx == NO_SLOT:
+                return None
+            if slot_idx >= self._slots:
+                continue
+
+            slot_offset = self._slot_offset(slot_idx)
+            (seq1,) = SEQ_STRUCT.unpack_from(buf, slot_offset)
+            if seq1 == 0 or (seq1 & 1):
+                continue
+
+            width, height, nbytes, captured_at, wgc_timespan = (
+                META_STRUCT.unpack_from(buf, slot_offset + 8)
+            )
+            if (
+                width == 0
+                or height == 0
+                or width > self._max_side
+                or height > self._max_side
+                or nbytes != width * height * 3
+                or nbytes > self._slot_payload_bytes
+            ):
+                continue
+
+            payload_start = slot_offset + SLOT_HEADER_SIZE
+            image_bgr = np.empty((height, width, 3), dtype=np.uint8)
+            with (
+                buf[payload_start : payload_start + nbytes] as src,
+                memoryview(image_bgr).cast("B") as dst,
+            ):
+                dst[:] = src
+
+            (seq2,) = SEQ_STRUCT.unpack_from(buf, slot_offset)
+            if seq1 == seq2:
+                return CapturedFrame(
+                    image_bgr=image_bgr,
+                    width=width,
+                    height=height,
+                    seq=seq1 // 2,
+                    captured_at=captured_at,
+                    wgc_timespan=wgc_timespan,
+                )
+
+        return None
+
+    def close(self) -> None:
+        """Close this process's handle to the shared memory (idempotent)."""
+        if self._closed:
+            return
+        self._shm.close()
+        self._closed = True
+
+    def unlink(self) -> None:
+        """Request OS removal of the shared memory segment (idempotent)."""
+        if self._unlinked:
+            return
+        try:
+            self._shm.unlink()
+        except FileNotFoundError:
+            pass
+        self._unlinked = True
+
+    def __enter__(self) -> Self:
+        self._require_buf()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        try:
+            self.close()
+        finally:
+            if self._owner:
+                self.unlink()
+
+
+class VideoRingBuffer:
+    """Thread-safe rolling buffer of compressed JPEG frames in worker-private RAM.
+
+    Frames are pushed by the capture thread via :meth:`append` and read on
+    demand by the worker's IPC loop via :meth:`slice_seconds` and
+    :meth:`stats`. Because ``EncodedFrame`` is immutable, :meth:`slice_seconds`
+    returns a fast shallow list copy under a microsecond lock without blocking
+    frame capture.
+    """
+
+    def __init__(
+        self,
+        max_seconds: float = DEFAULT_VIDEO_SECONDS,
+        max_frames: int = DEFAULT_VIDEO_MAX_FRAMES,
+    ) -> None:
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("max_seconds must be finite and positive.")
+        if max_frames < 1:
+            raise ValueError("max_frames must be at least 1.")
+
+        self._max_seconds = float(max_seconds)
+        self._max_frames = int(max_frames)
+        self._frames: deque[EncodedFrame] = deque()
+        self._total_bytes = 0
+        self._lock = threading.Lock()
+
+    @property
+    def max_seconds(self) -> float:
+        """Maximum rolling time window retained in seconds."""
+        return self._max_seconds
+
+    @property
+    def max_frames(self) -> int:
+        """Hard upper bound on the number of frames retained."""
+        return self._max_frames
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._frames)
+
+    def append(self, frame: EncodedFrame) -> None:
+        """Append one compressed frame and evict frames outside the window or cap.
+
+        At least the newest frame is always retained, even after a large time
+        jump. Raises ``ValueError`` if ``frame.captured_at`` is non-finite or
+        moves backwards relative to the newest buffered frame.
+        """
+        if not math.isfinite(frame.captured_at):
+            raise ValueError("frame.captured_at must be finite.")
+
+        with self._lock:
+            if self._frames and frame.captured_at < self._frames[-1].captured_at:
+                raise ValueError(
+                    f"frame.captured_at ({frame.captured_at}) cannot be earlier "
+                    f"than latest frame ({self._frames[-1].captured_at})."
+                )
+
+            self._frames.append(frame)
+            self._total_bytes += len(frame.jpeg_bytes)
+
+            cutoff = frame.captured_at - self._max_seconds
+            while len(self._frames) > 1 and (
+                len(self._frames) > self._max_frames
+                or self._frames[0].captured_at < cutoff
+            ):
+                evicted = self._frames.popleft()
+                self._total_bytes -= len(evicted.jpeg_bytes)
+
+    def slice_seconds(self, seconds: float) -> list[EncodedFrame]:
+        """Return frames from the last ``seconds`` anchored to the newest frame.
+
+        Anchoring to ``latest.captured_at - seconds`` (rather than
+        ``time.monotonic()``) ensures a static window that stops producing DWM
+        frames still yields its recent history.
+        """
+        if math.isnan(seconds):
+            raise ValueError("seconds must not be NaN.")
+        if seconds <= 0:
+            return []
+
+        with self._lock:
+            if not self._frames:
+                return []
+            cutoff = self._frames[-1].captured_at - seconds
+            return [f for f in self._frames if f.captured_at >= cutoff]
+
+    def stats(self) -> dict[str, int | float]:
+        """Return O(1) snapshot of frame count, time span, and JPEG bytes in RAM."""
+        with self._lock:
+            frame_count = len(self._frames)
+            duration_s = (
+                self._frames[-1].captured_at - self._frames[0].captured_at
+                if frame_count >= 2
+                else 0.0
+            )
+            return {
+                "frame_count": frame_count,
+                "duration_s": duration_s,
+                "total_bytes": self._total_bytes,
+            }
+
+    def clear(self) -> None:
+        """Remove all buffered frames and reset the byte counter."""
+        with self._lock:
+            self._frames.clear()
+            self._total_bytes = 0
+
+    def export_mp4(self, seconds: float) -> ClipResult:
+        """Mux the last ``seconds`` of buffered frames into an in-memory MP4 clip."""
+        raise NotImplementedError("MP4 export is implemented in Step 6c.")

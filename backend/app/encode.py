@@ -19,12 +19,21 @@ COMPARE_MAX_SIDES = (1920, 1280, 1024, 768)
 def scaled_size(width: int, height: int, max_side: int) -> tuple[int, int]:
     """Return the size after shrinking so the longer side is at most ``max_side``.
 
-    The proportions are kept, and a small image is never enlarged.
+    The proportions are kept, and a small image is never enlarged. Both sides
+    are clamped to ``[1, max_side]`` so extreme aspect ratios never round down
+    to zero or exceed ``max_side``.
     """
+    if width <= 0 or height <= 0 or max_side <= 0:
+        raise ValueError(
+            "width, height, and max_side must be positive "
+            f"(got {width}x{height}, max_side={max_side})."
+        )
     scale = max_side / max(width, height)
     if scale >= 1:
         return width, height
-    return round(width * scale), round(height * scale)
+    new_width = min(max_side, max(1, round(width * scale)))
+    new_height = min(max_side, max(1, round(height * scale)))
+    return new_width, new_height
 
 
 def encode_jpeg(
