@@ -17,6 +17,7 @@ from app.capture.base import (
     EncodedFrame,
 )
 from app.capture.buffers import SharedFrameBuffer, VideoRingBuffer
+from app.capture.process import ProcessCapture
 
 # backend/captures/ : where captured images are saved. Ignored by git.
 # backend/app/capture/__init__.py -> capture -> app -> backend -> captures.
@@ -65,6 +66,7 @@ __all__ = [
     "CaptureSource",
     "ClipResult",
     "EncodedFrame",
+    "ProcessCapture",
     "SharedFrameBuffer",
     "VideoRingBuffer",
     "capture_one_frame",

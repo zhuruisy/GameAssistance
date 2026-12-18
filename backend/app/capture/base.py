@@ -80,7 +80,7 @@ class CapturedFrame:
     from shared memory, so callers can keep or encode it safely while capture
     continues.
 
-    ``seq`` is a monotonically increasing frame counter (1, 2, 3, ...),
+    ``sequence`` is a monotonically increasing frame counter (1, 2, 3, ...),
     ``captured_at`` is the ``time.monotonic()`` timestamp in seconds, and
     ``wgc_timespan`` is the raw Windows Graphics Capture timestamp
     (100-nanosecond ticks).
@@ -89,7 +89,7 @@ class CapturedFrame:
     image_bgr: np.ndarray
     width: int
     height: int
-    seq: int
+    sequence: int
     captured_at: float
     wgc_timespan: int
 
@@ -110,7 +110,7 @@ class ClipResult:
     """An in-memory MP4 clip muxed on demand from the rolling video buffer."""
 
     mp4_bytes: bytes
-    duration_s: float
+    duration_seconds: float
     frame_count: int
     width: int
     height: int

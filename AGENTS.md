@@ -58,6 +58,26 @@ along the way is part of the point.
   That includes how the language or framework itself behaves and why it is
   designed that way, because the user is learning the stack as the project
   grows. Do not leave changes unexplained.
+### Naming style
+
+- **Use clear, full-word identifiers** instead of terse abbreviations:
+  - Prefer `shared_memory`, `command_pipe`, `pipe_connection`, `frame_buffer`,
+    `video_buffer`, `worker_process`, `process_context`, `sequence_before`,
+    `sequence_after`, `payload_bytes`, `slot_index`, `source_bytes`,
+    `destination_bytes`, `error`, `capture_session`.
+  - Avoid `shm`, `conn`, `buf`, `proc`, `ctx`, `cmd`, `msg`, `src`, `dst`,
+    `idx`, `exc`, `cap`, `st`, `cb_err`, `evt`, and stdlib aliases like
+    `import multiprocessing as mp` (use `import multiprocessing`).
+- **Use full unit suffixes for time and durations:** prefer `_seconds` and
+  `_milliseconds` (`duration_seconds`, `timeout_seconds`, `uptime_seconds`,
+  `interval_milliseconds`) over `_s` / `_ms` in code APIs, fields, and
+  variables.
+- **Avoid shadowing class or module names** by using descriptive role nouns
+  (e.g., `shared_memory: SharedMemory`, `pipe_connection: Connection`,
+  `frame_buffer: SharedFrameBuffer`) rather than truncating words.
+- **Keep universally standard domain acronyms:** `fps`, `jpeg`, `mp4`, `png`,
+  `bgr`, `bgra`, `pid`, `hwnd`, `wgc`, `rpc`, `api`, `tts`, `ocr`, `cli`,
+  `url`, `id`, and idiomatic third-party aliases `import numpy as np` / `cv2`.
 
 ## Language
 
@@ -138,16 +158,20 @@ Decided on 2026-11-28 for the first version:
   looks at the game on a timer and comments on its own. Answering the user's
   questions comes after that.
 
-Decided on 2026-12-02 for the Gemini pipeline (exact state schema and decision
-questions are still open):
+Decided on 2026-12-02 and updated on 2026-12-18 for the Gemini pipeline (exact
+state schema and decision questions are still open):
 
-- **Decision / routing model:** `gemini-decision-1` via the Gemini Decisions
-  API (`v1beta`, `client.decisions.create`), returning calibrated
-  probabilities with 0 output tokens to decide routing, state updates and
-  capture mode.
-- **Main generation models:** `gemini-4-hydrogen` for everyday / companion
-  tasks (`media_resolution="high"`), and `gemini-4-neon` for complex
-  analysis / advice (`media_resolution="high"` or `"ultra_high"`).
+- **Decision / routing model:** `gemini-decision-2` (upgraded from
+  `gemini-decision-1` on 2026-12-18: same $0.10/1M input & 0 output tokens,
+  ~8% fewer input tokens, faster average latency ~537 ms, sharper calibration
+  on A/B state switches and desktop-overlay suppression) via the Gemini
+  Decisions API (`v1beta`, `client.decisions.create`).
+- **Main generation models:** `gemini-4-helium` for everyday / companion tasks
+  (upgraded from `gemini-4-hydrogen` on 2026-12-18: same $1.50/$7.50 pricing,
+  2–5× lower latency, supports `minimal`..`xhigh`, defaults to `low` with
+  `media_resolution="high"` for Neon-grade visual detail in ~1.9–4.8 s), and
+  `gemini-4-neon` for complex analysis / advice (`media_resolution="high"` or
+  `"ultra_high"`).
 - **Encoding:** `backend/app/encode.py` keeps default `max_side = 1280` and
   `quality = 80` (verified on 2026-12-02: `1920` gives the same Gemini image
   token count with higher upload latency and no clear accuracy gain).
@@ -181,10 +205,10 @@ capture, run:
 `backend/app/config.py` reads settings and secrets from `.env` at the
 repository root. Both `GEMINI_API_KEY` and `OPENAI_API_KEY` are optional, so
 either engine runs without the other's key (the engine that needs a key checks
-for it when instantiated). Defaults match the 2026-12-02 decisions:
-`ENGINE=gemini`, `GEMINI_MODEL=gemini-4-hydrogen` (`fast` tier),
+for it when instantiated). Defaults match the 2026-12-18 decisions:
+`ENGINE=gemini`, `GEMINI_MODEL=gemini-4-helium` (`fast` tier),
 `GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
-`GEMINI_DECISION_MODEL=gemini-decision-1`, and `high` media resolution.
+`GEMINI_DECISION_MODEL=gemini-decision-2`, and `high` media resolution.
 
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
 protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),

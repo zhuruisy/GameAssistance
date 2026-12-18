@@ -9,9 +9,9 @@ Two surfaces are exposed on ``GeminiEngine``:
 
 - ``stream(request)`` implements the provider-agnostic async ``Engine``
   protocol over ``generate_content_stream`` (``v1``), routing ``"fast"`` to
-  ``gemini-4-hydrogen`` and ``"strong"`` to ``gemini-4-neon`` by default.
+  ``gemini-4-helium`` and ``"strong"`` to ``gemini-4-neon`` by default.
 - ``decide(...)`` calls the Gemini Decisions API (``v1beta``,
-  ``gemini-decision-1``), returning calibrated probabilities with 0 output
+  ``gemini-decision-2``), returning calibrated probabilities with 0 output
   tokens for routing, state-update and capture-mode checks.
 
 Data use depends on the key's tier, not on a request option. Google's
@@ -64,14 +64,13 @@ def api_key_from(settings: Settings) -> str:
 
 
 def default_thinking_for(model: str) -> ThinkingLevel:
-    """Pick the lowest thinking level a Gemini 3 or 4 model accepts.
+    """Pick the default lightweight thinking level for a Gemini 3 or 4 model.
 
-    Thinking cannot be switched off on these models. ``minimal`` is the
-    lowest level for Flash-Lite and most Flash models, but Gemini 4, Pro,
-    ``gemini-3.7-flash`` and ``gemini-3.8-flash`` reject it, so their lowest
-    is ``low``. This comes from Google's thinking guide, read on 2026-12-02,
-    except for ``gemini-3.7-flash``, which the guide does not list: it
-    rejected ``minimal`` when tried that day.
+    ``minimal`` is used for Flash-Lite and most Flash models. Gemini 4 models
+    (including ``gemini-4-helium``, which supports ``minimal``..``xhigh``),
+    Pro, ``gemini-3.7-flash`` and ``gemini-3.8-flash`` default to ``low`` for
+    the best balance of latency and visual accuracy; callers can still pass
+    ``fast_thinking="minimal"`` explicitly for ``gemini-4-helium``.
     """
     if (
         model.startswith("gemini-4")
@@ -180,9 +179,9 @@ class GeminiEngine:
         self,
         api_key: str,
         *,
-        fast_model: str = "gemini-4-hydrogen",
+        fast_model: str = "gemini-4-helium",
         strong_model: str = "gemini-4-neon",
-        decision_model: str = "gemini-decision-1",
+        decision_model: str = "gemini-decision-2",
         fast_resolution: MediaResolution | None = "high",
         strong_resolution: MediaResolution | None = "high",
         fast_thinking: ThinkingLevel | None = None,

@@ -38,9 +38,9 @@ class Settings(BaseSettings):
     openai_strong_model: str = "gpt-6.2-sol"
 
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-4-hydrogen"
+    gemini_model: str = "gemini-4-helium"
     gemini_strong_model: str = "gemini-4-neon"
-    gemini_decision_model: str = "gemini-decision-1"
+    gemini_decision_model: str = "gemini-decision-2"
     gemini_media_resolution: GeminiResolution = "high"
     gemini_strong_media_resolution: GeminiResolution = "high"
 
