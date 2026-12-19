@@ -88,6 +88,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Save the newest captured frame as a PNG in backend/captures/ before exit.",
     )
+    parser.add_argument(
+        "--save-mp4",
+        action="store_true",
+        help="Export the rolling video buffer as an MP4 in backend/captures/ before exit.",
+    )
+    parser.add_argument(
+        "--mp4-seconds",
+        type=float,
+        default=None,
+        help="Seconds of rolling video to include with --save-mp4 (defaults to --video-seconds).",
+    )
     return parser
 
 
@@ -192,6 +203,25 @@ async def _run_watch(arguments: argparse.Namespace) -> None:
             print(
                 f"Saved newest frame ({last_frame.width}x{last_frame.height}, "
                 f"sequence={last_frame.sequence}) to {output_path}"
+            )
+
+        if arguments.save_mp4:
+            clip_seconds = (
+                config.video_seconds
+                if arguments.mp4_seconds is None
+                else arguments.mp4_seconds
+            )
+            mp4_started_at = time.perf_counter()
+            clip = await capture_session.recent_mp4(clip_seconds)
+            mp4_elapsed_ms = (time.perf_counter() - mp4_started_at) * 1000.0
+            CAPTURES_DIR.mkdir(exist_ok=True)
+            mp4_path = CAPTURES_DIR / f"watch-{datetime.now():%Y%m%d-%H%M%S}.mp4"
+            mp4_path.write_bytes(clip.mp4_bytes)
+            print(
+                f"Saved MP4 clip ({clip.width}x{clip.height}, {clip.frame_count} frames, "
+                f"{clip.duration_seconds:.1f}s, {clip.fps:.1f} FPS, "
+                f"{len(clip.mp4_bytes) / 1024:.0f} KB, muxed in {mp4_elapsed_ms:.0f} ms) "
+                f"to {mp4_path}"
             )
     finally:
         stop_started_at = time.perf_counter()

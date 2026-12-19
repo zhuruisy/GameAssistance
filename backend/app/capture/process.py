@@ -413,6 +413,7 @@ class ProcessCapture:
             "get_mp4",
             {"seconds": float(seconds)},
             expected_kind="mp4",
+            timeout_seconds=max(self._rpc_timeout_seconds, 15.0),
         )
         return clip
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.capture.base import CaptureConfig, EncodedFrame
+from app.capture.base import CaptureConfig, ClipResult, EncodedFrame
 from app.capture.buffers import SharedFrameBuffer, VideoRingBuffer
 from app.capture.worker import (
     _capture_interval_milliseconds,
@@ -32,7 +32,7 @@ class TestWorkerHelpers(unittest.TestCase):
         code = (
             "import sys; "
             "import app.capture.worker; "
-            "forbidden = ('windows_capture', 'cv2', 'fastapi', 'google.genai', 'openai'); "
+            "forbidden = ('windows_capture', 'cv2', 'av', 'fastapi', 'google.genai', 'openai'); "
             "loaded = [module for module in forbidden if module in sys.modules]; "
             "assert not loaded, f'Unexpected eager imports: {loaded}'"
         )
@@ -95,8 +95,14 @@ class TestWorkerHelpers(unittest.TestCase):
     def test_4_handle_command_dispatch_and_error_isolation(self) -> None:
         """IPC dispatcher handles all commands cleanly and never raises on bad input."""
         video_buffer = VideoRingBuffer(max_seconds=15.0, max_frames=32)
-        frame_1 = EncodedFrame(b"jpg1", 1280, 720, 10.0, 100)
-        frame_2 = EncodedFrame(b"jpg2", 1280, 720, 14.0, 200)
+        jpeg_1, width_1, height_1 = _encode_bgr_to_jpeg(
+            np.full((120, 160, 3), 40, dtype=np.uint8), max_side=1280, quality=80
+        )
+        jpeg_2, width_2, height_2 = _encode_bgr_to_jpeg(
+            np.full((120, 160, 3), 180, dtype=np.uint8), max_side=1280, quality=80
+        )
+        frame_1 = EncodedFrame(jpeg_1, width_1, height_1, 10.0, 100)
+        frame_2 = EncodedFrame(jpeg_2, width_2, height_2, 14.0, 200)
         video_buffer.append(frame_1)
         video_buffer.append(frame_2)
 
@@ -125,7 +131,17 @@ class TestWorkerHelpers(unittest.TestCase):
             get_stats=get_stats,
         )
         self.assertFalse(should_stop)
-        self.assertEqual(reply[0], "not_implemented")
+        self.assertEqual(reply[0], "mp4")
+        self.assertIsInstance(reply[1], ClipResult)
+        self.assertEqual(reply[1].frame_count, 2)
+
+        reply, should_stop = _handle_command(
+            ("get_mp4", {"seconds": 0.0}),
+            video_buffer=video_buffer,
+            get_stats=get_stats,
+        )
+        self.assertFalse(should_stop)
+        self.assertEqual(reply[0], "error")
 
         for bad_message in (
             "not-a-tuple",

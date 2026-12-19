@@ -190,10 +190,23 @@ yet. Start it with:
 
     uv --directory backend run uvicorn app.main:app --reload
 
-`backend/app/capture.py` saves one frame of a window as a PNG in
-`backend/captures/`, which git ignores. Run it with part of the window title:
+`backend/app/capture/` is the continuous dual-buffer window capture package
+(upgraded from single-frame `capture.py` in Task 006):
+
+- `base.py`: `CaptureSource` protocol, `CaptureConfig`, `CapturedFrame`,
+  `EncodedFrame`, `ClipResult`, and `CaptureError`.
+- `buffers.py`: `SharedFrameBuffer` (lock-free 3-slot Seqlock ring buffer in
+  OS `SharedMemory`, ~0.3–0.6 ms reads) and `VideoRingBuffer` (worker-private
+  thread-safe compressed JPEG ring buffer with PyAV in-memory H.264 MP4 export
+  preserving millisecond variable-frame-rate PTS).
+- `worker.py` & `process.py`: independent `multiprocessing` (`spawn`) worker
+  process with `ProcessCapture` async controller, serialized `Pipe` RPC, and
+  dedicated cross-process `window_closed` event.
+- `__main__.py`: supports both one-shot PNG capture and continuous `--watch`
+  diagnostics with optional `--save` and `--save-mp4`:
 
     uv --directory backend run python -m app.capture "<part of the window title>"
+    uv --directory backend run python -m app.capture --watch "<part of the window title>" --duration 10 --save --save-mp4
 
 `backend/app/encode.py` shrinks a frame and returns it as JPEG bytes in
 memory. Its defaults (longer side 1280 px, quality 80) were confirmed on
@@ -255,9 +268,12 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   evaluate parallel routing, state-update, urgency and capture-mode
   decisions, writing reports to `backend/captures/gemini-decisions-<time>.md`.
 
-Task 005 is complete: the Gemini model trio (`gemini-decision-1`,
-`gemini-4-hydrogen`, `gemini-4-neon`), image settings (`1280 px`, `high`),
-unified async `engines/base.py` interface, and async `GeminiEngine` /
-`OpenAIResponsesEngine` are in place and verified. Next up is task 006
-(continuous capture). The remaining steps are in `tasks/roadmap.md`. Record
-further decisions here as they are made.
+Task 006 is complete (2026-12-18): the `backend/app/capture/` dual-buffer
+multiprocessing package (`SharedFrameBuffer` + `VideoRingBuffer` + PyAV
+in-memory MP4 export + `ProcessCapture` + `--watch`), 37 automated unit/stress
+tests (`uv --directory backend run python -m unittest discover -s tests -v`),
+and upgraded Gemini defaults (`gemini-decision-2`, `gemini-4-helium`,
+`gemini-4-neon`) are verified on live gameplay streams and inline MP4 video.
+Next up is task 007 (terminal Watch Loop: `session.py` + `cli.py`). The
+remaining steps are in `tasks/roadmap.md`. Record further decisions here as
+they are made.

@@ -19,7 +19,7 @@ import time
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, Any, Protocol
 
-from app.capture.base import CaptureConfig, EncodedFrame
+from app.capture.base import CaptureConfig, CaptureError, EncodedFrame
 from app.capture.buffers import SharedFrameBuffer, VideoRingBuffer
 
 if TYPE_CHECKING:
@@ -122,7 +122,7 @@ def _handle_command(
             clip = video_buffer.export_mp4(seconds)
         except NotImplementedError as error:
             return ("not_implemented", str(error)), False
-        except (TypeError, ValueError, RuntimeError) as error:
+        except (CaptureError, TypeError, ValueError, RuntimeError) as error:
             return ("error", str(error)), False
         return ("mp4", clip), False
 

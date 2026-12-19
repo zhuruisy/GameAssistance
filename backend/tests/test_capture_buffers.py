@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import multiprocessing
 import statistics
@@ -10,12 +11,14 @@ import time
 import unittest
 from typing import Any
 
+import av
 import cv2
 import numpy as np
 
 from app.capture import (
     CapturedFrame,
     CaptureError,
+    ClipResult,
     EncodedFrame,
     SharedFrameBuffer,
     VideoRingBuffer,
@@ -607,6 +610,27 @@ def _make_encoded_frame(
     )
 
 
+def _make_real_jpeg_frame(
+    captured_at: float,
+    *,
+    width: int = 320,
+    height: int = 180,
+    color_bgr: tuple[int, int, int] = (40, 120, 200),
+    wgc_timespan: int = 0,
+) -> EncodedFrame:
+    """Build a real decodable JPEG ``EncodedFrame`` for MP4 muxing tests."""
+    image = np.full((height, width, 3), color_bgr, dtype=np.uint8)
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    assert ok
+    return EncodedFrame(
+        jpeg_bytes=encoded.tobytes(),
+        width=width,
+        height=height,
+        captured_at=captured_at,
+        wgc_timespan=wgc_timespan,
+    )
+
+
 class TestVideoRingBuffer(unittest.TestCase):
     """Unit and multithreaded concurrency tests for ``VideoRingBuffer``."""
 
@@ -776,8 +800,8 @@ class TestVideoRingBuffer(unittest.TestCase):
         self.assertEqual(static_buffer.slice_seconds(2.5), stale_frames[1:])
         self.assertEqual(static_buffer.slice_seconds(10.0), stale_frames)
 
-    def test_6_validation_and_export_mp4_stub(self) -> None:
-        """Invalid config/timestamps/NaN raise ValueError; export_mp4 raises NotImplementedError."""
+    def test_6_validation_and_export_mp4_errors(self) -> None:
+        """Invalid config/timestamps/NaN raise ValueError; empty or corrupt export_mp4 raises CaptureError."""
         for bad_seconds in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
             with self.assertRaises(ValueError):
                 VideoRingBuffer(max_seconds=bad_seconds)
@@ -787,6 +811,9 @@ class TestVideoRingBuffer(unittest.TestCase):
                 VideoRingBuffer(max_frames=bad_frames)
 
         video_buffer = VideoRingBuffer(max_seconds=10.0, max_frames=10)
+        with self.assertRaises(CaptureError):
+            video_buffer.export_mp4(5.0)
+
         for bad_timestamp in (float("nan"), float("inf"), float("-inf")):
             bad_frame = _make_encoded_frame(bad_timestamp)
             with self.assertRaises(ValueError):
@@ -803,8 +830,12 @@ class TestVideoRingBuffer(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             video_buffer.slice_seconds(float("nan"))
-
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaises(ValueError):
+            video_buffer.export_mp4(float("nan"))
+        with self.assertRaises(CaptureError):
+            video_buffer.export_mp4(0.0)
+        # Synthetic non-JPEG bytes must fail cleanly with CaptureError.
+        with self.assertRaises(CaptureError):
             video_buffer.export_mp4(5.0)
 
     def test_7_multithreaded_concurrent_append_and_reads(self) -> None:
@@ -901,6 +932,73 @@ class TestVideoRingBuffer(unittest.TestCase):
             sum(len(frame.jpeg_bytes) for frame in remaining_frames),
         )
         self.assertEqual(remaining_frames[-1].wgc_timespan, total_writes)
+
+    def test_8_export_mp4_vfr_odd_and_mixed_resolutions(self) -> None:
+        """export_mp4 produces valid H.264 MP4 preserving VFR PTS, odd sizes, and resizes."""
+        # Case A: Variable-frame-rate timestamps round-trip accurately.
+        video_buffer = VideoRingBuffer(max_seconds=15.0, max_frames=32)
+        timestamps = [100.0, 100.5, 101.25, 102.0]
+        for index, timestamp in enumerate(timestamps):
+            video_buffer.append(
+                _make_real_jpeg_frame(
+                    timestamp,
+                    width=320,
+                    height=180,
+                    color_bgr=(index * 50, 100, 200 - index * 40),
+                )
+            )
+
+        clip = video_buffer.export_mp4(5.0)
+        self.assertIsInstance(clip, ClipResult)
+        self.assertEqual(clip.mp4_bytes[4:8], b"ftyp")
+        self.assertEqual(clip.frame_count, 4)
+        self.assertEqual((clip.width, clip.height), (320, 180))
+        self.assertAlmostEqual(clip.duration_seconds, 2.0, places=3)
+
+        with av.open(io.BytesIO(clip.mp4_bytes), format="mp4") as container:
+            decoded_frames = list(container.decode(video=0))
+            self.assertEqual(len(decoded_frames), 4)
+            decoded_times = [round(float(frame.time), 3) for frame in decoded_frames]
+            self.assertEqual(decoded_times, [0.0, 0.5, 1.25, 2.0])
+            self.assertEqual(
+                (decoded_frames[0].width, decoded_frames[0].height), (320, 180)
+            )
+
+        # Case B: Odd DPI dimensions (319x179) are padded to even (320x180).
+        odd_buffer = VideoRingBuffer(max_seconds=15.0, max_frames=16)
+        odd_buffer.append(_make_real_jpeg_frame(10.0, width=319, height=179))
+        odd_buffer.append(_make_real_jpeg_frame(10.5, width=319, height=179))
+        odd_clip = odd_buffer.export_mp4(5.0)
+        self.assertEqual((odd_clip.width, odd_clip.height), (320, 180))
+        with av.open(io.BytesIO(odd_clip.mp4_bytes), format="mp4") as container:
+            decoded_odd = list(container.decode(video=0))
+            self.assertEqual(len(decoded_odd), 2)
+            self.assertEqual((decoded_odd[0].width, decoded_odd[0].height), (320, 180))
+
+        # Case C: Mixed resolutions mid-clip normalize to the newest frame's even size.
+        mixed_buffer = VideoRingBuffer(max_seconds=15.0, max_frames=16)
+        mixed_buffer.append(_make_real_jpeg_frame(20.0, width=640, height=360))
+        mixed_buffer.append(_make_real_jpeg_frame(20.5, width=320, height=180))
+        mixed_clip = mixed_buffer.export_mp4(5.0)
+        self.assertEqual((mixed_clip.width, mixed_clip.height), (320, 180))
+        with av.open(io.BytesIO(mixed_clip.mp4_bytes), format="mp4") as container:
+            self.assertEqual(len(list(container.decode(video=0))), 2)
+
+        # Case D: Single frame and duplicate timestamps produce valid monotonic MP4s.
+        single_buffer = VideoRingBuffer(max_seconds=15.0, max_frames=16)
+        single_buffer.append(_make_real_jpeg_frame(30.0))
+        single_clip = single_buffer.export_mp4(5.0)
+        self.assertEqual(single_clip.frame_count, 1)
+        with av.open(io.BytesIO(single_clip.mp4_bytes), format="mp4") as container:
+            self.assertEqual(len(list(container.decode(video=0))), 1)
+
+        single_buffer.append(_make_real_jpeg_frame(30.0))
+        dup_clip = single_buffer.export_mp4(5.0)
+        self.assertEqual(dup_clip.frame_count, 2)
+        with av.open(io.BytesIO(dup_clip.mp4_bytes), format="mp4") as container:
+            decoded_dup = list(container.decode(video=0))
+            self.assertEqual(len(decoded_dup), 2)
+            self.assertGreater(decoded_dup[1].pts, decoded_dup[0].pts)
 
 
 if __name__ == "__main__":

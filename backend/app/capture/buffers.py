@@ -493,5 +493,124 @@ class VideoRingBuffer:
             self._total_bytes = 0
 
     def export_mp4(self, seconds: float) -> ClipResult:
-        """Mux the last ``seconds`` of buffered frames into an in-memory MP4 clip."""
-        raise NotImplementedError("MP4 export is implemented in Step 6c.")
+        """Mux the last ``seconds`` of buffered frames into an in-memory MP4 clip.
+
+        Snapshots the requested frames under the microsecond lock, then runs
+        all JPEG decoding and H.264 encoding completely outside the lock into
+        an ``io.BytesIO`` buffer (zero disk I/O). Real variable-frame-rate
+        timing is preserved via millisecond PTS values derived from each
+        frame's ``captured_at`` timestamp.
+        """
+        frames = self.slice_seconds(seconds)
+        if not frames:
+            raise CaptureError("No buffered frames available to export as MP4.")
+
+        # Lazy-import heavy media libraries only when an MP4 clip is requested.
+        import io
+        from fractions import Fraction
+
+        import av
+        import cv2
+
+        def _even_dimension(dimension: int) -> int:
+            # H.264 yuv420p requires even width and height >= 2.
+            return max(2, dimension + (dimension & 1))
+
+        output_width = _even_dimension(frames[-1].width)
+        output_height = _even_dimension(frames[-1].height)
+
+        span_seconds = frames[-1].captured_at - frames[0].captured_at
+        if len(frames) >= 2 and span_seconds > 0:
+            effective_fps = (len(frames) - 1) / span_seconds
+        else:
+            effective_fps = 2.0
+
+        stream_rate = max(1, min(60, round(effective_fps)))
+        millisecond_time_base = Fraction(1, 1000)
+
+        memory_stream = io.BytesIO()
+        with av.open(memory_stream, mode="w", format="mp4") as container:
+            video_stream = container.add_stream(
+                "libx264",
+                rate=stream_rate,
+                options={
+                    "preset": "ultrafast",
+                    "tune": "zerolatency",
+                    "crf": "28",
+                    "threads": "1",
+                },
+            )
+            video_stream.codec_context.width = output_width
+            video_stream.codec_context.height = output_height
+            video_stream.codec_context.pix_fmt = "yuv420p"
+            video_stream.codec_context.time_base = millisecond_time_base
+            video_stream.time_base = millisecond_time_base
+
+            first_timestamp = frames[0].captured_at
+            previous_pts: int | None = None
+
+            for encoded_frame in frames:
+                decoded_image = cv2.imdecode(
+                    np.frombuffer(encoded_frame.jpeg_bytes, dtype=np.uint8),
+                    cv2.IMREAD_COLOR,
+                )
+                if decoded_image is None:
+                    raise CaptureError(
+                        "Failed to decode a buffered JPEG frame during MP4 export."
+                    )
+
+                decoded_height, decoded_width = decoded_image.shape[:2]
+                if (decoded_width, decoded_height) == (output_width, output_height):
+                    aligned_image = decoded_image
+                elif (
+                    decoded_width <= output_width <= decoded_width + 1
+                    and decoded_height <= output_height <= decoded_height + 1
+                ):
+                    aligned_image = cv2.copyMakeBorder(
+                        decoded_image,
+                        top=0,
+                        bottom=output_height - decoded_height,
+                        left=0,
+                        right=output_width - decoded_width,
+                        borderType=cv2.BORDER_REPLICATE,
+                    )
+                else:
+                    aligned_image = cv2.resize(
+                        decoded_image,
+                        (output_width, output_height),
+                        interpolation=cv2.INTER_AREA,
+                    )
+
+                video_frame = av.VideoFrame.from_ndarray(
+                    aligned_image, format="bgr24"
+                )
+                raw_pts = round((encoded_frame.captured_at - first_timestamp) * 1000.0)
+                pts_milliseconds = (
+                    raw_pts
+                    if previous_pts is None
+                    else max(previous_pts + 1, raw_pts)
+                )
+                previous_pts = pts_milliseconds
+                video_frame.pts = pts_milliseconds
+                video_frame.time_base = millisecond_time_base
+
+                for packet in video_stream.encode(video_frame):
+                    container.mux(packet)
+
+            # Flush any buffered packets from libx264 before closing the container.
+            for packet in video_stream.encode():
+                container.mux(packet)
+
+        duration_seconds = (
+            span_seconds
+            if len(frames) >= 2 and span_seconds > 0
+            else 1.0 / stream_rate
+        )
+        return ClipResult(
+            mp4_bytes=memory_stream.getvalue(),
+            duration_seconds=duration_seconds,
+            frame_count=len(frames),
+            width=output_width,
+            height=output_height,
+            fps=effective_fps,
+        )

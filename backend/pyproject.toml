@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "GameAssistance backend: capture, agents and voice"
 requires-python = ">=3.12"
 dependencies = [
+    "av>=19.1.0",
     "fastapi>=0.165.0",
     "google-genai>=3.6.1",
     "numpy>=2.5.5",

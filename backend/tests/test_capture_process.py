@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import subprocess
 import sys
@@ -11,17 +12,19 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+import av
 import numpy as np
 
 from app.capture import (
     CaptureConfig,
     CaptureError,
+    ClipResult,
     EncodedFrame,
     ProcessCapture,
     SharedFrameBuffer,
     VideoRingBuffer,
 )
-from app.capture.worker import _handle_command, _safe_send
+from app.capture.worker import _encode_bgr_to_jpeg, _handle_command, _safe_send
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -46,13 +49,16 @@ def _synthetic_ready_worker(
             image = np.full(
                 (120, 160, 3), [index * 20, index * 30, index * 40], dtype=np.uint8
             )
-            now = time.monotonic()
+            now = started_at + (index - 1) * 0.5
             frame_buffer.write(image, captured_at=now, wgc_timespan=index * 1000)
+            jpeg_bytes, video_width, video_height = _encode_bgr_to_jpeg(
+                image, max_side=config.video_max_side, quality=config.jpeg_quality
+            )
             video_buffer.append(
                 EncodedFrame(
-                    jpeg_bytes=bytes([index]) * 256,
-                    width=160,
-                    height=120,
+                    jpeg_bytes=jpeg_bytes,
+                    width=video_width,
+                    height=video_height,
                     captured_at=now,
                     wgc_timespan=index * 1000,
                 )
@@ -140,7 +146,7 @@ class TestProcessCapture(unittest.IsolatedAsyncioTestCase):
         code = (
             "import sys; "
             "from app.capture import ProcessCapture, CaptureConfig; "
-            "forbidden = ('windows_capture', 'cv2', 'fastapi', 'google.genai', 'openai'); "
+            "forbidden = ('windows_capture', 'cv2', 'av', 'fastapi', 'google.genai', 'openai'); "
             "loaded = [module for module in forbidden if module in sys.modules]; "
             "assert not loaded, f'Unexpected eager imports: {loaded}'"
         )
@@ -212,12 +218,21 @@ class TestProcessCapture(unittest.IsolatedAsyncioTestCase):
                         [encoded.wgc_timespan for encoded in item], [1000, 2000, 3000]
                     )
 
-            with self.assertRaises(NotImplementedError):
-                await capture_session.recent_mp4(5.0)
+            # Step 6c: recent_mp4 exports a real decodable H.264 clip over Pipe.
+            clip = await capture_session.recent_mp4(5.0)
+            self.assertIsInstance(clip, ClipResult)
+            self.assertEqual(clip.frame_count, 3)
+            self.assertEqual((clip.width, clip.height), (160, 120))
+            self.assertAlmostEqual(clip.duration_seconds, 1.0, places=3)
+            with av.open(io.BytesIO(clip.mp4_bytes), format="mp4") as container:
+                decoded = list(container.decode(video=0))
+                self.assertEqual(len(decoded), 3)
             self.assertTrue(capture_session.is_alive)
 
             with self.assertRaises(ValueError):
                 await capture_session.recent_frames(float("nan"))
+            with self.assertRaises(CaptureError):
+                await capture_session.recent_mp4(0.0)
 
         self.assertFalse(capture_session.is_alive)
         self.assertIsNone(capture_session.pid)
