@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     gemini_media_resolution: GeminiResolution = "high"
     gemini_strong_media_resolution: GeminiResolution = "high"
 
+    openrouter_api_key: SecretStr | None = None
+
 
 def load_settings() -> Settings:
     """Read the settings now. Raises an error naming any missing setting."""

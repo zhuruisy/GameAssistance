@@ -130,10 +130,9 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
-Still open, to be decided with the user when each is first needed: the AI
-models, the text-to-speech provider, the UI component libraries, and the
-protocol between frontend and backend. Candidates found in research so far,
-none of them decided:
+Still open, to be decided with the user when each is first needed: the exact
+TTS voice, the UI component libraries, and the protocol between frontend and
+backend. Candidates found in research so far, none of them decided:
 
 - UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
   markdown, Motion for animation.
@@ -179,6 +178,21 @@ state schema and decision questions are still open):
   local OCR models can be added later for fast state extraction and HUD
   number reading.
 
+Decided on 2026-12-18 for TTS (to be implemented in Task 011):
+
+- **Separate TTS layer:** keep speech synthesis in its own swappable module
+  (separate from LLM `engines/`) so brain and voice providers can be mixed
+  independently and audio playback/cancellation stays decoupled from LLM
+  streaming.
+- **Initial provider and model:** OpenRouter's unified speech endpoint
+  (`POST https://openrouter.ai/api/v1/audio/speech`, using `OPENROUTER_API_KEY`
+  from `.env`) with **`bytedance-seed/seed-tts-3-0`** as the starting model
+  ($20/1M chars ≈ ~$0.10/hr, ~620–680 ms warm TTFA, native Chinese naturalness,
+  `instructions` / inline audio tags / `speed`, 502 voices). Specific voice
+  selection is deferred to Task 011. Backups on the same OpenRouter endpoint:
+  `microsoft/mai-voice-2.1-flash` (~345 ms TTFA, ~$0.075/hr) and
+  `minimax/speech-2.8-turbo` (~334 ms TTFA, ~$0.60/hr).
+
 The planned module layout and the step-by-step task list are in
 `tasks/roadmap.md`, a local file that git ignores. Read it before working on
 the backend.
@@ -216,11 +230,11 @@ capture, run:
     uv --directory backend run python -m app.encode
 
 `backend/app/config.py` reads settings and secrets from `.env` at the
-repository root. Both `GEMINI_API_KEY` and `OPENAI_API_KEY` are optional, so
-either engine runs without the other's key (the engine that needs a key checks
-for it when instantiated). Defaults match the 2026-12-18 decisions:
-`ENGINE=gemini`, `GEMINI_MODEL=gemini-4-helium` (`fast` tier),
-`GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
+repository root. `GEMINI_API_KEY`, `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`
+are all optional, so each provider runs without the others' keys (the module
+that needs a key checks for it when instantiated). Defaults match the
+2026-12-18 decisions: `ENGINE=gemini`, `GEMINI_MODEL=gemini-4-helium` (`fast`
+tier), `GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
 `GEMINI_DECISION_MODEL=gemini-decision-2`, and `high` media resolution.
 
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
@@ -267,6 +281,10 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   API) on real screenshots paired with simulated internal game states to
   evaluate parallel routing, state-update, urgency and capture-mode
   decisions, writing reports to `backend/captures/gemini-decisions-<time>.md`.
+- `bench_openrouter_tts.py` benchmarks TTS models on OpenRouter's unified
+  `/api/v1/audio/speech` endpoint for streaming TTFA, total latency, PyAV audio
+  duration/RTF/RMS, and live catalog pricing, writing a Markdown report and a
+  side-by-side HTML listening player to `backend/captures/tts-bench-<time>/`.
 
 Task 006 is complete (2026-12-18): the `backend/app/capture/` dual-buffer
 multiprocessing package (`SharedFrameBuffer` + `VideoRingBuffer` + PyAV
