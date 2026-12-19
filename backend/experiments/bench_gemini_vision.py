@@ -90,6 +90,8 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "gemini-4-carbon": (4.00, 0.20, 20.00),
     "gemini-4-argon": (4.00, 0.20, 20.00),
     "gemini-4-neon": (3.00, 0.15, 15.00),
+    "gemini-helium": (1.50, 0.075, 7.50),
+    "gemini-4-helium": (1.50, 0.075, 7.50),
     "gemini-4-hydrogen": (1.50, 0.075, 7.50),
     "gemini-3.8-flash": (0.75, 0.075, 3.75),
     "gemini-3.6-flash": (0.75, 0.075, 3.75),
