@@ -142,6 +142,7 @@ class OpenAIResponsesEngine:
         detail: ImageDetail = "high",
         fast_effort: ReasoningEffort | None = None,
         strong_effort: ReasoningEffort | None = None,
+        utility_effort: ReasoningEffort | None = None,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key)
         self.fast_model = fast_model
@@ -149,6 +150,7 @@ class OpenAIResponsesEngine:
         self.detail = detail
         self.fast_effort = fast_effort
         self.strong_effort = strong_effort
+        self.utility_effort = utility_effort
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "OpenAIResponsesEngine":
@@ -162,6 +164,9 @@ class OpenAIResponsesEngine:
         if tier == "strong":
             model = self.strong_model
             effort = self.strong_effort or default_effort_for(model)
+        elif tier == "utility":
+            model = self.fast_model
+            effort = self.utility_effort or default_effort_for(model)
         else:
             model = self.fast_model
             effort = self.fast_effort or default_effort_for(model)

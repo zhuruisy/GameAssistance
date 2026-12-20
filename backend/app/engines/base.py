@@ -11,7 +11,7 @@ framework) implements the narrow ``Engine`` protocol defined here:
   ``media_resolution`` / ``thinking_level`` or OpenAI's ``detail`` /
   ``reasoning.effort`` stay hidden inside each engine module. Callers only ask
   for a ``tier`` (``"fast"`` for everyday companion tasks, ``"strong"`` for
-  complex analysis).
+  complex analysis, ``"utility"`` for lightweight extraction/background tasks).
 - **Async streaming:** ``stream()`` yields ``TextDelta`` chunks as they arrive
   and finishes with one ``ReplyDone`` event carrying timings and token counts.
 """
@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-Tier = Literal["fast", "strong"]
+Tier = Literal["fast", "strong", "utility"]
 
 
 class EngineError(Exception):

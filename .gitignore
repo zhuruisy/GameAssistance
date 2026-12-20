@@ -24,3 +24,6 @@ __pycache__/
 
 # Captured screenshots (may show private content)
 captures/
+
+# Local per-game knowledge, templates, and live match state snapshots
+games/

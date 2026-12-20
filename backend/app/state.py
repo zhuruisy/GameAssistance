@@ -1,0 +1,540 @@
+"""Cross-game profile loading and layered match state management.
+
+This module is pure Python (standard library only, zero capture or AI SDK
+imports). It separates two distinct kinds of data:
+
+1. **Static game profile (``GameProfile``):** per-game knowledge and templates
+   loaded once from ``games/<game_slug>/`` (with zero-config built-in defaults
+   so any game works immediately).
+2. **Dynamic match state (``MatchState``):** live structured fields, visual
+   situation notes, anti-anchoring rendering, and atomic disk persistence.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import tempfile
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from app.config import REPO_ROOT
+
+# Local per-game data root (git-ignored): <repo>/games/<game_slug>/
+GAMES_DIR = REPO_ROOT / "games"
+
+DEFAULT_GAME_SLUG = "default"
+MAX_SLUG_LENGTH = 64
+DEFAULT_MAX_NOTES_CHARS = 1500
+_TRUNCATION_SUFFIX = "..."
+_ATOMIC_REPLACE_RETRIES = 3
+_ATOMIC_REPLACE_RETRY_DELAY_SECONDS = 0.015
+
+ANTI_ANCHORING_NOTICE = (
+    "> Note: Cached state below may be stale or occluded. Always treat the live "
+    "screenshot as ground truth and do not guess unreadable values."
+)
+
+# Reserved filenames on Windows that cannot be used as bare directory names.
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{number}" for number in range(1, 10)),
+        *(f"lpt{number}" for number in range(1, 10)),
+    }
+)
+
+# Built-in cross-game fallback template used when games/<slug>/state_template.md
+# does not exist.
+DEFAULT_STATE_TEMPLATE_MARKDOWN = """\
+- **当前阶段 / 场景**：（例如：对局中、商店、选牌、战斗、准备界面、主菜单等）
+- **可见 HUD 与核心数值**：（如血量、金钱、资源、等级、比分、计时器；若被弹窗遮挡或看不清，必须写“未知/被遮挡”，禁止猜测）
+- **场上关键实体与物品**：（己方/敌方状态、装备/卡牌、待选选项或当前悬停弹窗的核心信息）
+- **近期关键变化**：（相比上次观察刚刚发生的明显变动）"""
+
+
+def slugify_game_name(raw_name: str) -> str:
+    """Convert an arbitrary game name or window title into a safe ASCII slug.
+
+    Examples:
+        - ``"The Bazaar"`` -> ``"the-bazaar"``
+        - ``"Black Myth: Wukong"`` -> ``"black-myth-wukong"``
+        - ``"黑神话：悟空"`` -> ``"default"`` (pure non-ASCII falls back safely)
+    """
+    normalized = (
+        unicodedata.normalize("NFKD", raw_name)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .lower()
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")
+    if len(slug) > MAX_SLUG_LENGTH:
+        slug = slug[:MAX_SLUG_LENGTH].rstrip("-")
+    if not slug:
+        return DEFAULT_GAME_SLUG
+    if slug in _WINDOWS_RESERVED_NAMES:
+        return f"game-{slug}"
+    return slug
+
+
+def _read_optional_markdown(path: Path) -> str | None:
+    """Return stripped UTF-8 text if ``path`` exists and is non-empty, else ``None``."""
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8").strip()
+    return text or None
+
+
+@dataclass(frozen=True)
+class GameProfile:
+    """Static per-game knowledge, templates, and live state file paths.
+
+    Loaded once when a watch session starts and kept immutable throughout the
+    match. All files under ``games/<game_slug>/`` are optional: when missing,
+    ``state_template_markdown`` falls back to ``DEFAULT_STATE_TEMPLATE_MARKDOWN``.
+    """
+
+    game_slug: str
+    directory: Path
+    wiki_markdown: str | None
+    state_template_markdown: str
+    has_custom_wiki: bool
+    has_custom_template: bool
+    current_state_markdown_path: Path
+    current_state_json_path: Path
+
+
+def load_game_profile(
+    game_name: str = DEFAULT_GAME_SLUG,
+    *,
+    games_directory: Path = GAMES_DIR,
+) -> GameProfile:
+    """Load optional static files from ``games/<slug>/`` without side effects.
+
+    Does not create ``games/<slug>/`` on disk; directories are created lazily
+    only when state files are written.
+    """
+    game_slug = slugify_game_name(game_name)
+    directory = games_directory / game_slug
+
+    wiki_markdown = _read_optional_markdown(directory / "wiki.md")
+    custom_template = _read_optional_markdown(directory / "state_template.md")
+
+    return GameProfile(
+        game_slug=game_slug,
+        directory=directory,
+        wiki_markdown=wiki_markdown,
+        state_template_markdown=(
+            custom_template
+            if custom_template is not None
+            else DEFAULT_STATE_TEMPLATE_MARKDOWN
+        ),
+        has_custom_wiki=wiki_markdown is not None,
+        has_custom_template=custom_template is not None,
+        current_state_markdown_path=directory / "current_state.md",
+        current_state_json_path=directory / "current_state.json",
+    )
+
+
+class StateSource(StrEnum):
+    """Authority-ordered sources that can write into ``MatchState``.
+
+    Each member is both a plain ``str`` (serializes directly to JSON and
+    Markdown as ``"vision"``, ``"decision"``, ``"ocr"``, ``"log"``) and
+    carries an integer ``priority`` (higher authority wins on conflict).
+    """
+
+    priority: int
+
+    def __new__(cls, value: str, priority: int) -> StateSource:
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.priority = priority
+        return member
+
+    VISION = ("vision", 1)
+    DECISION = ("decision", 2)
+    OCR = ("ocr", 3)
+    LOG = ("log", 4)
+
+
+def _validate_unit_interval(value: float, *, parameter_name: str) -> None:
+    """Ensure ``value`` is a finite probability/confidence in ``[0.0, 1.0]``."""
+    if isinstance(value, bool) or not math.isfinite(value) or not (0.0 <= value <= 1.0):
+        raise ValueError(
+            f"{parameter_name} must be a finite number between 0.0 and 1.0 (got {value!r})."
+        )
+
+
+def _values_equal(first_value: Any, second_value: Any) -> bool:
+    """Compare two field values without conflating ``bool`` with ``int`` (``True == 1``)."""
+    if isinstance(first_value, bool) != isinstance(second_value, bool):
+        return False
+    return bool(first_value == second_value)
+
+
+def _truncate_notes(raw_markdown: str, max_chars: int) -> str:
+    """Normalize line endings/whitespace and cap notes at ``max_chars`` characters.
+
+    When truncation is required, prefers breaking on a nearby newline so bullet
+    lists do not end abruptly mid-line unless no clean break is close.
+    """
+    if isinstance(max_chars, bool) or max_chars <= 0:
+        raise ValueError(f"max_notes_chars must be a positive integer (got {max_chars!r}).")
+
+    cleaned = raw_markdown.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= len(_TRUNCATION_SUFFIX):
+        return cleaned[:max_chars]
+
+    budget = max_chars - len(_TRUNCATION_SUFFIX)
+    prefix = cleaned[:budget]
+    last_newline = prefix.rfind("\n")
+    if last_newline >= int(budget * 0.7):
+        prefix = prefix[:last_newline]
+    return prefix.rstrip() + _TRUNCATION_SUFFIX
+
+
+def _age_seconds(updated_at: float, now_monotonic: float) -> int:
+    """Return non-negative whole seconds elapsed since ``updated_at``."""
+    return max(0, round(now_monotonic - updated_at))
+
+
+def _format_iso_timestamp(epoch_seconds: float | None) -> str | None:
+    """Convert UNIX epoch seconds into a local-timezone ISO-8601 string."""
+    if epoch_seconds is None:
+        return None
+    return (
+        datetime.fromtimestamp(epoch_seconds, tz=timezone.utc)
+        .astimezone()
+        .isoformat(timespec="seconds")
+    )
+
+
+def _format_inline_value(value: Any) -> str:
+    """Format one structured field value cleanly for single-line Markdown."""
+    if value is None:
+        text = "null"
+    elif isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False)
+    else:
+        text = str(value)
+    return text.replace("\r\n", " ").replace("\n", " ").replace("`", "'")
+
+
+@dataclass(frozen=True)
+class StateField:
+    """One immutable observation stored in ``MatchState.structured_fields``."""
+
+    value: Any
+    label: str
+    source: StateSource
+    updated_at: float
+    updated_at_epoch: float
+    frame_sequence: int
+    confidence: float | None = None
+    previous_value: Any = None
+    has_previous_value: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "source", StateSource(self.source))
+        if self.frame_sequence < 0:
+            raise ValueError(
+                f"frame_sequence must be non-negative (got {self.frame_sequence!r})."
+            )
+        if self.confidence is not None:
+            _validate_unit_interval(self.confidence, parameter_name="confidence")
+
+
+@dataclass
+class MatchState:
+    """Live per-match state combining cross-game structured fields and notes.
+
+    ``structured_fields`` holds dynamic key-value observations without
+    hardcoding any game-specific schema. Higher-authority sources (``log``,
+    ``ocr``) are protected from accidental overwrites by lower-authority
+    sources (``decision``, ``vision``).
+    """
+
+    game_slug: str = DEFAULT_GAME_SLUG
+    structured_fields: dict[str, StateField] = field(default_factory=dict)
+    notes_markdown: str = ""
+    notes_updated_at: float | None = None
+    notes_updated_at_epoch: float | None = None
+    notes_frame_sequence: int | None = None
+    max_notes_chars: int = DEFAULT_MAX_NOTES_CHARS
+
+    def __post_init__(self) -> None:
+        self.game_slug = slugify_game_name(self.game_slug)
+        if isinstance(self.max_notes_chars, bool) or self.max_notes_chars <= 0:
+            raise ValueError(
+                f"max_notes_chars must be a positive integer (got {self.max_notes_chars!r})."
+            )
+        if self.notes_frame_sequence is not None and self.notes_frame_sequence < 0:
+            raise ValueError(
+                f"notes_frame_sequence must be non-negative (got {self.notes_frame_sequence!r})."
+            )
+        if self.notes_markdown:
+            self.notes_markdown = _truncate_notes(
+                self.notes_markdown, self.max_notes_chars
+            )
+
+    def get_field(self, field_name: str) -> StateField | None:
+        """Return the stored ``StateField`` for ``field_name``, or ``None``."""
+        return self.structured_fields.get(field_name.strip())
+
+    def set_field(
+        self,
+        field_name: str,
+        value: Any,
+        *,
+        source: StateSource,
+        frame_sequence: int,
+        label: str | None = None,
+        confidence: float | None = None,
+        min_confidence: float | None = None,
+        updated_at: float | None = None,
+        updated_at_epoch: float | None = None,
+        force: bool = False,
+    ) -> bool:
+        """Write or update one structured field subject to confidence and source rules.
+
+        Returns ``True`` if the field was written, or ``False`` if rejected by
+        ``min_confidence`` or by an existing higher-priority source.
+        """
+        normalized_name = field_name.strip()
+        if not normalized_name:
+            raise ValueError("field_name must not be empty.")
+        resolved_source = StateSource(source)
+        if frame_sequence < 0:
+            raise ValueError(
+                f"frame_sequence must be non-negative (got {frame_sequence!r})."
+            )
+        if confidence is not None:
+            _validate_unit_interval(confidence, parameter_name="confidence")
+        if min_confidence is not None:
+            _validate_unit_interval(min_confidence, parameter_name="min_confidence")
+            if confidence is None or confidence < min_confidence:
+                return False
+
+        existing = self.structured_fields.get(normalized_name)
+        if existing is not None and not force:
+            if resolved_source.priority < existing.source.priority:
+                return False
+
+        resolved_label = (
+            label.strip()
+            if label is not None and label.strip()
+            else (existing.label if existing is not None else normalized_name)
+        )
+
+        has_previous_value = False
+        previous_value: Any = None
+        if existing is not None and not _values_equal(existing.value, value):
+            has_previous_value = True
+            previous_value = existing.value
+
+        monotonic_now = time.monotonic() if updated_at is None else updated_at
+        epoch_now = time.time() if updated_at_epoch is None else updated_at_epoch
+
+        self.structured_fields[normalized_name] = StateField(
+            value=value,
+            label=resolved_label,
+            source=resolved_source,
+            updated_at=monotonic_now,
+            updated_at_epoch=epoch_now,
+            frame_sequence=frame_sequence,
+            confidence=confidence,
+            previous_value=previous_value,
+            has_previous_value=has_previous_value,
+        )
+        return True
+
+    def update_notes(
+        self,
+        markdown: str,
+        *,
+        frame_sequence: int,
+        updated_at: float | None = None,
+        updated_at_epoch: float | None = None,
+    ) -> str:
+        """Overwrite ``notes_markdown`` with a normalized, length-capped snapshot.
+
+        Notes are replaced as a whole (never appended) so stale visual details
+        cannot accumulate over a long match, and ``structured_fields`` remain
+        untouched. Returns the stored text.
+        """
+        if frame_sequence < 0:
+            raise ValueError(
+                f"frame_sequence must be non-negative (got {frame_sequence!r})."
+            )
+        normalized = _truncate_notes(markdown, self.max_notes_chars)
+        self.notes_markdown = normalized
+        self.notes_frame_sequence = frame_sequence
+        self.notes_updated_at = time.monotonic() if updated_at is None else updated_at
+        self.notes_updated_at_epoch = (
+            time.time() if updated_at_epoch is None else updated_at_epoch
+        )
+        return normalized
+
+    def render_context_markdown(self, *, now_monotonic: float | None = None) -> str:
+        """Render both state layers into one anti-anchoring Markdown context view."""
+        current_monotonic = time.monotonic() if now_monotonic is None else now_monotonic
+
+        lines: list[str] = [
+            f"# Current Match State (`{self.game_slug}`)",
+            "",
+            ANTI_ANCHORING_NOTICE,
+            "",
+            "## Structured State",
+        ]
+
+        if not self.structured_fields:
+            lines.append("_No structured fields recorded yet._")
+        else:
+            for field_name, record in self.structured_fields.items():
+                value_text = _format_inline_value(record.value)
+                change_suffix = ""
+                if record.has_previous_value:
+                    previous_text = _format_inline_value(record.previous_value)
+                    change_suffix = f" (was `{previous_text}`)"
+
+                metadata_parts: list[str] = [f"source: {record.source}"]
+                if record.confidence is not None:
+                    metadata_parts.append(f"conf: {record.confidence:.2f}")
+                metadata_parts.append(
+                    f"updated {_age_seconds(record.updated_at, current_monotonic)}s ago"
+                )
+                metadata_parts.append(f"frame #{record.frame_sequence}")
+
+                lines.append(
+                    f"- **{record.label}** (`{field_name}`): `{value_text}`"
+                    f"{change_suffix} [{', '.join(metadata_parts)}]"
+                )
+
+        lines.extend(["", "## Visual Situation Notes"])
+        if not self.notes_markdown:
+            lines.append("_No visual notes recorded yet._")
+        else:
+            if (
+                self.notes_updated_at is not None
+                and self.notes_frame_sequence is not None
+            ):
+                age_value = _age_seconds(self.notes_updated_at, current_monotonic)
+                lines.append(
+                    f"_Updated {age_value}s ago (frame #{self.notes_frame_sequence})_"
+                )
+            lines.append(self.notes_markdown)
+
+        return "\n".join(lines) + "\n"
+
+    def to_dict(self, *, now_monotonic: float | None = None) -> dict[str, Any]:
+        """Return a JSON-serializable snapshot of this match state."""
+        current_monotonic = time.monotonic() if now_monotonic is None else now_monotonic
+
+        serialized_fields: dict[str, dict[str, Any]] = {}
+        for field_name, record in self.structured_fields.items():
+            serialized_fields[field_name] = {
+                "value": record.value,
+                "label": record.label,
+                "source": record.source,
+                "priority": record.source.priority,
+                "frame_sequence": record.frame_sequence,
+                "confidence": record.confidence,
+                "updated_at_epoch": record.updated_at_epoch,
+                "updated_at_iso": _format_iso_timestamp(record.updated_at_epoch),
+                "age_seconds": _age_seconds(record.updated_at, current_monotonic),
+                "has_previous_value": record.has_previous_value,
+                "previous_value": record.previous_value,
+            }
+
+        notes_age_seconds = (
+            _age_seconds(self.notes_updated_at, current_monotonic)
+            if self.notes_updated_at is not None
+            else None
+        )
+
+        return {
+            "game_slug": self.game_slug,
+            "max_notes_chars": self.max_notes_chars,
+            "structured_fields": serialized_fields,
+            "notes": {
+                "markdown": self.notes_markdown,
+                "frame_sequence": self.notes_frame_sequence,
+                "updated_at_epoch": self.notes_updated_at_epoch,
+                "updated_at_iso": _format_iso_timestamp(self.notes_updated_at_epoch),
+                "age_seconds": notes_age_seconds,
+            },
+        }
+
+
+def atomic_write_text(target_path: Path, content: str) -> None:
+    """Atomically write UTF-8 ``content`` to ``target_path`` via a sibling temp file.
+
+    Writing to a temporary file in the same directory and replacing via
+    ``os.replace`` prevents external readers (such as VS Code or a future UI)
+    from observing partially written files. Retries briefly on Windows
+    ``PermissionError`` in case a file watcher momentarily holds a read handle.
+    """
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(content)
+            temporary_file.flush()
+
+        for attempt in range(_ATOMIC_REPLACE_RETRIES):
+            try:
+                os.replace(temporary_path, target_path)
+                temporary_path = None
+                return
+            except PermissionError:
+                if attempt + 1 >= _ATOMIC_REPLACE_RETRIES:
+                    raise
+                time.sleep(_ATOMIC_REPLACE_RETRY_DELAY_SECONDS)
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def save_match_state(
+    match_state: MatchState,
+    profile: GameProfile,
+    *,
+    now_monotonic: float | None = None,
+) -> tuple[Path, Path]:
+    """Atomically persist ``current_state.md`` and ``current_state.json`` for ``profile``."""
+    current_monotonic = time.monotonic() if now_monotonic is None else now_monotonic
+
+    markdown_text = match_state.render_context_markdown(
+        now_monotonic=current_monotonic
+    )
+    json_payload = match_state.to_dict(now_monotonic=current_monotonic)
+    json_text = json.dumps(json_payload, ensure_ascii=False, indent=2) + "\n"
+
+    atomic_write_text(profile.current_state_markdown_path, markdown_text)
+    atomic_write_text(profile.current_state_json_path, json_text)
+    return profile.current_state_markdown_path, profile.current_state_json_path

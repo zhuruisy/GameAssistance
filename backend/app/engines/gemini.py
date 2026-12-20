@@ -9,7 +9,9 @@ Two surfaces are exposed on ``GeminiEngine``:
 
 - ``stream(request)`` implements the provider-agnostic async ``Engine``
   protocol over ``generate_content_stream`` (``v1``), routing ``"fast"`` to
-  ``gemini-4-helium`` and ``"strong"`` to ``gemini-4-neon`` by default.
+  ``gemini-4-helium`` (default ``low`` thinking), ``"utility"`` to
+  ``gemini-4-helium`` (``minimal`` thinking for fast state extraction), and
+  ``"strong"`` to ``gemini-4-neon`` by default.
 - ``decide(...)`` calls the Gemini Decisions API (``v1beta``,
   ``gemini-decision-2``), returning calibrated probabilities with 0 output
   tokens for routing, state-update and capture-mode checks.
@@ -80,6 +82,19 @@ def default_thinking_for(model: str) -> ThinkingLevel:
     ):
         return "low"
     return "minimal"
+
+
+def minimal_thinking_for(model: str) -> ThinkingLevel:
+    """Pick the lightest thinking level accepted by ``model`` for utility tasks.
+
+    ``gemini-4-helium`` and most Flash / Flash-Lite models accept ``minimal``
+    (fastest and cheapest for state extraction). Models that reject ``minimal``
+    (other Gemini 4 variants, Pro, ``3.7-flash``, ``3.8-flash``) fall back to
+    ``low``.
+    """
+    if "helium" in model:
+        return "minimal"
+    return default_thinking_for(model)
 
 
 def build_contents(
@@ -186,6 +201,7 @@ class GeminiEngine:
         strong_resolution: MediaResolution | None = "high",
         fast_thinking: ThinkingLevel | None = None,
         strong_thinking: ThinkingLevel | None = None,
+        utility_thinking: ThinkingLevel | None = None,
     ) -> None:
         self._client = genai.Client(api_key=api_key)
         self.fast_model = fast_model
@@ -195,6 +211,7 @@ class GeminiEngine:
         self.strong_resolution = strong_resolution
         self.fast_thinking = fast_thinking
         self.strong_thinking = strong_thinking
+        self.utility_thinking = utility_thinking
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "GeminiEngine":
@@ -214,6 +231,10 @@ class GeminiEngine:
             model = self.strong_model
             resolution = self.strong_resolution
             thinking = self.strong_thinking or default_thinking_for(model)
+        elif tier == "utility":
+            model = self.fast_model
+            resolution = self.fast_resolution
+            thinking = self.utility_thinking or minimal_thinking_for(model)
         else:
             model = self.fast_model
             resolution = self.fast_resolution
