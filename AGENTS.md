@@ -240,23 +240,42 @@ tier), `GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
 protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),
 shared types (`EngineRequest`, `Turn`, `ReplyResult`, `TextDelta`,
-`ReplyDone`, `EngineError`), and `collect_stream`. All engines are stateless:
-history is text-only and passed in on every call. `backend/app/engines/__init__.py`
-exposes `create_engine(settings)`, which lazily imports only the configured
-provider.
+`ReplyDone`, `EngineError`, and `Tier = Literal["fast", "strong", "utility"]`),
+and `collect_stream`. All engines are stateless: history is text-only and
+passed in on every call. `backend/app/engines/__init__.py` exposes
+`create_engine(settings)`, which lazily imports only the configured provider.
 
 `backend/app/engines/gemini.py` implements `GeminiEngine` (async streaming via
-`client.aio.models.generate_content_stream`, plus `decide(...)` via the
-`v1beta` Decisions API on the same client). `backend/app/engines/openai_responses.py`
-implements `OpenAIResponsesEngine` on `AsyncOpenAI` (Responses API,
-`store=False`). Both modules contain production engine code only; manual
-smoke-test commands live in `backend/experiments/check_engine.py`:
+`client.aio.models.generate_content_stream`, mapping `"fast"` to
+`gemini-4-helium` `low`, `"utility"` to `gemini-4-helium` `minimal` for fast
+state extraction, and `"strong"` to `gemini-4-neon` `low`; plus `decide(...)`
+via the `v1beta` Decisions API on the same client).
+`backend/app/engines/openai_responses.py` implements `OpenAIResponsesEngine`
+on `AsyncOpenAI` (Responses API, `store=False`). Both modules contain
+production engine code only; manual smoke-test commands live in
+`backend/experiments/check_engine.py`:
 
     uv --directory backend run python -m experiments.check_engine
     uv --directory backend run python -m experiments.check_engine --list-models
     uv --directory backend run python -m experiments.check_engine captures/<file>.png
     uv --directory backend run python -m experiments.check_engine captures/<file>.png --tier strong
     uv --directory backend run python -m experiments.check_engine --engine openai
+
+`backend/app/state.py` (pure Python stdlib, zero capture/AI SDK imports) owns
+cross-game static profiles and live layered match state (Step 7a):
+
+- `GameProfile` + `load_game_profile` + `slugify_game_name`: normalizes game
+  names into ASCII directory slugs under git-ignored `games/<slug>/` and loads
+  optional `wiki.md` and `state_template.md` with a built-in universal
+  fallback template (zero config needed to start on any game).
+- `StateSource(StrEnum)` (`VISION(1) < DECISION(2) < OCR(3) < LOG(4)`),
+  immutable `StateField`, and mutable `MatchState`: combines a cross-game
+  dynamic `structured_fields` map (protected by source-priority and
+  `min_confidence` gates, with automatic `previous_value` change tracking)
+  with length-capped `notes_markdown` (`update_notes`), anti-anchoring
+  `render_context_markdown()`, JSON-ready `to_dict()`, and Windows-safe atomic
+  persistence (`save_match_state` writing `current_state.md` and
+  `current_state.json`).
 
 Experiments that are not part of the assistant itself live in
 `backend/experiments/`. `compare_models.py` there sends the same
@@ -281,17 +300,28 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   API) on real screenshots paired with simulated internal game states to
   evaluate parallel routing, state-update, urgency and capture-mode
   decisions, writing reports to `backend/captures/gemini-decisions-<time>.md`.
+- `bench_decision2_boundaries.py` probes `gemini-decision-2` capability
+  boundaries on the 12-second Dota 2 capture across full-frame `medium`/`high`,
+  cropped minimap/topbar HUD regions, A/B combat-to-calm flips, and 12s inline
+  MP4 vs 2-frame BEFORE/AFTER comparisons (writing reports to
+  `backend/captures/decision2-boundaries-<time>.md`). Verified on 2026-12-19
+  (70/83 checks, $0.00205): full-frame `medium` beats `high` on macro state,
+  cooldowns, HP/mana buckets, 3D combat semantics, and spectator/stream
+  detection (`is_spectator_or_stream_view`, P=0.99 — future product idea:
+  auto-switch between "Companion Mode" and "Watch-Along / Caster Mode");
+  cropping fixed HUD regions unlocks topbar dead counts (0.99) and minimap
+  wards (0.72) / Roshan / Glyph (0.96–0.97); 2-frame BEFORE+AFTER (7/7, 419 ms)
+  outperforms 12s MP4 (5/7, 1031 ms) on fine HUD deltas; exact minimap tower
+  counting stays low-confidence (0.25–0.50) and is naturally filtered out by
+  `min_confidence=0.70`.
 - `bench_openrouter_tts.py` benchmarks TTS models on OpenRouter's unified
   `/api/v1/audio/speech` endpoint for streaming TTFA, total latency, PyAV audio
   duration/RTF/RMS, and live catalog pricing, writing a Markdown report and a
   side-by-side HTML listening player to `backend/captures/tts-bench-<time>/`.
 
-Task 006 is complete (2026-12-18): the `backend/app/capture/` dual-buffer
-multiprocessing package (`SharedFrameBuffer` + `VideoRingBuffer` + PyAV
-in-memory MP4 export + `ProcessCapture` + `--watch`), 37 automated unit/stress
-tests (`uv --directory backend run python -m unittest discover -s tests -v`),
-and upgraded Gemini defaults (`gemini-decision-2`, `gemini-4-helium`,
-`gemini-4-neon`) are verified on live gameplay streams and inline MP4 video.
-Next up is task 007 (terminal Watch Loop: `session.py` + `cli.py`). The
-remaining steps are in `tasks/roadmap.md`. Record further decisions here as
-they are made.
+Task 006 is complete (2026-12-18), and Task 007 Step 7a (`state.py`, engine
+`"utility"` tier, `games/` in `.gitignore`, 65 automated unit/stress tests
+passing via `uv --directory backend run python -m unittest discover -s tests -v`)
+is complete (2026-12-19). Next up are Task 007 Step 7b (`session.py` Watch
+Loop) and Step 7c (`cli.py`). The remaining steps are in `tasks/roadmap.md`.
+Record further decisions here as they are made.
