@@ -58,6 +58,14 @@ along the way is part of the point.
   That includes how the language or framework itself behaves and why it is
   designed that way, because the user is learning the stack as the project
   grows. Do not leave changes unexplained.
+- **Prefer inline visual diagrams over ASCII/text art:** whenever explaining
+  architecture, module relationships, data flows, state machines, or
+  concurrency, do not draw plain-text / ASCII box diagrams. Use an inline
+  visualization widget (via the `generative_ui` skill's HTML/SVG artifact
+  embedded inline with `<agent-embed>`, or a standalone artifact when the
+  diagram is too large to fit compactly inline). Fall back to Mermaid only if
+  the host environment does not support inline HTML widgets.
+
 ### Naming style
 
 - **Use clear, full-word identifiers** instead of terse abbreviations:
@@ -277,6 +285,34 @@ cross-game static profiles and live layered match state (Step 7a):
   persistence (`save_match_state` writing `current_state.md` and
   `current_state.json`).
 
+`backend/app/session/` is the inner-layer Watch Loop runtime package (Step 7b):
+
+- `types.py`: `SessionStatus` and `ModelRoute` (`StrEnum`), immutable
+  `SessionConfig`, `DecisionOutcome`, `SessionSnapshot`, the 9 immutable
+  `SessionEvent` dataclasses, and the `@runtime_checkable` `DecisionCapable`
+  protocol (decoupling `WatchSession` from Gemini/OpenAI).
+- `prompts.py`: cross-game `UNIVERSAL_DECISION_QUESTIONS`, spoken-Chinese
+  system prompts (free of Markdown for direct terminal/TTS output), safe
+  `parse_decision_outcome` + fallback builder, and stateless request builders.
+- `runner.py`: `WatchSession` single-track serial heartbeat controller
+  (`start`, `stop`, `pause`, `resume`, `cancel_reply`, `snapshot`, multi-
+  subscriber `events()` fan-out, and `async with` support). Runs capture/dedup
+  → off-thread JPEG encode → `Decision 2` routing & high-confidence
+  `gameplay_active` persistence → reply-first streaming (`fast`/`strong`) →
+  on-demand `utility`-tier `notes_markdown` refresh with atomic disk writes,
+  strictly before waiting `interval_seconds`.
+- `__init__.py`: re-exports all public symbols cleanly (`from app.session import ...`).
+
+`backend/app/cli.py` is the terminal Watch Loop runner (Step 7c) with UTF-8
+Windows console setup, `--dry-run` / `--verbose` / `--engine` / `--hwnd` /
+`--game` / `--interval` / `--cooldown` flags, inline streaming output, clean
+`window_closed` & `Ctrl+C` shutdown, and optional terminal-focus-only Windows
+`msvcrt` controls (`[`/`【` pause/resume, `]`/`】` cancel active reply,
+`\`/`、` print snapshot, `Esc`/`Ctrl+C` quit):
+
+    uv --directory backend run python -m app.cli "<part of the window title>" --dry-run --verbose
+    uv --directory backend run python -m app.cli "<part of the window title>" --verbose
+
 Experiments that are not part of the assistant itself live in
 `backend/experiments/`. `compare_models.py` there sends the same
 screenshots to several models and writes a Markdown report, with timings,
@@ -319,9 +355,12 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   duration/RTF/RMS, and live catalog pricing, writing a Markdown report and a
   side-by-side HTML listening player to `backend/captures/tts-bench-<time>/`.
 
-Task 006 is complete (2026-12-18), and Task 007 Step 7a (`state.py`, engine
-`"utility"` tier, `games/` in `.gitignore`, 65 automated unit/stress tests
-passing via `uv --directory backend run python -m unittest discover -s tests -v`)
-is complete (2026-12-19). Next up are Task 007 Step 7b (`session.py` Watch
-Loop) and Step 7c (`cli.py`). The remaining steps are in `tasks/roadmap.md`.
-Record further decisions here as they are made.
+Task 006 is complete (2026-12-18), and Task 007 (`state.py`, `session/`,
+`cli.py`, engine `"utility"` tier, `games/` in `.gitignore`, 100 automated
+unit/stress/smoke tests passing via
+`uv --directory backend run python -m unittest discover -s tests -v`, plus live
+verification on The Bazaar in both `--dry-run` and full companion mode with
+zero errors and clean `window_closed` shutdown) is complete (2026-12-21). Next
+up is Task 008 (gating, routing/cost tuning, and video escalation). The
+remaining steps are in `tasks/roadmap.md`. Record further decisions here as
+they are made.

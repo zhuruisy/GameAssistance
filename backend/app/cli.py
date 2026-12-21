@@ -1,0 +1,553 @@
+"""Terminal runner for the inner-layer Watch Loop.
+
+Usage::
+
+    # Dry-run first (~$0.0002/tick): capture + Decision 2 routing only
+    uv --directory backend run python -m app.cli "The Bazaar" --dry-run --verbose
+
+    # Full live companion mode (Decision 2 + Helium/Neon streaming + state files)
+    uv --directory backend run python -m app.cli "The Bazaar" --verbose
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import io
+import os
+import sys
+from collections.abc import Sequence
+from datetime import datetime
+from typing import TextIO
+
+from app.capture import CaptureConfig, CaptureError, ProcessCapture
+from app.config import EngineName, load_settings
+from app.encode import DEFAULT_MAX_SIDE
+from app.engines import EngineError, create_engine
+from app.session import (
+    DecisionEvent,
+    ModelRoute,
+    ReplyCancelledEvent,
+    ReplyCompletedEvent,
+    ReplyStartedEvent,
+    ReplyTextDeltaEvent,
+    SessionConfig,
+    SessionErrorEvent,
+    SessionEvent,
+    SessionSnapshot,
+    SessionStatus,
+    SessionStatusEvent,
+    StateUpdatedEvent,
+    TickSkippedEvent,
+    WatchSession,
+)
+from app.state import DEFAULT_GAME_SLUG, slugify_game_name
+
+# Non-colliding terminal-focus-only controls (Windows msvcrt).
+# Both half-width and Chinese IME full-width variants are accepted so keys work
+# reliably even when Chinese IME is active in Windows Terminal / PowerShell.
+PAUSE_TOGGLE_KEYS = frozenset({"[", "【"})
+CANCEL_REPLY_KEYS = frozenset({"]", "】"})
+SNAPSHOT_KEYS = frozenset({"\\", "、"})
+QUIT_KEYS = frozenset({"\x1b", "\x03"})  # Esc, Ctrl+C
+_EXTENDED_KEY_PREFIXES = frozenset({"\x00", "\xe0"})
+_KEYBOARD_POLL_INTERVAL_SECONDS = 0.05
+
+_STATUS_LABELS: dict[SessionStatus, str] = {
+    SessionStatus.IDLE: "空闲",
+    SessionStatus.RUNNING: "运行中",
+    SessionStatus.PAUSED: "已暂停",
+    SessionStatus.STOPPING: "停止中",
+    SessionStatus.STOPPED: "已停止",
+}
+
+_ROUTE_LABELS: dict[ModelRoute, str] = {
+    ModelRoute.NONE_SILENT: "沉默",
+    ModelRoute.FAST_COMPANION: "陪玩",
+    ModelRoute.STRONG_ADVICE: "策略",
+}
+
+
+def _configure_utf8_streams() -> None:
+    """Reconfigure standard output streams to UTF-8 on Windows consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _format_clock(epoch_seconds: float | None = None) -> str:
+    """Format an epoch timestamp as local ``HH:MM:SS``."""
+    timestamp = (
+        datetime.now()
+        if epoch_seconds is None
+        else datetime.fromtimestamp(epoch_seconds)
+    )
+    return timestamp.strftime("%H:%M:%S")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line argument parser for ``python -m app.cli``."""
+    parser = argparse.ArgumentParser(
+        prog="python -m app.cli",
+        description="Run the GameAssistance Watch Loop directly in the terminal.",
+    )
+    parser.add_argument(
+        "window_name",
+        nargs="?",
+        help="Part of the target game window title (substring match).",
+    )
+    parser.add_argument(
+        "--hwnd",
+        type=int,
+        default=None,
+        help="Win32 window handle (HWND) to capture instead of window_name.",
+    )
+    parser.add_argument(
+        "--game",
+        type=str,
+        default=None,
+        help="Optional game name or slug for games/<slug>/ (defaults to window_name).",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=5.0,
+        help="Seconds to wait after each completed tick before the next. Default: 5.0.",
+    )
+    parser.add_argument(
+        "--cooldown",
+        type=float,
+        default=12.0,
+        help="Minimum seconds between spoken replies. Default: 12.0.",
+    )
+    parser.add_argument(
+        "--fps",
+        type=float,
+        default=4.0,
+        help="Target capture FPS for the frame buffer. Default: 4.0.",
+    )
+    parser.add_argument(
+        "--max-side",
+        type=int,
+        default=DEFAULT_MAX_SIDE,
+        help=f"Maximum frame/JPEG side in pixels. Default: {DEFAULT_MAX_SIDE}.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print decision probabilities, latency, token usage, skips, and state updates.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Capture + Decision 2 only (disables reply and state-update LLM calls).",
+    )
+    parser.add_argument(
+        "--no-decision",
+        action="store_true",
+        help="Disable Decisions API gating and fall back to direct companion ticks.",
+    )
+    parser.add_argument(
+        "--no-state-update",
+        action="store_true",
+        help="Disable utility-tier visual notes_markdown updates.",
+    )
+    parser.add_argument(
+        "--engine",
+        choices=("gemini", "openai"),
+        default=None,
+        help="Override the configured engine (gemini or openai) without editing .env.",
+    )
+    return parser
+
+
+def build_configs(
+    arguments: argparse.Namespace,
+) -> tuple[CaptureConfig, SessionConfig]:
+    """Validate CLI arguments and build immutable ``CaptureConfig`` & ``SessionConfig``."""
+    if bool(arguments.window_name) == (arguments.hwnd is not None):
+        raise ValueError("Specify exactly one of window_name or --hwnd.")
+
+    capture_config = CaptureConfig(
+        window_name=arguments.window_name,
+        window_hwnd=arguments.hwnd,
+        capture_fps=arguments.fps,
+        frame_max_side=arguments.max_side,
+        video_max_side=arguments.max_side,
+    )
+
+    raw_game_name = arguments.game or arguments.window_name or DEFAULT_GAME_SLUG
+    game_slug = slugify_game_name(raw_game_name)
+    session_config = SessionConfig(
+        game_name=game_slug,
+        interval_seconds=arguments.interval,
+        min_reply_interval_seconds=arguments.cooldown,
+        jpeg_max_side=arguments.max_side,
+        enable_decision=not arguments.no_decision,
+        enable_reply=not arguments.dry_run,
+        enable_state_updates=not (arguments.dry_run or arguments.no_state_update),
+    )
+    return capture_config, session_config
+
+
+class TerminalRenderer:
+    """Formats ``WatchSession`` events and snapshots cleanly for terminal output."""
+
+    def __init__(
+        self,
+        *,
+        verbose: bool = False,
+        dry_run: bool = False,
+        stream: TextIO | None = None,
+    ) -> None:
+        self._verbose = verbose
+        self._dry_run = dry_run
+        self._stream = stream
+        self._streaming_reply_id: int | None = None
+
+    def _out(self) -> TextIO:
+        return sys.stdout if self._stream is None else self._stream
+
+    def _write_line(self, text: str) -> None:
+        output = self._out()
+        if self._streaming_reply_id is not None:
+            output.write("\n")
+            self._streaming_reply_id = None
+        output.write(f"{text}\n")
+        output.flush()
+
+    def print_banner(
+        self,
+        *,
+        target_label: str,
+        engine_name: EngineName,
+        session: WatchSession,
+        interactive_keys: bool,
+    ) -> None:
+        """Print startup configuration summary and active keyboard controls."""
+        config = session.config
+        profile = session.profile
+        mode_text = "dry-run（仅决策，不生成回复与笔记）" if self._dry_run else "实时陪玩"
+        wiki_text = "自定义 wiki.md" if profile.has_custom_wiki else "无（零配置通用模式）"
+        template_text = (
+            "自定义 state_template.md"
+            if profile.has_custom_template
+            else "内置跨游戏通用模板"
+        )
+
+        lines = [
+            "=== GameAssistance Watch Loop ===",
+            f"目标窗口：{target_label} | 游戏档案：{profile.game_slug}",
+            f"引擎：{engine_name} | 模式：{mode_text} | 决策门控：{'开' if config.enable_decision else '关'} | 笔记刷新：{'开' if config.enable_state_updates else '关'}",
+            f"节拍：interval={config.interval_seconds:.1f}s | 冷却：cooldown={config.min_reply_interval_seconds:.1f}s | 长边：{config.jpeg_max_side}px",
+            f"知识档案：{wiki_text} | 状态模板：{template_text}",
+            f"状态落盘：{profile.current_state_markdown_path}",
+        ]
+        if interactive_keys:
+            lines.append(
+                "终端快捷键（仅终端聚焦时生效）：[ 暂停/恢复 | ] 打断回复 | \\ 查看快照 | Esc / Ctrl+C 退出"
+            )
+        else:
+            lines.append("退出方式：按 Ctrl+C 停止并清理抓屏进程")
+        lines.append("---------------------------------")
+        self._write_line("\n".join(lines))
+
+    def print_notice(self, message: str) -> None:
+        """Print a timestamped informational notice."""
+        self._write_line(f"[{_format_clock()}] [提示] {message}")
+
+    def print_snapshot(self, snapshot: SessionSnapshot) -> None:
+        """Print a readable runtime and match-state snapshot."""
+        status_label = _STATUS_LABELS.get(snapshot.status, str(snapshot.status))
+        reply_age = (
+            f"{snapshot.last_reply_age_seconds:.1f}s 前"
+            if snapshot.last_reply_age_seconds is not None
+            else "尚未发言"
+        )
+        decision_summary = "无"
+        if snapshot.last_decision is not None:
+            decision = snapshot.last_decision
+            decision_summary = (
+                f"gameplay={decision.gameplay_active}({decision.gameplay_active_confidence:.2f}) "
+                f"route={decision.model_route}({decision.model_route_confidence:.2f}) "
+                f"update={decision.needs_state_update} video={decision.needs_video}"
+            )
+
+        lines = [
+            f"[{_format_clock()}] === Session Snapshot ({snapshot.game_slug}) ===",
+            f"状态：{status_label} ({snapshot.status}) | 最新帧号：{snapshot.last_frame_sequence} | 上次发言：{reply_age}",
+            (
+                f"统计：ticks={snapshot.ticks_completed} skipped={snapshot.ticks_skipped} "
+                f"decisions={snapshot.decisions_made} replies={snapshot.replies_completed} "
+                f"cancelled={snapshot.replies_cancelled} state_updates={snapshot.state_updates_completed} "
+                f"errors={snapshot.errors_count}"
+            ),
+            f"最近决策：{decision_summary}",
+            snapshot.context_markdown.rstrip(),
+            "========================================",
+        ]
+        self._write_line("\n".join(lines))
+
+    def print_summary(self, snapshot: SessionSnapshot) -> None:
+        """Print a concise one-line exit summary after the session stops."""
+        self._write_line(
+            f"[{_format_clock()}] [汇总] ticks={snapshot.ticks_completed} "
+            f"skipped={snapshot.ticks_skipped} decisions={snapshot.decisions_made} "
+            f"replies={snapshot.replies_completed} cancelled={snapshot.replies_cancelled} "
+            f"state_updates={snapshot.state_updates_completed} errors={snapshot.errors_count}"
+        )
+
+    def render_event(self, event: SessionEvent) -> None:
+        """Render one ``SessionEvent`` to the terminal."""
+        if isinstance(event, ReplyStartedEvent):
+            output = self._out()
+            if self._streaming_reply_id is not None:
+                output.write("\n")
+            route_label = _ROUTE_LABELS.get(event.route, str(event.route))
+            output.write(
+                f"[{_format_clock(event.timestamp_epoch)}] "
+                f"[{route_label}/{event.tier}] "
+            )
+            output.flush()
+            self._streaming_reply_id = event.reply_id
+            return
+
+        if isinstance(event, ReplyTextDeltaEvent):
+            output = self._out()
+            output.write(event.text)
+            output.flush()
+            return
+
+        if isinstance(event, ReplyCompletedEvent):
+            output = self._out()
+            result = event.result
+            if self._verbose:
+                ttft_text = (
+                    f"{result.ttft_s:.2f}s" if result.ttft_s is not None else "n/a"
+                )
+                output.write(
+                    f"\n  └─ model={result.model} ttft={ttft_text} "
+                    f"total={result.total_s:.2f}s in={result.input_tokens} "
+                    f"out={result.output_tokens} think={result.reasoning_tokens}\n"
+                )
+            else:
+                output.write("\n")
+            output.flush()
+            self._streaming_reply_id = None
+            return
+
+        if isinstance(event, ReplyCancelledEvent):
+            output = self._out()
+            output.write(" [已打断]\n")
+            output.flush()
+            self._streaming_reply_id = None
+            return
+
+        if isinstance(event, SessionStatusEvent):
+            status_label = _STATUS_LABELS.get(event.status, str(event.status))
+            self._write_line(
+                f"[{_format_clock(event.timestamp_epoch)}] "
+                f"[状态] {status_label} ({event.reason})"
+            )
+            return
+
+        if isinstance(event, TickSkippedEvent):
+            if self._verbose:
+                self._write_line(
+                    f"[{_format_clock(event.timestamp_epoch)}] "
+                    f"[跳过] reason={event.reason} frame={event.frame_sequence}"
+                )
+            return
+
+        if isinstance(event, DecisionEvent):
+            if self._verbose or self._dry_run:
+                outcome = event.outcome
+                if outcome.used_decision_api:
+                    self._write_line(
+                        f"[{_format_clock(event.timestamp_epoch)}] "
+                        f"[决策 #{event.frame_sequence}] "
+                        f"active={outcome.gameplay_active}({outcome.gameplay_active_confidence:.2f}) "
+                        f"notable={outcome.notable_event}({outcome.notable_event_confidence:.2f}) "
+                        f"state={outcome.needs_state_update}({outcome.needs_state_update_confidence:.2f}) "
+                        f"route={outcome.model_route}({outcome.model_route_confidence:.2f}) "
+                        f"video={outcome.needs_video}({outcome.needs_video_confidence:.2f}) "
+                        f"| {outcome.latency_seconds:.2f}s in={outcome.input_tokens} img={outcome.image_tokens}"
+                    )
+                else:
+                    self._write_line(
+                        f"[{_format_clock(event.timestamp_epoch)}] "
+                        f"[决策 #{event.frame_sequence}] fallback -> route={outcome.model_route}"
+                    )
+            return
+
+        if isinstance(event, StateUpdatedEvent):
+            if self._verbose:
+                line_count = len(event.notes_markdown.splitlines())
+                self._write_line(
+                    f"[{_format_clock(event.timestamp_epoch)}] "
+                    f"[状态已更新 #{event.frame_sequence}] "
+                    f"{line_count} 行 ({len(event.notes_markdown)} 字) -> {event.markdown_path.name} "
+                    f"| {event.latency_seconds:.2f}s in={event.input_tokens} out={event.output_tokens}"
+                )
+            return
+
+        if isinstance(event, SessionErrorEvent):
+            level = "错误" if event.recoverable else "致命错误"
+            self._write_line(
+                f"[{_format_clock(event.timestamp_epoch)}] "
+                f"[{level}:{event.stage}] {event.message}"
+            )
+
+
+async def dispatch_key_command(
+    key: str,
+    session: WatchSession,
+    renderer: TerminalRenderer,
+) -> bool:
+    """Handle one single-character terminal key command.
+
+    Returns ``True`` when the user requested quit (``Esc`` / ``Ctrl+C``).
+    """
+    if key in PAUSE_TOGGLE_KEYS:
+        if session.status is SessionStatus.PAUSED:
+            session.resume()
+        elif session.status is SessionStatus.RUNNING:
+            session.pause()
+        return False
+
+    if key in CANCEL_REPLY_KEYS:
+        cancelled = await session.cancel_reply()
+        if not cancelled:
+            renderer.print_notice("当前没有正在输出的回复。")
+        return False
+
+    if key in SNAPSHOT_KEYS:
+        renderer.print_snapshot(session.snapshot())
+        return False
+
+    if key in QUIT_KEYS:
+        await session.stop(reason="user_stop")
+        return True
+
+    return False
+
+
+def _supports_windows_keyboard() -> bool:
+    """Return ``True`` when running in an interactive Windows TTY with ``msvcrt``."""
+    if os.name != "nt":
+        return False
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+async def _poll_keyboard_controls(
+    session: WatchSession,
+    renderer: TerminalRenderer,
+) -> None:
+    """Poll non-blocking Windows console keys until cancelled or session quits."""
+    import msvcrt
+
+    while session.status not in (SessionStatus.STOPPING, SessionStatus.STOPPED):
+        while msvcrt.kbhit():
+            key = msvcrt.getwch()
+            if key in _EXTENDED_KEY_PREFIXES:
+                # Drain the second scancode character of arrow/function keys so
+                # special keys never masquerade as normal characters.
+                if msvcrt.kbhit():
+                    msvcrt.getwch()
+                continue
+            should_quit = await dispatch_key_command(key, session, renderer)
+            if should_quit:
+                return
+        await asyncio.sleep(_KEYBOARD_POLL_INTERVAL_SECONDS)
+
+
+async def run_cli(arguments: argparse.Namespace) -> None:
+    """Run one Watch Loop terminal session until stopped or target window closes."""
+    capture_config, session_config = build_configs(arguments)
+
+    settings = load_settings()
+    if arguments.engine is not None:
+        settings = settings.model_copy(update={"engine": arguments.engine})
+
+    model_engine = create_engine(settings)
+    capture_source = ProcessCapture(capture_config)
+    session = WatchSession(
+        capture_source,
+        model_engine,
+        session_config,
+        owns_capture=True,
+        owns_engine=True,
+    )
+
+    interactive_keys = _supports_windows_keyboard()
+    renderer = TerminalRenderer(verbose=arguments.verbose, dry_run=arguments.dry_run)
+    target_label = (
+        f'"{capture_config.window_name}"'
+        if capture_config.window_name is not None
+        else f"HWND {capture_config.window_hwnd}"
+    )
+
+    async def consume_events() -> None:
+        async for event in session.events():
+            renderer.render_event(event)
+
+    consumer_task = asyncio.create_task(consume_events(), name="cli-event-consumer")
+    keyboard_task: asyncio.Task[None] | None = None
+    session_started = False
+    await asyncio.sleep(0)  # Register subscriber before start() emits RUNNING.
+
+    try:
+        renderer.print_banner(
+            target_label=target_label,
+            engine_name=settings.engine,
+            session=session,
+            interactive_keys=interactive_keys,
+        )
+        await session.start()
+        session_started = True
+        if interactive_keys:
+            keyboard_task = asyncio.create_task(
+                _poll_keyboard_controls(session, renderer),
+                name="cli-keyboard-poller",
+            )
+        await consumer_task
+    except asyncio.CancelledError:
+        await session.stop(reason="user_stop")
+        raise
+    finally:
+        if keyboard_task is not None and not keyboard_task.done():
+            keyboard_task.cancel()
+            await asyncio.gather(keyboard_task, return_exceptions=True)
+
+        await session.stop(reason="user_stop")
+
+        if not consumer_task.done():
+            await asyncio.gather(consumer_task, return_exceptions=True)
+
+        if session_started:
+            renderer.print_summary(session.snapshot())
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI entry point guarded for Windows ``multiprocessing`` ``spawn`` safety."""
+    _configure_utf8_streams()
+    parser = build_parser()
+    arguments = parser.parse_args(argv)
+
+    try:
+        asyncio.run(run_cli(arguments))
+    except KeyboardInterrupt:
+        print("\nInterrupted; watch session stopped.", flush=True)
+    except (CaptureError, EngineError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()
