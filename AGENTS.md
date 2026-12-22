@@ -138,9 +138,9 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
-Still open, to be decided with the user when each is first needed: the exact
-TTS voice, the UI component libraries, and the protocol between frontend and
-backend. Candidates found in research so far, none of them decided:
+Still open, to be decided with the user when each is first needed: the UI
+component libraries, and the protocol between frontend and backend. Candidates
+found in research so far, none of them decided:
 
 - UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
   markdown, Motion for animation.
@@ -186,20 +186,36 @@ state schema and decision questions are still open):
   local OCR models can be added later for fast state extraction and HUD
   number reading.
 
-Decided on 2026-12-18 for TTS (to be implemented in Task 011):
+Decided on 2026-12-18 for TTS and prioritized as **Task 008** on 2026-12-21
+(ahead of gating/UI so live voice companionship works in the terminal first and
+informs subsequent silence/cost tuning):
 
 - **Separate TTS layer:** keep speech synthesis in its own swappable module
-  (separate from LLM `engines/`) so brain and voice providers can be mixed
-  independently and audio playback/cancellation stays decoupled from LLM
-  streaming.
-- **Initial provider and model:** OpenRouter's unified speech endpoint
+  (separate from LLM `engines/` and `session/`) so brain and voice providers
+  can be mixed independently and audio playback/cancellation stays decoupled
+  from LLM streaming.
+- **Consumer & concurrency model (agreed 2026-12-21):** subscribe to
+  `WatchSession.events()` as an independent parallel consumer alongside
+  `cli.py` / future FastAPI. Split into two collaborating `asyncio` tasks on
+  the main event loop (Task A: non-blocking event listener & sentence chunker
+  watching `ReplyCancelledEvent`; Task B: sequential OpenRouter streaming
+  synthesis) feeding a native low-level audio callback thread (Windows WASAPI)
+  so cancellation clears the queue, cancels in-flight HTTP, and mutes playback
+  within ~20 ms without blocking the main loop.
+- **Initial provider, model, format, and playback (implemented in Task 008,
+  2026-12-21):** OpenRouter's unified speech endpoint
   (`POST https://openrouter.ai/api/v1/audio/speech`, using `OPENROUTER_API_KEY`
-  from `.env`) with **`bytedance-seed/seed-tts-3-0`** as the starting model
-  ($20/1M chars ≈ ~$0.10/hr, ~620–680 ms warm TTFA, native Chinese naturalness,
-  `instructions` / inline audio tags / `speed`, 502 voices). Specific voice
-  selection is deferred to Task 011. Backups on the same OpenRouter endpoint:
-  `microsoft/mai-voice-2.1-flash` (~345 ms TTFA, ~$0.075/hr) and
-  `minimax/speech-2.8-turbo` (~334 ms TTFA, ~$0.60/hr).
+  from `.env`) with **`bytedance-seed/seed-tts-3-0`**, default voice
+  `multi_female_kailangjiejie_v3_uranus_bigtts`, and raw streaming **`pcm`**
+  (`24000 Hz`, `1 ch`, `int16` little-endian, dynamically parsed from
+  `Content-Type`, zero decode latency, ~0.56 s warm TTFA, RTF ~0.29×). Uses
+  `httpx2.AsyncClient` keep-alive streaming (`chunk_size=None` for zero
+  client-side buffering) and `sounddevice` `RawOutputStream` in **Windows
+  WASAPI Shared Mode** (`exclusive=False, auto_convert=True`, `blocksize=480`
+  / 20 ms) with a 5 ms linear fade-out ramp on interrupt so game audio is never
+  muted or popped. Backups on the same OpenRouter endpoint:
+  `microsoft/mai-voice-2.1-flash` (~345 ms TTFA) and
+  `minimax/speech-2.8-turbo` (~334 ms TTFA).
 
 The planned module layout and the step-by-step task list are in
 `tasks/roadmap.md`, a local file that git ignores. Read it before working on
@@ -241,9 +257,12 @@ capture, run:
 repository root. `GEMINI_API_KEY`, `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`
 are all optional, so each provider runs without the others' keys (the module
 that needs a key checks for it when instantiated). Defaults match the
-2026-12-18 decisions: `ENGINE=gemini`, `GEMINI_MODEL=gemini-4-helium` (`fast`
-tier), `GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` tier),
-`GEMINI_DECISION_MODEL=gemini-decision-2`, and `high` media resolution.
+2026-12-18 / 2026-12-21 decisions: `ENGINE=gemini`,
+`GEMINI_MODEL=gemini-4-helium` (`fast` tier), `GEMINI_STRONG_MODEL=gemini-4-neon`
+(`strong` tier), `GEMINI_DECISION_MODEL=gemini-decision-2`, `high` media
+resolution, and optional `TTS_MODEL` / `TTS_VOICE` / `TTS_FORMAT` / `TTS_SPEED`
+/ `TTS_INSTRUCTIONS` (`bytedance-seed/seed-tts-3-0`,
+`multi_female_kailangjiejie_v3_uranus_bigtts`, `pcm`, speed `1.0`).
 
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
 protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),
@@ -303,15 +322,48 @@ cross-game static profiles and live layered match state (Step 7a):
   strictly before waiting `interval_seconds`.
 - `__init__.py`: re-exports all public symbols cleanly (`from app.session import ...`).
 
-`backend/app/cli.py` is the terminal Watch Loop runner (Step 7c) with UTF-8
-Windows console setup, `--dry-run` / `--verbose` / `--engine` / `--hwnd` /
-`--game` / `--interval` / `--cooldown` flags, inline streaming output, clean
+`backend/app/tts/` is the independent, swappable TTS voice output layer (Task
+008), cleanly decoupled from `session/` and `engines/`:
+
+- `base.py` (pure Python stdlib): `AudioFormat`, `AudioSpec`, `TTSConfig`,
+  `PcmAudioStream`, `TTSStats`, `TTSError`, and the `@runtime_checkable`
+  `SpeechProvider` and `AudioPlayer` protocols.
+- `chunker.py` (pure Python stdlib): `sanitize_text_for_speech` and stateful
+  `SentenceChunker` (dual weak-punctuation thresholds 10 → 28 chars, 60-char
+  hard split, decimal/version/ellipsis/abbreviation & quote boundary guards).
+- `openrouter.py`: `OpenRouterSpeechProvider` on persistent `httpx2.AsyncClient`
+  keep-alive (`chunk_size=None`), `parse_pcm_content_type`, `align_pcm_chunk`,
+  `_AlignedPcmStream` (guaranteed response teardown even before first iteration),
+  and secret-redacted error handling.
+- `player.py`: pure-stdlib thread-safe `PcmRingQueue` (`threading.Lock`,
+  `read_offset` byte pointer, `generation_id` stale-chunk fencing, 5 ms linear
+  fade-out ramp) and `SoundDevicePlayer` (persistent Windows WASAPI Shared
+  `RawOutputStream` with `auto_convert=True` and graceful default-host fallback).
+- `consumer.py`: dual-coroutine `SpeechConsumer` subscribing directly to
+  `WatchSession.events()` (Task A non-blocking listener/chunker + Task B
+  sequential synthesizer with backpressure & per-sentence error isolation,
+  triple-step ~20 ms `interrupt()`, and cost-saving `set_muted()` /
+  `toggle_mute()`).
+- `__init__.py` & `__main__.py`: lightweight lazy factories
+  (`create_tts_config`, `create_speech_provider`, `create_audio_player`,
+  `create_tts_consumer`) plus a standalone speaker smoke CLI:
+
+    uv --directory backend run python -m app.tts "哇，这波操作太秀了！先别急着重掷，直接拿下蓝鸟很稳。"
+
+`backend/app/cli.py` is the terminal Watch Loop runner (Task 007, extended with
+parallel TTS in Task 008) with UTF-8 Windows console setup, `--dry-run` /
+`--verbose` / `--engine` / `--hwnd` / `--game` / `--interval` / `--cooldown` /
+`--no-tts` / `--tts-voice` / `--tts-speed` flags, inline streaming output,
+default-on live voice output when `OPENROUTER_API_KEY` is present (with
+graceful fallback to text-only if key or speaker is unavailable), clean
 `window_closed` & `Ctrl+C` shutdown, and optional terminal-focus-only Windows
-`msvcrt` controls (`[`/`【` pause/resume, `]`/`】` cancel active reply,
-`\`/`、` print snapshot, `Esc`/`Ctrl+C` quit):
+`msvcrt` controls (`[`/`【` pause/resume + silence tail, `]`/`】` unified cancel
+for active reply & voice tail, `m`/`M` mute toggle, `\`/`、` print snapshot,
+`Esc`/`Ctrl+C` quit):
 
     uv --directory backend run python -m app.cli "<part of the window title>" --dry-run --verbose
     uv --directory backend run python -m app.cli "<part of the window title>" --verbose
+    uv --directory backend run python -m app.cli "<part of the window title>" --no-tts --verbose
 
 Experiments that are not part of the assistant itself live in
 `backend/experiments/`. `compare_models.py` there sends the same
@@ -355,12 +407,13 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   duration/RTF/RMS, and live catalog pricing, writing a Markdown report and a
   side-by-side HTML listening player to `backend/captures/tts-bench-<time>/`.
 
-Task 006 is complete (2026-12-18), and Task 007 (`state.py`, `session/`,
-`cli.py`, engine `"utility"` tier, `games/` in `.gitignore`, 100 automated
-unit/stress/smoke tests passing via
+Task 006 (2026-12-18), Task 007 (2026-12-21), and **Task 008** (`backend/app/tts/`
+independent TTS voice layer + `cli.py` parallel integration, zero modifications
+to `session/` or `engines/`, 161 automated unit/stress/smoke tests passing via
 `uv --directory backend run python -m unittest discover -s tests -v`, plus live
-verification on The Bazaar in both `--dry-run` and full companion mode with
-zero errors and clean `window_closed` shutdown) is complete (2026-12-21). Next
-up is Task 008 (gating, routing/cost tuning, and video escalation). The
-remaining steps are in `tasks/roadmap.md`. Record further decisions here as
-they are made.
+verification on both a standalone Windows speaker smoke test and a full
+60.6-minute Dota 2 match at 172 FPS with 0 errors, ~0.56 s warm TTS TTFA,
+working `m` mute & WASAPI Shared mixing, and clean `window_closed` shutdown)
+are complete (2026-12-21). Next up is **Task 009** (gating, routing/TTFT/brevity
+and cost tuning, notes/OCR slimming, and video escalation). The remaining steps
+are in `tasks/roadmap.md`. Record further decisions here as they are made.

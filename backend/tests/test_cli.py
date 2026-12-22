@@ -12,14 +12,19 @@ import unittest
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from unittest.mock import patch
+
 from app.capture.base import CapturedFrame, ClipResult, EncodedFrame
 from app.cli import (
     TerminalRenderer,
     build_configs,
     build_parser,
     dispatch_key_command,
+    setup_tts_consumer,
 )
+from app.config import Settings
 from app.engines.base import EngineEvent, EngineRequest, ReplyDone, ReplyResult, TextDelta
+from app.tts import TTSError, TTSStats
 from app.session import (
     DecisionEvent,
     DecisionOutcome,
@@ -150,6 +155,27 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_configs(parser.parse_args(["Dota 2", "--hwnd", "12345"]))
 
+    def test_tts_cli_flags_parsing(self) -> None:
+        parser = build_parser()
+        default_arguments = parser.parse_args(["The Bazaar"])
+        self.assertFalse(default_arguments.no_tts)
+        self.assertIsNone(default_arguments.tts_voice)
+        self.assertIsNone(default_arguments.tts_speed)
+
+        custom_arguments = parser.parse_args(
+            [
+                "The Bazaar",
+                "--no-tts",
+                "--tts-voice",
+                "custom_voice",
+                "--tts-speed",
+                "1.25",
+            ]
+        )
+        self.assertTrue(custom_arguments.no_tts)
+        self.assertEqual(custom_arguments.tts_voice, "custom_voice")
+        self.assertAlmostEqual(custom_arguments.tts_speed, 1.25)
+
 
 class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
     def test_renderer_formats_streaming_replies_and_verbose_events(self) -> None:
@@ -262,6 +288,139 @@ class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
             finally:
                 await session.stop()
 
+    async def test_tts_interrupt_and_mute_key_commands_and_summary(self) -> None:
+        class _FakeSpeechConsumer:
+            def __init__(self) -> None:
+                self.interrupt_reasons: list[str] = []
+                self.interrupt_return = True
+                self.muted = False
+
+            async def interrupt(self, *, reason: str = "user_interrupt") -> bool:
+                self.interrupt_reasons.append(reason)
+                return self.interrupt_return
+
+            async def toggle_mute(self) -> bool:
+                self.muted = not self.muted
+                return self.muted
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            session = WatchSession(
+                _DummyCaptureSource(),
+                _DummyEngine(),
+                SessionConfig(
+                    game_name="The Bazaar",
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=60.0,
+                ),
+            )
+            buffer = io.StringIO()
+            renderer = TerminalRenderer(stream=buffer)
+            fake_tts = _FakeSpeechConsumer()
+
+            await session.start()
+            try:
+                # Even when session has no active LLM stream (cancel_reply -> False),
+                # pressing ']' still interrupts TTS audio tail and prints [语音已打断].
+                self.assertFalse(
+                    await dispatch_key_command(
+                        "]", session, renderer, speech_consumer=fake_tts  # type: ignore[arg-type]
+                    )
+                )
+                self.assertEqual(fake_tts.interrupt_reasons, ["user_cancel"])
+                self.assertIn("[语音已打断]", buffer.getvalue())
+
+                # When neither session nor TTS is active, print unified idle notice.
+                fake_tts.interrupt_return = False
+                self.assertFalse(
+                    await dispatch_key_command(
+                        "】", session, renderer, speech_consumer=fake_tts  # type: ignore[arg-type]
+                    )
+                )
+                self.assertIn("当前没有正在输出的回复或语音", buffer.getvalue())
+
+                # Pressing 'm' and 'M' toggles mute cleanly.
+                self.assertFalse(
+                    await dispatch_key_command(
+                        "m", session, renderer, speech_consumer=fake_tts  # type: ignore[arg-type]
+                    )
+                )
+                self.assertTrue(fake_tts.muted)
+                self.assertIn("[语音已静音]", buffer.getvalue())
+
+                self.assertFalse(
+                    await dispatch_key_command(
+                        "M", session, renderer, speech_consumer=fake_tts  # type: ignore[arg-type]
+                    )
+                )
+                self.assertFalse(fake_tts.muted)
+                self.assertIn("[语音已恢复]", buffer.getvalue())
+
+                # Summary renders TTS counters when tts_stats is provided.
+                renderer.print_summary(
+                    session.snapshot(),
+                    tts_stats=TTSStats(
+                        sentences_synthesized=4,
+                        interrupts_count=1,
+                        errors_count=0,
+                        last_ttfa_seconds=0.68,
+                    ),
+                )
+                self.assertIn("tts_sent=4 tts_int=1 tts_err=0 tts_ttfa=0.68s", buffer.getvalue())
+            finally:
+                await session.stop()
+
+    async def test_setup_tts_consumer_graceful_fallbacks(self) -> None:
+        parser = build_parser()
+        buffer = io.StringIO()
+        renderer = TerminalRenderer(stream=buffer)
+
+        with patch.dict(os.environ, {}, clear=True):
+            settings_no_key = Settings(_env_file=None)
+
+        # Missing OPENROUTER_API_KEY gracefully falls back to text-only with notice.
+        consumer, label = await setup_tts_consumer(
+            parser.parse_args(["The Bazaar"]),
+            settings_no_key,
+            renderer,
+        )
+        self.assertIsNone(consumer)
+        self.assertIn("未配置 Key", label)
+        self.assertIn("未配置 OPENROUTER_API_KEY", buffer.getvalue())
+
+        # --no-tts explicitly disables voice without warning.
+        consumer_disabled, label_disabled = await setup_tts_consumer(
+            parser.parse_args(["The Bazaar", "--no-tts"]),
+            settings_no_key,
+            renderer,
+        )
+        self.assertIsNone(consumer_disabled)
+        self.assertIn("--no-tts", label_disabled)
+
+        # Audio device open failure falls back gracefully to text-only and closes consumer.
+        class _BrokenWarmupConsumer:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def warmup_player(self) -> None:
+                raise TTSError("no speaker detected")
+
+            async def aclose(self) -> None:
+                self.closed = True
+
+        broken_consumer = _BrokenWarmupConsumer()
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}, clear=True):
+            settings_with_key = Settings(_env_file=None)
+        with patch("app.cli.create_tts_consumer", return_value=broken_consumer):
+            fallback_consumer, fallback_label = await setup_tts_consumer(
+                parser.parse_args(["The Bazaar"]),
+                settings_with_key,
+                renderer,
+            )
+        self.assertIsNone(fallback_consumer)
+        self.assertTrue(broken_consumer.closed)
+        self.assertIn("音频设备不可用", fallback_label)
+        self.assertIn("no speaker detected", buffer.getvalue())
+
 
 class TestCliSubprocessSmoke(unittest.TestCase):
     def test_help_flag_exits_cleanly(self) -> None:
@@ -279,6 +438,9 @@ class TestCliSubprocessSmoke(unittest.TestCase):
         self.assertIn("--dry-run", completed.stdout)
         self.assertIn("--verbose", completed.stdout)
         self.assertIn("--engine", completed.stdout)
+        self.assertIn("--no-tts", completed.stdout)
+        self.assertIn("--tts-voice", completed.stdout)
+        self.assertIn("--tts-speed", completed.stdout)
 
     def test_missing_window_exits_cleanly_without_traceback(self) -> None:
         test_env = os.environ.copy()

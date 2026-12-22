@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 EngineName = Literal["gemini", "openai"]
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
+TTSAudioFormat = Literal["pcm", "mp3"]
 
 
 class Settings(BaseSettings):
@@ -45,6 +46,11 @@ class Settings(BaseSettings):
     gemini_strong_media_resolution: GeminiResolution = "high"
 
     openrouter_api_key: SecretStr | None = None
+    tts_model: str = "bytedance-seed/seed-tts-3-0"
+    tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
+    tts_format: TTSAudioFormat = "pcm"
+    tts_speed: float = Field(default=1.0, ge=0.25, le=4.0, allow_inf_nan=False)
+    tts_instructions: str | None = None
 
 
 def load_settings() -> Settings:

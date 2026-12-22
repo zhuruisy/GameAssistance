@@ -7,10 +7,12 @@ dependencies = [
     "av>=19.1.0",
     "fastapi>=0.165.0",
     "google-genai>=3.6.1",
+    "httpx2>=2.16.2",
     "numpy>=2.5.5",
     "openai>=3.60.0",
     "opencv-python>=5.1.0.95",
     "pydantic-settings>=2.16.3",
+    "sounddevice>=0.5.6",
     "uvicorn>=0.54.0",
     "windows-capture>=2.0.1",
 ]

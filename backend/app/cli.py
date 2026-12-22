@@ -18,10 +18,10 @@ import os
 import sys
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from app.capture import CaptureConfig, CaptureError, ProcessCapture
-from app.config import EngineName, load_settings
+from app.config import EngineName, Settings, load_settings
 from app.encode import DEFAULT_MAX_SIDE
 from app.engines import EngineError, create_engine
 from app.session import (
@@ -42,12 +42,17 @@ from app.session import (
     WatchSession,
 )
 from app.state import DEFAULT_GAME_SLUG, slugify_game_name
+from app.tts import TTSError, TTSStats, create_tts_consumer
+
+if TYPE_CHECKING:
+    from app.tts.consumer import SpeechConsumer
 
 # Non-colliding terminal-focus-only controls (Windows msvcrt).
 # Both half-width and Chinese IME full-width variants are accepted so keys work
 # reliably even when Chinese IME is active in Windows Terminal / PowerShell.
 PAUSE_TOGGLE_KEYS = frozenset({"[", "【"})
 CANCEL_REPLY_KEYS = frozenset({"]", "】"})
+MUTE_TOGGLE_KEYS = frozenset({"m", "M"})
 SNAPSHOT_KEYS = frozenset({"\\", "、"})
 QUIT_KEYS = frozenset({"\x1b", "\x03"})  # Esc, Ctrl+C
 _EXTENDED_KEY_PREFIXES = frozenset({"\x00", "\xe0"})
@@ -161,6 +166,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override the configured engine (gemini or openai) without editing .env.",
     )
+    parser.add_argument(
+        "--no-tts",
+        action="store_true",
+        help="Disable TTS voice output and run in text-only mode.",
+    )
+    parser.add_argument(
+        "--tts-voice",
+        type=str,
+        default=None,
+        help="Override TTS_VOICE without editing .env.",
+    )
+    parser.add_argument(
+        "--tts-speed",
+        type=float,
+        default=None,
+        help="Override TTS_SPEED (0.25 to 4.0) without editing .env.",
+    )
     return parser
 
 
@@ -226,6 +248,7 @@ class TerminalRenderer:
         engine_name: EngineName,
         session: WatchSession,
         interactive_keys: bool,
+        tts_status: str = "关",
     ) -> None:
         """Print startup configuration summary and active keyboard controls."""
         config = session.config
@@ -241,14 +264,18 @@ class TerminalRenderer:
         lines = [
             "=== GameAssistance Watch Loop ===",
             f"目标窗口：{target_label} | 游戏档案：{profile.game_slug}",
-            f"引擎：{engine_name} | 模式：{mode_text} | 决策门控：{'开' if config.enable_decision else '关'} | 笔记刷新：{'开' if config.enable_state_updates else '关'}",
+            (
+                f"引擎：{engine_name} | 模式：{mode_text} | "
+                f"决策门控：{'开' if config.enable_decision else '关'} | "
+                f"笔记刷新：{'开' if config.enable_state_updates else '关'} | 语音：{tts_status}"
+            ),
             f"节拍：interval={config.interval_seconds:.1f}s | 冷却：cooldown={config.min_reply_interval_seconds:.1f}s | 长边：{config.jpeg_max_side}px",
             f"知识档案：{wiki_text} | 状态模板：{template_text}",
             f"状态落盘：{profile.current_state_markdown_path}",
         ]
         if interactive_keys:
             lines.append(
-                "终端快捷键（仅终端聚焦时生效）：[ 暂停/恢复 | ] 打断回复 | \\ 查看快照 | Esc / Ctrl+C 退出"
+                "终端快捷键（仅终端聚焦时生效）：[ 暂停/恢复 | ] 打断回复/语音 | m 静音/取消静音 | \\ 查看快照 | Esc / Ctrl+C 退出"
             )
         else:
             lines.append("退出方式：按 Ctrl+C 停止并清理抓屏进程")
@@ -291,14 +318,31 @@ class TerminalRenderer:
         ]
         self._write_line("\n".join(lines))
 
-    def print_summary(self, snapshot: SessionSnapshot) -> None:
+    def print_summary(
+        self,
+        snapshot: SessionSnapshot,
+        *,
+        tts_stats: TTSStats | None = None,
+    ) -> None:
         """Print a concise one-line exit summary after the session stops."""
-        self._write_line(
+        summary_line = (
             f"[{_format_clock()}] [汇总] ticks={snapshot.ticks_completed} "
             f"skipped={snapshot.ticks_skipped} decisions={snapshot.decisions_made} "
             f"replies={snapshot.replies_completed} cancelled={snapshot.replies_cancelled} "
             f"state_updates={snapshot.state_updates_completed} errors={snapshot.errors_count}"
         )
+        if tts_stats is not None:
+            ttfa_suffix = (
+                f" tts_ttfa={tts_stats.last_ttfa_seconds:.2f}s"
+                if tts_stats.last_ttfa_seconds is not None
+                else ""
+            )
+            summary_line += (
+                f" | tts_sent={tts_stats.sentences_synthesized} "
+                f"tts_int={tts_stats.interrupts_count} "
+                f"tts_err={tts_stats.errors_count}{ttfa_suffix}"
+            )
+        self._write_line(summary_line)
 
     def render_event(self, event: SessionEvent) -> None:
         """Render one ``SessionEvent`` to the terminal."""
@@ -402,10 +446,47 @@ class TerminalRenderer:
             )
 
 
+async def setup_tts_consumer(
+    arguments: argparse.Namespace,
+    settings: Settings,
+    renderer: TerminalRenderer,
+) -> tuple[SpeechConsumer | None, str]:
+    """Create and warm up ``SpeechConsumer`` when voice output is active.
+
+    Gracefully falls back to text-only mode if ``OPENROUTER_API_KEY`` is absent
+    or the local audio output device cannot be opened.
+    """
+    if arguments.dry_run:
+        return None, "关 (dry-run)"
+    if arguments.no_tts:
+        return None, "关 (--no-tts)"
+    if settings.openrouter_api_key is None:
+        renderer.print_notice("未配置 OPENROUTER_API_KEY，本次以纯文字模式运行。")
+        return None, "关 (未配置 Key)"
+
+    speech_consumer = create_tts_consumer(
+        settings,
+        voice=arguments.tts_voice,
+        speed=arguments.tts_speed,
+        on_error=lambda message: renderer.print_notice(f"语音异常（已跳过）：{message}"),
+    )
+    try:
+        speech_consumer.warmup_player()
+    except TTSError as error:
+        await speech_consumer.aclose()
+        renderer.print_notice(f"本地音频设备不可用（{error}），本次以纯文字模式运行。")
+        return None, "关 (音频设备不可用)"
+
+    short_model = speech_consumer.config.model.split("/")[-1]
+    return speech_consumer, f"开 ({short_model})"
+
+
 async def dispatch_key_command(
     key: str,
     session: WatchSession,
     renderer: TerminalRenderer,
+    *,
+    speech_consumer: SpeechConsumer | None = None,
 ) -> bool:
     """Handle one single-character terminal key command.
 
@@ -419,9 +500,24 @@ async def dispatch_key_command(
         return False
 
     if key in CANCEL_REPLY_KEYS:
-        cancelled = await session.cancel_reply()
-        if not cancelled:
-            renderer.print_notice("当前没有正在输出的回复。")
+        reply_cancelled = await session.cancel_reply()
+        tts_interrupted = (
+            await speech_consumer.interrupt(reason="user_cancel")
+            if speech_consumer is not None
+            else False
+        )
+        if not reply_cancelled and not tts_interrupted:
+            renderer.print_notice("当前没有正在输出的回复或语音。")
+        elif not reply_cancelled and tts_interrupted:
+            renderer.print_notice("[语音已打断]")
+        return False
+
+    if key in MUTE_TOGGLE_KEYS:
+        if speech_consumer is None:
+            renderer.print_notice("当前未启用语音输出。")
+        else:
+            muted = await speech_consumer.toggle_mute()
+            renderer.print_notice("[语音已静音]" if muted else "[语音已恢复]")
         return False
 
     if key in SNAPSHOT_KEYS:
@@ -448,6 +544,8 @@ def _supports_windows_keyboard() -> bool:
 async def _poll_keyboard_controls(
     session: WatchSession,
     renderer: TerminalRenderer,
+    *,
+    speech_consumer: SpeechConsumer | None = None,
 ) -> None:
     """Poll non-blocking Windows console keys until cancelled or session quits."""
     import msvcrt
@@ -461,7 +559,12 @@ async def _poll_keyboard_controls(
                 if msvcrt.kbhit():
                     msvcrt.getwch()
                 continue
-            should_quit = await dispatch_key_command(key, session, renderer)
+            should_quit = await dispatch_key_command(
+                key,
+                session,
+                renderer,
+                speech_consumer=speech_consumer,
+            )
             if should_quit:
                 return
         await asyncio.sleep(_KEYBOARD_POLL_INTERVAL_SECONDS)
@@ -493,27 +596,47 @@ async def run_cli(arguments: argparse.Namespace) -> None:
         else f"HWND {capture_config.window_hwnd}"
     )
 
+    speech_consumer: SpeechConsumer | None = None
+    consumer_task: asyncio.Task[None] | None = None
+    tts_task: asyncio.Task[None] | None = None
+    keyboard_task: asyncio.Task[None] | None = None
+    session_started = False
+
     async def consume_events() -> None:
         async for event in session.events():
             renderer.render_event(event)
 
-    consumer_task = asyncio.create_task(consume_events(), name="cli-event-consumer")
-    keyboard_task: asyncio.Task[None] | None = None
-    session_started = False
-    await asyncio.sleep(0)  # Register subscriber before start() emits RUNNING.
-
     try:
+        speech_consumer, tts_status = await setup_tts_consumer(
+            arguments,
+            settings,
+            renderer,
+        )
+
+        consumer_task = asyncio.create_task(consume_events(), name="cli-event-consumer")
+        if speech_consumer is not None:
+            tts_task = asyncio.create_task(
+                speech_consumer.run(session.events()),
+                name="cli-tts-consumer",
+            )
+        await asyncio.sleep(0)  # Register both subscribers before start() emits RUNNING.
+
         renderer.print_banner(
             target_label=target_label,
             engine_name=settings.engine,
             session=session,
             interactive_keys=interactive_keys,
+            tts_status=tts_status,
         )
         await session.start()
         session_started = True
         if interactive_keys:
             keyboard_task = asyncio.create_task(
-                _poll_keyboard_controls(session, renderer),
+                _poll_keyboard_controls(
+                    session,
+                    renderer,
+                    speech_consumer=speech_consumer,
+                ),
                 name="cli-keyboard-poller",
             )
         await consumer_task
@@ -527,11 +650,20 @@ async def run_cli(arguments: argparse.Namespace) -> None:
 
         await session.stop(reason="user_stop")
 
-        if not consumer_task.done():
+        if consumer_task is not None and not consumer_task.done():
             await asyncio.gather(consumer_task, return_exceptions=True)
 
+        if tts_task is not None and not tts_task.done():
+            tts_task.cancel()
+            await asyncio.gather(tts_task, return_exceptions=True)
+
+        final_tts_stats: TTSStats | None = None
+        if speech_consumer is not None:
+            final_tts_stats = speech_consumer.stats()
+            await speech_consumer.aclose()
+
         if session_started:
-            renderer.print_summary(session.snapshot())
+            renderer.print_summary(session.snapshot(), tts_stats=final_tts_stats)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -544,7 +676,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         asyncio.run(run_cli(arguments))
     except KeyboardInterrupt:
         print("\nInterrupted; watch session stopped.", flush=True)
-    except (CaptureError, EngineError, ValueError) as error:
+    except (CaptureError, EngineError, TTSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1) from None
 
