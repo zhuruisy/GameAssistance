@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 EngineName = Literal["gemini", "openai"]
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
+GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
 
 
@@ -36,20 +37,28 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6-luna"
+    openai_medium_model: str | None = None
     openai_strong_model: str = "gpt-6.2-sol"
 
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-4-helium"
+    gemini_model: str = "gemini-3.5-flash"
+    gemini_utility_model: str | None = None
+    gemini_medium_model: str = "gemini-4-helium"
     gemini_strong_model: str = "gemini-4-neon"
     gemini_decision_model: str = "gemini-decision-2"
     gemini_media_resolution: GeminiResolution = "high"
+    gemini_medium_media_resolution: GeminiResolution = "high"
     gemini_strong_media_resolution: GeminiResolution = "high"
+    gemini_fast_thinking: GeminiThinkingLevel | None = None
+    gemini_utility_thinking: GeminiThinkingLevel | None = None
+    gemini_medium_thinking: GeminiThinkingLevel | None = None
+    gemini_strong_thinking: GeminiThinkingLevel | None = None
 
     openrouter_api_key: SecretStr | None = None
     tts_model: str = "bytedance-seed/seed-tts-3-0"
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
     tts_format: TTSAudioFormat = "pcm"
-    tts_speed: float = Field(default=1.0, ge=0.25, le=4.0, allow_inf_nan=False)
+    tts_speed: float = Field(default=1.12, ge=0.25, le=4.0, allow_inf_nan=False)
     tts_instructions: str | None = None
 
 

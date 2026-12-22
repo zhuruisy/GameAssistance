@@ -42,7 +42,7 @@ class TestSettingsTTSFields(unittest.TestCase):
         self.assertEqual(settings.tts_model, DEFAULT_TTS_MODEL)
         self.assertEqual(settings.tts_voice, DEFAULT_TTS_VOICE)
         self.assertEqual(settings.tts_format, "pcm")
-        self.assertEqual(settings.tts_speed, 1.0)
+        self.assertAlmostEqual(settings.tts_speed, 1.12)
         self.assertIsNone(settings.tts_instructions)
 
     def test_environment_overrides(self) -> None:
@@ -76,7 +76,7 @@ class TestSettingsTTSFields(unittest.TestCase):
         self.assertEqual(settings.tts_model, DEFAULT_TTS_MODEL)
         self.assertEqual(settings.tts_voice, DEFAULT_TTS_VOICE)
         self.assertEqual(settings.tts_format, "pcm")
-        self.assertEqual(settings.tts_speed, 1.0)
+        self.assertAlmostEqual(settings.tts_speed, 1.12)
         self.assertIsNone(settings.tts_instructions)
 
     def test_invalid_tts_format_or_speed_raises_validation_error(self) -> None:
@@ -127,7 +127,7 @@ class TestTTSBaseContracts(unittest.TestCase):
         self.assertEqual(config.model, DEFAULT_TTS_MODEL)
         self.assertEqual(config.voice, DEFAULT_TTS_VOICE)
         self.assertEqual(config.response_format, "pcm")
-        self.assertEqual(config.speed, 1.0)
+        self.assertAlmostEqual(config.speed, 1.12)
         self.assertIsNone(config.instructions)
         self.assertEqual(config.fallback_audio_spec, AudioSpec(24000, 1, 2))
         self.assertTrue(config.interrupt_on_new_reply)

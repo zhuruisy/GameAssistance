@@ -100,6 +100,20 @@ def build_engine(args: argparse.Namespace) -> Engine:
                 engine.strong_thinking = args.thinking  # type: ignore[attr-defined]
             if args.resolution:
                 engine.strong_resolution = args.resolution  # type: ignore[attr-defined]
+        elif args.tier == "medium":
+            if args.model:
+                engine.medium_model = args.model  # type: ignore[attr-defined]
+            if args.thinking:
+                engine.medium_thinking = args.thinking  # type: ignore[attr-defined]
+            if args.resolution:
+                engine.medium_resolution = args.resolution  # type: ignore[attr-defined]
+        elif args.tier == "utility":
+            if args.model:
+                engine.utility_model = args.model  # type: ignore[attr-defined]
+            if args.thinking:
+                engine.utility_thinking = args.thinking  # type: ignore[attr-defined]
+            if args.resolution:
+                engine.fast_resolution = args.resolution  # type: ignore[attr-defined]
         else:
             if args.model:
                 engine.fast_model = args.model  # type: ignore[attr-defined]
@@ -113,6 +127,11 @@ def build_engine(args: argparse.Namespace) -> Engine:
                 engine.strong_model = args.model  # type: ignore[attr-defined]
             if args.effort:
                 engine.strong_effort = args.effort  # type: ignore[attr-defined]
+        elif args.tier == "medium":
+            if args.model:
+                engine.medium_model = args.model  # type: ignore[attr-defined]
+            if args.effort:
+                engine.medium_effort = args.effort  # type: ignore[attr-defined]
         else:
             if args.model:
                 engine.fast_model = args.model  # type: ignore[attr-defined]
@@ -182,7 +201,7 @@ def parse_args() -> argparse.Namespace:
         "--tier",
         choices=get_args(Tier),
         default="fast",
-        help="fast (everyday) or strong (complex analysis)",
+        help="utility, fast (companion), medium (tactical), or strong (macro coach)",
     )
     parser.add_argument("--model", help="override model ID for the chosen tier")
     parser.add_argument(

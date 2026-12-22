@@ -17,6 +17,7 @@ AudioFormat = Literal["pcm", "mp3"]
 
 DEFAULT_TTS_MODEL = "bytedance-seed/seed-tts-3-0"
 DEFAULT_TTS_VOICE = "multi_female_kailangjiejie_v3_uranus_bigtts"
+DEFAULT_TTS_SPEED = 1.12
 DEFAULT_SAMPLE_RATE_HZ = 24000
 DEFAULT_CHANNELS = 1
 DEFAULT_SAMPLE_WIDTH_BYTES = 2
@@ -117,7 +118,7 @@ class TTSConfig:
     model: str = DEFAULT_TTS_MODEL
     voice: str = DEFAULT_TTS_VOICE
     response_format: AudioFormat = "pcm"
-    speed: float = 1.0
+    speed: float = DEFAULT_TTS_SPEED
     instructions: str | None = None
     sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     channels: int = DEFAULT_CHANNELS

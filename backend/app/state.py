@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.config import REPO_ROOT
 
@@ -32,7 +32,7 @@ GAMES_DIR = REPO_ROOT / "games"
 
 DEFAULT_GAME_SLUG = "default"
 MAX_SLUG_LENGTH = 64
-DEFAULT_MAX_NOTES_CHARS = 1500
+DEFAULT_MAX_NOTES_CHARS = 320
 _TRUNCATION_SUFFIX = "..."
 _ATOMIC_REPLACE_RETRIES = 3
 _ATOMIC_REPLACE_RETRY_DELAY_SECONDS = 0.015
@@ -55,12 +55,12 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 # Built-in cross-game fallback template used when games/<slug>/state_template.md
-# does not exist.
+# does not exist. Tracks only low-frequency durable context so notes do not
+# self-invalidate every 5 seconds on volatile HUD numbers.
 DEFAULT_STATE_TEMPLATE_MARKDOWN = """\
-- **当前阶段 / 场景**：（例如：对局中、商店、选牌、战斗、准备界面、主菜单等）
-- **可见 HUD 与核心数值**：（如血量、金钱、资源、等级、比分、计时器；若被弹窗遮挡或看不清，必须写“未知/被遮挡”，禁止猜测）
-- **场上关键实体与物品**：（己方/敌方状态、装备/卡牌、待选选项或当前悬停弹窗的核心信息）
-- **近期关键变化**：（相比上次观察刚刚发生的明显变动）"""
+- **阶段与定位**：（当前大阶段、所选角色或流派方向；不写秒表与倒计时）
+- **核心成型资产**：（已成型的核心装备、关键卡牌与联动组合；不写跳动金钱、补刀、精确血蓝或 FPS/Ping）
+- **近期关键转折**：（最近一次实质性变化，如刚买大件、刚打完关键团、刚进商店或刚买活）"""
 
 
 def slugify_game_name(raw_name: str) -> str:
@@ -85,6 +85,74 @@ def slugify_game_name(raw_name: str) -> str:
     if slug in _WINDOWS_RESERVED_NAMES:
         return f"game-{slug}"
     return slug
+
+
+# Built-in slug pacing hints used only when games/<slug>/profile.json does not
+# specify a custom pacing mode and the caller selected "auto".
+_FAST_PACING_SLUGS = frozenset(
+    {
+        "dota-2",
+        "counter-strike-2",
+        "cs2",
+        "csgo",
+        "valorant",
+        "apex-legends",
+        "league-of-legends",
+        "black-myth-wukong",
+        "overwatch-2",
+        "marvel-rivals",
+    }
+)
+_STRATEGY_PACING_SLUGS = frozenset(
+    {
+        "the-bazaar",
+        "hearthstone",
+        "teamfight-tactics",
+        "tft",
+        "slay-the-spire",
+        "balatro",
+        "civilization-vi",
+        "civilization-vii",
+    }
+)
+
+
+class PacingMode(StrEnum):
+    """Game tempo preset controlling silence gating, cooldowns, and note budgets."""
+
+    FAST = "fast"
+    BALANCED = "balanced"
+    STRATEGY = "strategy"
+
+
+def infer_default_pacing(game_slug: str) -> PacingMode:
+    """Return a sensible default ``PacingMode`` for ``game_slug`` when unconfigured."""
+    normalized = slugify_game_name(game_slug)
+    if normalized in _FAST_PACING_SLUGS:
+        return PacingMode.FAST
+    if normalized in _STRATEGY_PACING_SLUGS:
+        return PacingMode.STRATEGY
+    return PacingMode.BALANCED
+
+
+def _read_optional_profile_pacing(path: Path) -> tuple[PacingMode | None, bool]:
+    """Read optional ``pacing`` from ``games/<slug>/profile.json`` safely."""
+    if not path.is_file():
+        return None, False
+    try:
+        raw_payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None, False
+    if not isinstance(raw_payload, dict):
+        return None, False
+
+    raw_pacing = raw_payload.get("pacing")
+    if isinstance(raw_pacing, str):
+        try:
+            return PacingMode(raw_pacing.strip().lower()), True
+        except ValueError:
+            return None, True
+    return None, True
 
 
 def _read_optional_markdown(path: Path) -> str | None:
@@ -112,6 +180,20 @@ class GameProfile:
     has_custom_template: bool
     current_state_markdown_path: Path
     current_state_json_path: Path
+    pacing: PacingMode | None = None
+    has_custom_profile: bool = False
+
+
+def resolve_pacing_mode(
+    requested_pacing: PacingMode | Literal["auto"] | str | None,
+    profile: GameProfile,
+) -> PacingMode:
+    """Resolve effective ``PacingMode`` from explicit override, ``profile.json``, or slug."""
+    if requested_pacing is not None and requested_pacing != "auto":
+        return PacingMode(str(requested_pacing).strip().lower())
+    if profile.pacing is not None:
+        return profile.pacing
+    return infer_default_pacing(profile.game_slug)
 
 
 def load_game_profile(
@@ -129,6 +211,9 @@ def load_game_profile(
 
     wiki_markdown = _read_optional_markdown(directory / "wiki.md")
     custom_template = _read_optional_markdown(directory / "state_template.md")
+    custom_pacing, has_custom_profile = _read_optional_profile_pacing(
+        directory / "profile.json"
+    )
 
     return GameProfile(
         game_slug=game_slug,
@@ -143,6 +228,8 @@ def load_game_profile(
         has_custom_template=custom_template is not None,
         current_state_markdown_path=directory / "current_state.md",
         current_state_json_path=directory / "current_state.json",
+        pacing=custom_pacing,
+        has_custom_profile=has_custom_profile,
     )
 
 

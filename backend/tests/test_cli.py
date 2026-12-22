@@ -103,11 +103,36 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
         self.assertEqual(capture_config.frame_max_side, 1280)
 
         self.assertEqual(session_config.game_name, "the-bazaar")
+        self.assertEqual(session_config.pacing_mode, "strategy")
         self.assertEqual(session_config.interval_seconds, 5.0)
         self.assertEqual(session_config.min_reply_interval_seconds, 12.0)
+        self.assertTrue(session_config.enable_motion_gate)
+        self.assertEqual(session_config.video_escalation_mode, "dual_frame")
         self.assertTrue(session_config.enable_decision)
         self.assertTrue(session_config.enable_reply)
         self.assertTrue(session_config.enable_state_updates)
+
+        dota_arguments = parser.parse_args(["Dota 2"])
+        _, dota_session = build_configs(dota_arguments)
+        self.assertEqual(dota_session.pacing_mode, "fast")
+        self.assertEqual(dota_session.min_reply_interval_seconds, 16.0)
+        self.assertEqual(dota_session.min_strong_reply_interval_seconds, 90.0)
+        self.assertEqual(dota_session.max_notes_chars, 240)
+
+        custom_pacing_args = parser.parse_args(
+            [
+                "Dota 2",
+                "--pacing",
+                "balanced",
+                "--video-mode",
+                "mp4",
+                "--no-motion-gate",
+            ]
+        )
+        _, custom_pacing_session = build_configs(custom_pacing_args)
+        self.assertEqual(custom_pacing_session.pacing_mode, "balanced")
+        self.assertEqual(custom_pacing_session.video_escalation_mode, "mp4")
+        self.assertFalse(custom_pacing_session.enable_motion_gate)
 
     def test_dry_run_and_diagnostic_toggles(self) -> None:
         parser = build_parser()
@@ -209,7 +234,39 @@ class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
 
         renderer.render_event(SessionStatusEvent(SessionStatus.RUNNING, "started", 100.0))
         renderer.render_event(TickSkippedEvent("same_frame", 3, 101.0))
-        renderer.render_event(DecisionEvent(4, outcome, 102.0))
+        renderer.render_event(
+            DecisionEvent(
+                4,
+                outcome,
+                102.0,
+                effective_route=ModelRoute.FAST_COMPANION,
+                route_reason="approved",
+            )
+        )
+        downgraded_outcome = DecisionOutcome(
+            gameplay_active=True,
+            gameplay_active_confidence=0.98,
+            notable_event=True,
+            notable_event_confidence=0.90,
+            needs_state_update=False,
+            needs_state_update_confidence=0.80,
+            model_route=ModelRoute.STRONG_ADVICE,
+            model_route_confidence=0.62,
+            needs_video=False,
+            needs_video_confidence=0.90,
+            latency_seconds=0.48,
+            input_tokens=900,
+            image_tokens=527,
+        )
+        renderer.render_event(
+            DecisionEvent(
+                5,
+                downgraded_outcome,
+                102.5,
+                effective_route=ModelRoute.FAST_COMPANION,
+                route_reason="downgraded_strong_confidence",
+            )
+        )
         renderer.render_event(
             ReplyStartedEvent(1, ModelRoute.FAST_COMPANION, "fast", 4, 102.1)
         )
@@ -224,20 +281,32 @@ class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
             )
         )
         renderer.render_event(
-            ReplyStartedEvent(2, ModelRoute.STRONG_ADVICE, "strong", 5, 106.0)
+            ReplyStartedEvent(2, ModelRoute.TACTICAL_ADVICE, "medium", 5, 105.5)
         )
-        renderer.render_event(ReplyTextDeltaEvent(2, "刚说一半"))
-        renderer.render_event(ReplyCancelledEvent(2, "刚说一半", 106.5))
+        renderer.render_event(ReplyTextDeltaEvent(2, "下路有空线可以去收。"))
+        renderer.render_event(
+            ReplyCompletedEvent(2, ModelRoute.TACTICAL_ADVICE, "medium", 5, result, 105.8)
+        )
+        renderer.render_event(
+            ReplyStartedEvent(3, ModelRoute.STRONG_ADVICE, "strong", 6, 106.0)
+        )
+        renderer.render_event(ReplyTextDeltaEvent(3, "刚说一半"))
+        renderer.render_event(ReplyCancelledEvent(3, "刚说一半", 106.5))
         renderer.render_event(SessionErrorEvent("decision", "503 overload", True, 107.0))
 
         output = buffer.getvalue()
         self.assertIn("[状态] 运行中 (started)", output)
         self.assertIn("[跳过] reason=same_frame", output)
         self.assertIn("[决策 #4]", output)
+        self.assertIn(
+            "route=strong_advice(0.62)->fast_companion(downgraded_strong_confidence)",
+            output,
+        )
         self.assertIn("[陪玩/fast] 买下摇钱树很赚！", output)
+        self.assertIn("[建议/medium] 下路有空线可以去收。", output)
+        self.assertIn("[教练/strong] 刚说一半 [已打断]", output)
         self.assertIn("ttft=1.45s", output)
         self.assertIn("[状态已更新 #4]", output)
-        self.assertIn("刚说一半 [已打断]", output)
         self.assertIn("[错误:decision] 503 overload", output)
 
     async def test_key_commands_support_half_and_full_width_and_quit(self) -> None:

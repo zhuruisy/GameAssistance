@@ -138,17 +138,21 @@ class OpenAIResponsesEngine:
         api_key: str,
         *,
         fast_model: str = "gpt-6-luna",
+        medium_model: str | None = None,
         strong_model: str = "gpt-6.2-sol",
         detail: ImageDetail = "high",
         fast_effort: ReasoningEffort | None = None,
+        medium_effort: ReasoningEffort | None = None,
         strong_effort: ReasoningEffort | None = None,
         utility_effort: ReasoningEffort | None = None,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key)
         self.fast_model = fast_model
+        self.medium_model = medium_model or strong_model
         self.strong_model = strong_model
         self.detail = detail
         self.fast_effort = fast_effort
+        self.medium_effort = medium_effort
         self.strong_effort = strong_effort
         self.utility_effort = utility_effort
 
@@ -157,6 +161,7 @@ class OpenAIResponsesEngine:
         return cls(
             api_key_from(settings),
             fast_model=settings.openai_model,
+            medium_model=settings.openai_medium_model,
             strong_model=settings.openai_strong_model,
         )
 
@@ -164,6 +169,9 @@ class OpenAIResponsesEngine:
         if tier == "strong":
             model = self.strong_model
             effort = self.strong_effort or default_effort_for(model)
+        elif tier == "medium":
+            model = self.medium_model
+            effort = self.medium_effort or default_effort_for(model)
         elif tier == "utility":
             model = self.fast_model
             effort = self.utility_effort or default_effort_for(model)
@@ -189,14 +197,18 @@ class OpenAIResponsesEngine:
         final_response = None
         started = time.perf_counter()
 
+        create_kwargs: dict[str, Any] = {
+            "model": model,
+            "input": payload,
+            "reasoning": {"effort": effort},
+            "store": False,
+            "stream": True,
+        }
+        if request.max_output_tokens is not None:
+            create_kwargs["max_output_tokens"] = request.max_output_tokens
+
         try:
-            response_stream = await self._client.responses.create(
-                model=model,
-                input=payload,
-                reasoning={"effort": effort},
-                store=False,
-                stream=True,
-            )
+            response_stream = await self._client.responses.create(**create_kwargs)
             async with response_stream as stream:
                 async for event in stream:
                     if event.type == "response.output_text.delta":

@@ -10,10 +10,20 @@ Package layout:
   control surface, and single-track serial heartbeat loop.
 """
 
+from app.session.gating import (
+    FrameMotionGate,
+    MotionGateResult,
+    RouteResolution,
+    resolve_effective_route,
+    should_update_match_notes,
+)
 from app.session.prompts import (
     ADVICE_SYSTEM_PROMPT,
     COMPANION_SYSTEM_PROMPT,
+    FAST_REPLY_MAX_OUTPUT_TOKENS,
+    STATE_UPDATE_MAX_OUTPUT_TOKENS,
     STATE_UPDATER_SYSTEM_PROMPT,
+    TACTICAL_ADVICE_SYSTEM_PROMPT,
     UNIVERSAL_DECISION_QUESTIONS,
     build_decision_input_text,
     build_fallback_decision_outcome,
@@ -23,10 +33,13 @@ from app.session.prompts import (
 )
 from app.session.runner import WatchSession
 from app.session.types import (
+    PACING_PRESETS,
     DecisionCapable,
     DecisionEvent,
     DecisionOutcome,
     ModelRoute,
+    PacingMode,
+    PacingPreset,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
     ReplyStartedEvent,
@@ -39,6 +52,7 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    VideoEscalationMode,
 )
 
 __all__ = [
@@ -47,12 +61,20 @@ __all__ = [
     "DecisionCapable",
     "DecisionEvent",
     "DecisionOutcome",
+    "FAST_REPLY_MAX_OUTPUT_TOKENS",
+    "FrameMotionGate",
     "ModelRoute",
+    "MotionGateResult",
+    "PACING_PRESETS",
+    "PacingMode",
+    "PacingPreset",
     "ReplyCancelledEvent",
     "ReplyCompletedEvent",
     "ReplyStartedEvent",
     "ReplyTextDeltaEvent",
+    "RouteResolution",
     "STATE_UPDATER_SYSTEM_PROMPT",
+    "STATE_UPDATE_MAX_OUTPUT_TOKENS",
     "SessionConfig",
     "SessionErrorEvent",
     "SessionEvent",
@@ -60,12 +82,16 @@ __all__ = [
     "SessionStatus",
     "SessionStatusEvent",
     "StateUpdatedEvent",
+    "TACTICAL_ADVICE_SYSTEM_PROMPT",
     "TickSkippedEvent",
     "UNIVERSAL_DECISION_QUESTIONS",
+    "VideoEscalationMode",
     "WatchSession",
     "build_decision_input_text",
     "build_fallback_decision_outcome",
     "build_reply_request",
     "build_state_update_request",
     "parse_decision_outcome",
+    "resolve_effective_route",
+    "should_update_match_notes",
 ]

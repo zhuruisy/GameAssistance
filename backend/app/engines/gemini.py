@@ -8,10 +8,12 @@ conversation between calls.
 Two surfaces are exposed on ``GeminiEngine``:
 
 - ``stream(request)`` implements the provider-agnostic async ``Engine``
-  protocol over ``generate_content_stream`` (``v1``), routing ``"fast"`` to
-  ``gemini-4-helium`` (default ``low`` thinking), ``"utility"`` to
-  ``gemini-4-helium`` (``minimal`` thinking for fast state extraction), and
-  ``"strong"`` to ``gemini-4-neon`` by default.
+  protocol over ``generate_content_stream`` (``v1``), routing across 4 tiers:
+  ``"utility"`` -> ``gemini-3.5-flash`` (``minimal`` / 0 thinking for fast
+  state notes), ``"fast"`` -> ``gemini-3.5-flash`` (``minimal`` / 0 thinking
+  for sub-second short companion reactions), ``"medium"`` -> ``gemini-4-helium``
+  (``low`` thinking for in-game tactical suggestions), and ``"strong"`` ->
+  ``gemini-4-neon`` (``low`` thinking for deep macro coaching).
 - ``decide(...)`` calls the Gemini Decisions API (``v1beta``,
   ``gemini-decision-2``), returning calibrated probabilities with 0 output
   tokens for routing, state-update and capture-mode checks.
@@ -194,34 +196,49 @@ class GeminiEngine:
         self,
         api_key: str,
         *,
-        fast_model: str = "gemini-4-helium",
+        fast_model: str = "gemini-3.5-flash",
+        utility_model: str | None = None,
+        medium_model: str = "gemini-4-helium",
         strong_model: str = "gemini-4-neon",
         decision_model: str = "gemini-decision-2",
         fast_resolution: MediaResolution | None = "high",
+        medium_resolution: MediaResolution | None = "high",
         strong_resolution: MediaResolution | None = "high",
         fast_thinking: ThinkingLevel | None = None,
-        strong_thinking: ThinkingLevel | None = None,
         utility_thinking: ThinkingLevel | None = None,
+        medium_thinking: ThinkingLevel | None = None,
+        strong_thinking: ThinkingLevel | None = None,
     ) -> None:
         self._client = genai.Client(api_key=api_key)
         self.fast_model = fast_model
+        self.utility_model = utility_model or fast_model
+        self.medium_model = medium_model
         self.strong_model = strong_model
         self.decision_model = decision_model
         self.fast_resolution = fast_resolution
+        self.medium_resolution = medium_resolution
         self.strong_resolution = strong_resolution
         self.fast_thinking = fast_thinking
-        self.strong_thinking = strong_thinking
         self.utility_thinking = utility_thinking
+        self.medium_thinking = medium_thinking
+        self.strong_thinking = strong_thinking
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "GeminiEngine":
         return cls(
             api_key_from(settings),
             fast_model=settings.gemini_model,
+            utility_model=settings.gemini_utility_model,
+            medium_model=settings.gemini_medium_model,
             strong_model=settings.gemini_strong_model,
             decision_model=settings.gemini_decision_model,
             fast_resolution=settings.gemini_media_resolution,
+            medium_resolution=settings.gemini_medium_media_resolution,
             strong_resolution=settings.gemini_strong_media_resolution,
+            fast_thinking=settings.gemini_fast_thinking,
+            utility_thinking=settings.gemini_utility_thinking,
+            medium_thinking=settings.gemini_medium_thinking,
+            strong_thinking=settings.gemini_strong_thinking,
         )
 
     def _config_for_tier(
@@ -231,8 +248,12 @@ class GeminiEngine:
             model = self.strong_model
             resolution = self.strong_resolution
             thinking = self.strong_thinking or default_thinking_for(model)
+        elif tier == "medium":
+            model = self.medium_model
+            resolution = self.medium_resolution
+            thinking = self.medium_thinking or default_thinking_for(model)
         elif tier == "utility":
-            model = self.fast_model
+            model = self.utility_model
             resolution = self.fast_resolution
             thinking = self.utility_thinking or minimal_thinking_for(model)
         else:
@@ -244,17 +265,26 @@ class GeminiEngine:
     async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
         """Stream one stateless request and finish with a ``ReplyDone`` event."""
         model, resolution, thinking = self._config_for_tier(request.tier)
+        # Gemma 4 models reject per-part media_resolution with HTTP 400.
+        effective_resolution = (
+            None
+            if not request.images or model.startswith("gemma-")
+            else resolution
+        )
         contents = build_contents(
             request.text,
             images=request.images,
             history=request.history,
             mime_type=request.mime_type,
-            media_resolution=resolution if request.images else None,
+            media_resolution=effective_resolution,
         )
-        config = types.GenerateContentConfig(
-            system_instruction=request.instructions,
-            thinking_config=types.ThinkingConfig(thinking_level=thinking),
-        )
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": request.instructions,
+            "thinking_config": types.ThinkingConfig(thinking_level=thinking),
+        }
+        if request.max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = request.max_output_tokens
+        config = types.GenerateContentConfig(**config_kwargs)
 
         chunks: list[str] = []
         ttft_s: float | None = None

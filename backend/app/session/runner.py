@@ -12,12 +12,12 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from app.capture.base import CaptureError, CaptureSource
+from app.capture.base import CapturedFrame, CaptureError, CaptureSource
 from app.encode import encode_jpeg
 from app.engines.base import (
     Engine,
@@ -29,6 +29,12 @@ from app.engines.base import (
     Tier,
     Turn,
     collect_stream,
+)
+from app.session.gating import (
+    FrameMotionGate,
+    RouteResolution,
+    resolve_effective_route,
+    should_update_match_notes,
 )
 from app.session.prompts import (
     UNIVERSAL_DECISION_QUESTIONS,
@@ -55,6 +61,7 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    VideoEscalationMode,
 )
 from app.state import (
     GameProfile,
@@ -100,12 +107,14 @@ class WatchSession:
         *,
         owns_capture: bool = True,
         owns_engine: bool = False,
+        monotonic_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._capture_source = capture_source
         self._model_engine = model_engine
         self._config = config or SessionConfig()
         self._owns_capture = owns_capture
         self._owns_engine = owns_engine
+        self._monotonic_clock = monotonic_clock
 
         self._profile = load_game_profile(
             self._config.game_name,
@@ -135,15 +144,26 @@ class WatchSession:
         self._events_closed = False
 
         self._recent_turns: deque[Turn] = deque(maxlen=self._config.max_history_turns)
+        self._motion_gate = FrameMotionGate(
+            pixel_delta_threshold=self._config.motion_pixel_delta_threshold,
+            min_changed_pixel_ratio=self._config.motion_min_changed_pixel_ratio,
+            max_motion_skip_seconds=self._config.max_motion_skip_seconds,
+        )
         self._ticks_completed = 0
         self._ticks_skipped = 0
+        self._motion_ticks_skipped = 0
         self._decisions_made = 0
         self._replies_completed = 0
         self._replies_cancelled = 0
+        self._routes_downgraded = 0
+        self._video_escalations = 0
         self._state_updates_completed = 0
         self._errors_count = 0
         self._last_frame_sequence: int | None = None
         self._last_reply_monotonic: float | None = None
+        self._last_tactical_reply_monotonic: float | None = None
+        self._last_strong_reply_monotonic: float | None = None
+        self._last_state_update_monotonic: float | None = None
         self._last_decision: DecisionOutcome | None = None
 
     @property
@@ -202,15 +222,23 @@ class WatchSession:
         finally:
             self._subscribers.discard(subscriber_queue)
 
+    def _elapsed_since(
+        self, timestamp_monotonic: float | None, now_monotonic: float
+    ) -> float | None:
+        """Return non-negative elapsed seconds since ``timestamp_monotonic``, or ``None``."""
+        if timestamp_monotonic is None:
+            return None
+        return max(0.0, now_monotonic - timestamp_monotonic)
+
     def _last_reply_age_seconds(self, now_monotonic: float) -> float | None:
         """Return non-negative seconds since the last completed reply, or ``None``."""
-        if self._last_reply_monotonic is None:
-            return None
-        return max(0.0, now_monotonic - self._last_reply_monotonic)
+        return self._elapsed_since(self._last_reply_monotonic, now_monotonic)
 
     def snapshot(self, *, now_monotonic: float | None = None) -> SessionSnapshot:
         """Return an immutable point-in-time snapshot of runtime and match state."""
-        current_monotonic = time.monotonic() if now_monotonic is None else now_monotonic
+        current_monotonic = (
+            self._monotonic_clock() if now_monotonic is None else now_monotonic
+        )
         last_reply_age_seconds = self._last_reply_age_seconds(current_monotonic)
         return SessionSnapshot(
             status=self._status,
@@ -231,6 +259,10 @@ class WatchSession:
             context_markdown=self._match_state.render_context_markdown(
                 now_monotonic=current_monotonic
             ),
+            motion_ticks_skipped=self._motion_ticks_skipped,
+            routes_downgraded=self._routes_downgraded,
+            video_escalations=self._video_escalations,
+            pacing_mode=self._config.pacing_mode,
         )
 
     async def start(self) -> None:
@@ -291,6 +323,7 @@ class WatchSession:
         """Resume Watch Loop ticks immediately after ``pause()``."""
         if self._status is not SessionStatus.PAUSED:
             return
+        self._motion_gate.reset()
         self._status = SessionStatus.RUNNING
         self._not_paused_signal.set()
         self._emit(
@@ -437,7 +470,12 @@ class WatchSession:
             raise EngineError("Engine stream ended without a final ReplyDone event.")
 
         self._replies_completed += 1
-        self._last_reply_monotonic = time.monotonic()
+        completed_monotonic = self._monotonic_clock()
+        self._last_reply_monotonic = completed_monotonic
+        if route is ModelRoute.TACTICAL_ADVICE:
+            self._last_tactical_reply_monotonic = completed_monotonic
+        elif route is ModelRoute.STRONG_ADVICE:
+            self._last_strong_reply_monotonic = completed_monotonic
         if completed_result.text.strip():
             self._recent_turns.append(
                 Turn(role="assistant", text=completed_result.text.strip())
@@ -546,8 +584,8 @@ class WatchSession:
         frame_sequence: int,
         jpeg_bytes: bytes,
         now_monotonic: float,
-    ) -> DecisionOutcome | None:
-        """Evaluate routing for one frame via Decisions API or provider-neutral fallback."""
+    ) -> tuple[DecisionOutcome, RouteResolution] | None:
+        """Evaluate routing via Decisions API (or fallback) and apply L1 gating."""
         if self._config.enable_decision and isinstance(
             self._model_engine, DecisionCapable
         ):
@@ -588,6 +626,7 @@ class WatchSession:
                 frame_sequence=frame_sequence,
                 confidence=outcome.gameplay_active_confidence,
                 min_confidence=self._config.decision_min_confidence,
+                updated_at=self._monotonic_clock(),
             )
             if field_written:
                 current_field = self._match_state.get_field("gameplay_active")
@@ -601,6 +640,11 @@ class WatchSession:
                 needs_state_update=self._config.enable_state_updates
             )
 
+        resolution_monotonic = self._monotonic_clock()
+        route_resolution = self._resolve_route(
+            outcome, now_monotonic=resolution_monotonic
+        )
+
         self._decisions_made += 1
         self._last_decision = outcome
         self._emit(
@@ -608,40 +652,129 @@ class WatchSession:
                 frame_sequence=frame_sequence,
                 outcome=outcome,
                 timestamp_epoch=time.time(),
+                effective_route=route_resolution.effective_route,
+                route_reason=route_resolution.reason,
             )
         )
-        return outcome
+        return outcome, route_resolution
 
-    def _should_speak(
+    def _resolve_route(
         self,
         outcome: DecisionOutcome,
         *,
         now_monotonic: float,
-    ) -> bool:
-        """Check whether this tick should stream a spoken companion/advice reply."""
-        if not self._config.enable_reply:
-            return False
+    ) -> RouteResolution:
+        """Apply L1 confidence, notable-event, and per-tier cooldown/downgrade gates."""
         if self._stop_signal.is_set() or not self._not_paused_signal.is_set():
-            return False
-        if not outcome.gameplay_active or outcome.model_route is ModelRoute.NONE_SILENT:
-            return False
-        last_reply_age_seconds = self._last_reply_age_seconds(now_monotonic)
-        if (
-            last_reply_age_seconds is not None
-            and last_reply_age_seconds < self._config.min_reply_interval_seconds
-        ):
-            return False
-        return True
+            return RouteResolution(
+                requested_route=outcome.model_route,
+                effective_route=ModelRoute.NONE_SILENT,
+                was_downgraded=False,
+                reason="session_paused_or_stopping",
+            )
+        return resolve_effective_route(
+            outcome,
+            config=self._config,
+            last_reply_age_seconds=self._elapsed_since(
+                self._last_reply_monotonic, now_monotonic
+            ),
+            last_tactical_reply_age_seconds=self._elapsed_since(
+                self._last_tactical_reply_monotonic, now_monotonic
+            ),
+            last_strong_reply_age_seconds=self._elapsed_since(
+                self._last_strong_reply_monotonic, now_monotonic
+            ),
+        )
 
-    def _should_update_notes(self, outcome: DecisionOutcome) -> bool:
+    def _should_update_notes(
+        self, outcome: DecisionOutcome, *, now_monotonic: float
+    ) -> bool:
         """Check whether this tick should refresh ``notes_markdown`` via ``utility`` tier."""
-        if not self._config.enable_state_updates:
-            return False
         if self._stop_signal.is_set() or not self._not_paused_signal.is_set():
             return False
-        if not outcome.gameplay_active:
-            return False
-        return outcome.needs_state_update or not self._match_state.notes_markdown
+        return should_update_match_notes(
+            outcome,
+            config=self._config,
+            has_existing_notes=bool(self._match_state.notes_markdown),
+            last_state_update_age_seconds=self._elapsed_since(
+                self._last_state_update_monotonic, now_monotonic
+            ),
+        )
+
+    async def _resolve_reply_media(
+        self,
+        *,
+        outcome: DecisionOutcome,
+        frame: CapturedFrame,
+        current_jpeg_bytes: bytes,
+    ) -> tuple[list[bytes], str, str | None]:
+        """Attach optional ``BEFORE+AFTER`` pair or MP4 clip when ``needs_video`` fires."""
+        mode = self._config.video_escalation_mode
+        if (
+            mode is VideoEscalationMode.OFF
+            or not outcome.needs_video
+            or outcome.needs_video_confidence < self._config.video_min_confidence
+        ):
+            return [current_jpeg_bytes], "image/jpeg", None
+
+        if mode is VideoEscalationMode.DUAL_FRAME:
+            try:
+                recent_frames = await self._capture_source.recent_frames(
+                    self._config.video_window_seconds
+                )
+            except (CaptureError, NotImplementedError):
+                return [current_jpeg_bytes], "image/jpeg", None
+
+            for candidate in recent_frames:
+                gap_seconds = frame.captured_at - candidate.captured_at
+                if (
+                    candidate.jpeg_bytes
+                    and gap_seconds >= self._config.video_min_frame_gap_seconds
+                ):
+                    self._video_escalations += 1
+                    temporal_note = (
+                        f"随附了 2 张按时间顺序排列的截图：第 1 张是约 {gap_seconds:.1f} 秒前的参考旧帧，"
+                        "第 2 张是最新当前帧，请结合前后动作与变化自然反应。"
+                    )
+                    return (
+                        [candidate.jpeg_bytes, current_jpeg_bytes],
+                        "image/jpeg",
+                        temporal_note,
+                    )
+            return [current_jpeg_bytes], "image/jpeg", None
+
+        # VideoEscalationMode.MP4
+        try:
+            clip = await self._capture_source.recent_mp4(
+                self._config.video_window_seconds
+            )
+        except (CaptureError, NotImplementedError):
+            return [current_jpeg_bytes], "image/jpeg", None
+
+        if clip.frame_count >= 2 and clip.mp4_bytes:
+            self._video_escalations += 1
+            temporal_note = (
+                f"随附了最近 {clip.duration_seconds:.1f} 秒的连续短视频，"
+                "请结合刚刚发生的动作因果自然反应。"
+            )
+            return [clip.mp4_bytes], "video/mp4", temporal_note
+        return [current_jpeg_bytes], "image/jpeg", None
+
+    def _prepare_frame_jpeg(
+        self, frame: CapturedFrame, *, now_monotonic: float
+    ) -> bytes | None:
+        """Run L0 motion gate and JPEG compression off-thread; returns ``None`` if skipped."""
+        if self._config.enable_motion_gate:
+            motion_result = self._motion_gate.evaluate(
+                frame.image_bgr, now_monotonic=now_monotonic
+            )
+            if not motion_result.should_evaluate:
+                return None
+        return encode_jpeg(
+            frame.image_bgr,
+            max_side=self._config.jpeg_max_side,
+            quality=self._config.jpeg_quality,
+        )
 
     async def _update_match_notes(
         self,
@@ -657,7 +790,7 @@ class WatchSession:
             profile=self._profile,
             match_state=self._match_state,
             jpeg_bytes=jpeg_bytes,
-            now_monotonic=time.monotonic(),
+            now_monotonic=self._monotonic_clock(),
         )
         started_monotonic = time.perf_counter()
         state_task = asyncio.create_task(
@@ -708,9 +841,11 @@ class WatchSession:
             )
             return True
 
+        updated_monotonic = self._monotonic_clock()
         updated_notes = self._match_state.update_notes(
             result.text,
             frame_sequence=frame_sequence,
+            updated_at=updated_monotonic,
         )
         persisted_paths = await self._persist_match_state(stage="state_update")
         if persisted_paths is None:
@@ -718,6 +853,7 @@ class WatchSession:
         markdown_path, _ = persisted_paths
 
         latency_seconds = max(0.0, time.perf_counter() - started_monotonic)
+        self._last_state_update_monotonic = updated_monotonic
         self._state_updates_completed += 1
         self._emit(
             StateUpdatedEvent(
@@ -805,10 +941,9 @@ class WatchSession:
 
         try:
             jpeg_bytes = await asyncio.to_thread(
-                encode_jpeg,
-                frame.image_bgr,
-                max_side=self._config.jpeg_max_side,
-                quality=self._config.jpeg_quality,
+                self._prepare_frame_jpeg,
+                frame,
+                now_monotonic=self._monotonic_clock(),
             )
         except (RuntimeError, ValueError) as error:
             self._record_error(stage="encode", message=str(error), recoverable=True)
@@ -817,32 +952,62 @@ class WatchSession:
         if self._stop_signal.is_set():
             return False
 
-        decision_monotonic = time.monotonic()
-        outcome = await self._evaluate_decision(
+        if jpeg_bytes is None:
+            self._ticks_skipped += 1
+            self._motion_ticks_skipped += 1
+            self._emit(
+                TickSkippedEvent(
+                    reason="low_motion",
+                    frame_sequence=frame.sequence,
+                    timestamp_epoch=time.time(),
+                )
+            )
+            return True
+
+        decision_monotonic = self._monotonic_clock()
+        evaluated = await self._evaluate_decision(
             frame_sequence=frame.sequence,
             jpeg_bytes=jpeg_bytes,
             now_monotonic=decision_monotonic,
         )
         if self._stop_signal.is_set():
             return False
-        if outcome is None:
+        if evaluated is None:
             return self._check_capture_alive()
+        outcome, route_resolution = evaluated
 
         reply_was_cancelled = False
         reply_failed = False
-        reply_monotonic = time.monotonic()
-        if self._should_speak(outcome, now_monotonic=reply_monotonic):
+        reply_monotonic = self._monotonic_clock()
+        effective_route = route_resolution.effective_route
+        if (
+            effective_route is not ModelRoute.NONE_SILENT
+            and not self._stop_signal.is_set()
+            and self._not_paused_signal.is_set()
+        ):
+            if route_resolution.was_downgraded:
+                self._routes_downgraded += 1
+            media_bytes, media_mime_type, temporal_note = (
+                await self._resolve_reply_media(
+                    outcome=outcome,
+                    frame=frame,
+                    current_jpeg_bytes=jpeg_bytes,
+                )
+            )
             reply_request = build_reply_request(
-                route=outcome.model_route,
+                route=effective_route,
                 profile=self._profile,
                 match_state=self._match_state,
                 recent_turns=tuple(self._recent_turns),
                 jpeg_bytes=jpeg_bytes,
                 now_monotonic=reply_monotonic,
+                media_bytes=media_bytes,
+                media_mime_type=media_mime_type,
+                temporal_context_note=temporal_note,
             )
             try:
                 _, reply_was_cancelled = await self._stream_reply(
-                    route=outcome.model_route,
+                    route=effective_route,
                     frame_sequence=frame.sequence,
                     request=reply_request,
                 )
@@ -861,7 +1026,9 @@ class WatchSession:
         if (
             not reply_was_cancelled
             and not reply_failed
-            and self._should_update_notes(outcome)
+            and self._should_update_notes(
+                outcome, now_monotonic=self._monotonic_clock()
+            )
         ):
             keep_running = await self._update_match_notes(
                 frame_sequence=frame.sequence,

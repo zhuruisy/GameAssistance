@@ -10,8 +10,9 @@ framework) implements the narrow ``Engine`` protocol defined here:
 - **Provider-neutral:** provider-specific knobs such as Gemini's
   ``media_resolution`` / ``thinking_level`` or OpenAI's ``detail`` /
   ``reasoning.effort`` stay hidden inside each engine module. Callers only ask
-  for a ``tier`` (``"fast"`` for everyday companion tasks, ``"strong"`` for
-  complex analysis, ``"utility"`` for lightweight extraction/background tasks).
+  for a ``tier`` (``"utility"`` for lightweight background extraction,
+  ``"fast"`` for sub-second companion reactions, ``"medium"`` for in-game
+  tactical tips, and ``"strong"`` for deep macro coaching).
 - **Async streaming:** ``stream()`` yields ``TextDelta`` chunks as they arrive
   and finishes with one ``ReplyDone`` event carrying timings and token counts.
 """
@@ -20,7 +21,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-Tier = Literal["fast", "strong", "utility"]
+Tier = Literal["utility", "fast", "medium", "strong"]
 
 
 class EngineError(Exception):
@@ -41,7 +42,13 @@ class Turn:
 
 @dataclass
 class EngineRequest:
-    """Everything an engine needs for one stateless model call."""
+    """Everything an engine needs for one stateless model call.
+
+    ``max_output_tokens`` enforces an optional hard output ceiling. Only set
+    tight ceilings on true zero-thinking tiers (``"fast"`` / ``"utility"``):
+    thinking models such as Gemini 4 count hidden reasoning tokens inside the
+    same budget and can truncate before emitting visible text.
+    """
 
     instructions: str
     text: str
@@ -49,6 +56,7 @@ class EngineRequest:
     images: list[bytes] = field(default_factory=list)
     mime_type: str = "image/jpeg"
     tier: Tier = "fast"
+    max_output_tokens: int | None = None
 
 
 @dataclass

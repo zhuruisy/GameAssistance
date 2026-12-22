@@ -39,9 +39,15 @@ from app.session import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    VideoEscalationMode,
     WatchSession,
 )
-from app.state import DEFAULT_GAME_SLUG, slugify_game_name
+from app.state import (
+    DEFAULT_GAME_SLUG,
+    load_game_profile,
+    resolve_pacing_mode,
+    slugify_game_name,
+)
 from app.tts import TTSError, TTSStats, create_tts_consumer
 
 if TYPE_CHECKING:
@@ -69,7 +75,8 @@ _STATUS_LABELS: dict[SessionStatus, str] = {
 _ROUTE_LABELS: dict[ModelRoute, str] = {
     ModelRoute.NONE_SILENT: "沉默",
     ModelRoute.FAST_COMPANION: "陪玩",
-    ModelRoute.STRONG_ADVICE: "策略",
+    ModelRoute.TACTICAL_ADVICE: "建议",
+    ModelRoute.STRONG_ADVICE: "教练",
 }
 
 
@@ -125,8 +132,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cooldown",
         type=float,
-        default=12.0,
-        help="Minimum seconds between spoken replies. Default: 12.0.",
+        default=None,
+        help="Override minimum seconds between spoken replies (defaults to the active pacing preset).",
+    )
+    parser.add_argument(
+        "--pacing",
+        choices=("auto", "fast", "balanced", "strategy"),
+        default="auto",
+        help="Game tempo preset controlling silence gating, cooldowns, and note budgets. Default: auto.",
+    )
+    parser.add_argument(
+        "--video-mode",
+        choices=("dual_frame", "mp4", "off"),
+        default="dual_frame",
+        help="Temporal escalation mode when needs_video triggers. Default: dual_frame.",
+    )
+    parser.add_argument(
+        "--no-motion-gate",
+        action="store_true",
+        help="Disable L0 local pixel-difference motion gating.",
     )
     parser.add_argument(
         "--fps",
@@ -203,15 +227,22 @@ def build_configs(
 
     raw_game_name = arguments.game or arguments.window_name or DEFAULT_GAME_SLUG
     game_slug = slugify_game_name(raw_game_name)
-    session_config = SessionConfig(
-        game_name=game_slug,
-        interval_seconds=arguments.interval,
-        min_reply_interval_seconds=arguments.cooldown,
-        jpeg_max_side=arguments.max_side,
-        enable_decision=not arguments.no_decision,
-        enable_reply=not arguments.dry_run,
-        enable_state_updates=not (arguments.dry_run or arguments.no_state_update),
-    )
+    profile = load_game_profile(game_slug)
+    pacing_mode = resolve_pacing_mode(arguments.pacing, profile)
+    config_overrides: dict[str, object] = {
+        "game_name": game_slug,
+        "interval_seconds": arguments.interval,
+        "jpeg_max_side": arguments.max_side,
+        "enable_motion_gate": not arguments.no_motion_gate,
+        "video_escalation_mode": VideoEscalationMode(arguments.video_mode),
+        "enable_decision": not arguments.no_decision,
+        "enable_reply": not arguments.dry_run,
+        "enable_state_updates": not (arguments.dry_run or arguments.no_state_update),
+    }
+    if arguments.cooldown is not None:
+        config_overrides["min_reply_interval_seconds"] = arguments.cooldown
+
+    session_config = SessionConfig.for_pacing(pacing_mode, **config_overrides)
     return capture_config, session_config
 
 
@@ -269,7 +300,9 @@ class TerminalRenderer:
                 f"决策门控：{'开' if config.enable_decision else '关'} | "
                 f"笔记刷新：{'开' if config.enable_state_updates else '关'} | 语音：{tts_status}"
             ),
-            f"节拍：interval={config.interval_seconds:.1f}s | 冷却：cooldown={config.min_reply_interval_seconds:.1f}s | 长边：{config.jpeg_max_side}px",
+            f"节拍：interval={config.interval_seconds:.1f}s | 节奏档：{config.pacing_mode} | "
+            f"冷却：{config.min_reply_interval_seconds:.0f}/{config.min_tactical_reply_interval_seconds:.0f}/{config.min_strong_reply_interval_seconds:.0f}s | "
+            f"运动门控：{'开' if config.enable_motion_gate else '关'} | 时序：{config.video_escalation_mode} | 长边：{config.jpeg_max_side}px",
             f"知识档案：{wiki_text} | 状态模板：{template_text}",
             f"状态落盘：{profile.current_state_markdown_path}",
         ]
@@ -327,8 +360,10 @@ class TerminalRenderer:
         """Print a concise one-line exit summary after the session stops."""
         summary_line = (
             f"[{_format_clock()}] [汇总] ticks={snapshot.ticks_completed} "
-            f"skipped={snapshot.ticks_skipped} decisions={snapshot.decisions_made} "
-            f"replies={snapshot.replies_completed} cancelled={snapshot.replies_cancelled} "
+            f"skipped={snapshot.ticks_skipped}(motion={snapshot.motion_ticks_skipped}) "
+            f"decisions={snapshot.decisions_made} replies={snapshot.replies_completed} "
+            f"downgrades={snapshot.routes_downgraded} video_esc={snapshot.video_escalations} "
+            f"cancelled={snapshot.replies_cancelled} "
             f"state_updates={snapshot.state_updates_completed} errors={snapshot.errors_count}"
         )
         if tts_stats is not None:
@@ -410,13 +445,22 @@ class TerminalRenderer:
             if self._verbose or self._dry_run:
                 outcome = event.outcome
                 if outcome.used_decision_api:
+                    route_text = f"{outcome.model_route}({outcome.model_route_confidence:.2f})"
+                    if (
+                        event.effective_route is not None
+                        and event.effective_route is not outcome.model_route
+                    ):
+                        reason_suffix = (
+                            f":{event.route_reason}" if event.route_reason else ""
+                        )
+                        route_text += f"->{event.effective_route}({reason_suffix.lstrip(':')})"
                     self._write_line(
                         f"[{_format_clock(event.timestamp_epoch)}] "
                         f"[决策 #{event.frame_sequence}] "
                         f"active={outcome.gameplay_active}({outcome.gameplay_active_confidence:.2f}) "
                         f"notable={outcome.notable_event}({outcome.notable_event_confidence:.2f}) "
                         f"state={outcome.needs_state_update}({outcome.needs_state_update_confidence:.2f}) "
-                        f"route={outcome.model_route}({outcome.model_route_confidence:.2f}) "
+                        f"route={route_text} "
                         f"video={outcome.needs_video}({outcome.needs_video_confidence:.2f}) "
                         f"| {outcome.latency_seconds:.2f}s in={outcome.input_tokens} img={outcome.image_tokens}"
                     )

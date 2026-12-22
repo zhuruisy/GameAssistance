@@ -212,13 +212,19 @@ class TestOpenRouterSpeechProvider(unittest.IsolatedAsyncioTestCase):
 
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as mock_client:
             provider = OpenRouterSpeechProvider("sk-or-key", http_client=mock_client)
-            pcm_stream = await provider.synthesize_stream("你好", TTSConfig())
+            pcm_stream = await provider.synthesize_stream("你好", TTSConfig(speed=1.0))
             self.assertEqual(pcm_stream.audio_spec, AudioSpec(24000, 1, 2))
             async for _ in pcm_stream.chunks:
                 pass
 
+            default_stream = await provider.synthesize_stream("你好", TTSConfig())
+            async for _ in default_stream.chunks:
+                pass
+
         self.assertNotIn("speed", captured_bodies[0])
         self.assertNotIn("instructions", captured_bodies[0])
+        self.assertAlmostEqual(captured_bodies[1]["speed"], 1.12)
+        self.assertNotIn("instructions", captured_bodies[1])
 
     async def test_non_200_raises_tts_error_without_leaking_api_key(self) -> None:
         secret_key = "sk-or-super-secret-value-999"

@@ -21,7 +21,7 @@ from typing import Any, Protocol, get_args, runtime_checkable
 from app.config import GeminiResolution
 from app.encode import DEFAULT_MAX_SIDE, DEFAULT_QUALITY
 from app.engines.base import ReplyResult, Tier, Turn
-from app.state import DEFAULT_GAME_SLUG, DEFAULT_MAX_NOTES_CHARS, GAMES_DIR
+from app.state import DEFAULT_GAME_SLUG, DEFAULT_MAX_NOTES_CHARS, GAMES_DIR, PacingMode
 
 _VALID_MEDIA_RESOLUTIONS = frozenset(get_args(GeminiResolution))
 
@@ -41,6 +41,7 @@ class ModelRoute(StrEnum):
 
     NONE_SILENT = "none_silent"
     FAST_COMPANION = "fast_companion"
+    TACTICAL_ADVICE = "tactical_advice"
     STRONG_ADVICE = "strong_advice"
 
     @property
@@ -48,9 +49,71 @@ class ModelRoute(StrEnum):
         """Map this route to the provider-neutral engine ``Tier``, or ``None`` if silent."""
         if self is ModelRoute.FAST_COMPANION:
             return "fast"
+        if self is ModelRoute.TACTICAL_ADVICE:
+            return "medium"
         if self is ModelRoute.STRONG_ADVICE:
             return "strong"
         return None
+
+
+class VideoEscalationMode(StrEnum):
+    """How ``WatchSession`` attaches temporal context when ``needs_video`` triggers."""
+
+    OFF = "off"
+    DUAL_FRAME = "dual_frame"
+    MP4 = "mp4"
+
+
+@dataclass(frozen=True)
+class PacingPreset:
+    """Curated gating, cooldown, confidence, and notes-budget defaults for one tempo."""
+
+    min_reply_interval_seconds: float
+    min_tactical_reply_interval_seconds: float
+    min_strong_reply_interval_seconds: float
+    fast_route_min_confidence: float
+    tactical_route_min_confidence: float
+    strong_route_min_confidence: float
+    min_state_update_interval_seconds: float
+    state_update_min_confidence: float
+    max_notes_chars: int
+
+
+PACING_PRESETS: dict[PacingMode, PacingPreset] = {
+    PacingMode.FAST: PacingPreset(
+        min_reply_interval_seconds=16.0,
+        min_tactical_reply_interval_seconds=35.0,
+        min_strong_reply_interval_seconds=90.0,
+        fast_route_min_confidence=0.68,
+        tactical_route_min_confidence=0.68,
+        strong_route_min_confidence=0.65,
+        min_state_update_interval_seconds=45.0,
+        state_update_min_confidence=0.75,
+        max_notes_chars=240,
+    ),
+    PacingMode.BALANCED: PacingPreset(
+        min_reply_interval_seconds=14.0,
+        min_tactical_reply_interval_seconds=30.0,
+        min_strong_reply_interval_seconds=60.0,
+        fast_route_min_confidence=0.64,
+        tactical_route_min_confidence=0.62,
+        strong_route_min_confidence=0.55,
+        min_state_update_interval_seconds=35.0,
+        state_update_min_confidence=0.75,
+        max_notes_chars=DEFAULT_MAX_NOTES_CHARS,
+    ),
+    PacingMode.STRATEGY: PacingPreset(
+        min_reply_interval_seconds=12.0,
+        min_tactical_reply_interval_seconds=20.0,
+        min_strong_reply_interval_seconds=35.0,
+        fast_route_min_confidence=0.60,
+        tactical_route_min_confidence=0.55,
+        strong_route_min_confidence=0.42,
+        min_state_update_interval_seconds=35.0,
+        state_update_min_confidence=0.70,
+        max_notes_chars=380,
+    ),
+}
 
 
 def _validate_positive_finite(value: float, *, parameter_name: str) -> None:
@@ -95,27 +158,83 @@ class SessionConfig:
 
     game_name: str = DEFAULT_GAME_SLUG
     games_directory: Path = GAMES_DIR
+    pacing_mode: PacingMode = PacingMode.BALANCED
     interval_seconds: float = 5.0
-    min_reply_interval_seconds: float = 12.0
+    min_reply_interval_seconds: float = 14.0
+    min_tactical_reply_interval_seconds: float = 30.0
+    min_strong_reply_interval_seconds: float = 60.0
     max_history_turns: int = 6
     max_notes_chars: int = DEFAULT_MAX_NOTES_CHARS
     jpeg_max_side: int = DEFAULT_MAX_SIDE
     jpeg_quality: int = DEFAULT_QUALITY
     decision_resolution: GeminiResolution = "medium"
     decision_min_confidence: float = 0.70
+    enable_motion_gate: bool = True
+    motion_pixel_delta_threshold: int = 12
+    motion_min_changed_pixel_ratio: float = 0.025
+    max_motion_skip_seconds: float = 30.0
+    require_notable_event: bool = True
+    notable_event_override_confidence: float = 0.85
+    fast_route_min_confidence: float = 0.64
+    tactical_route_min_confidence: float = 0.62
+    strong_route_min_confidence: float = 0.55
+    min_state_update_interval_seconds: float = 35.0
+    state_update_min_confidence: float = 0.75
+    video_escalation_mode: VideoEscalationMode = VideoEscalationMode.DUAL_FRAME
+    video_window_seconds: float = 6.0
+    video_min_confidence: float = 0.75
+    video_min_frame_gap_seconds: float = 1.5
     enable_decision: bool = True
     enable_reply: bool = True
     enable_state_updates: bool = True
     state_update_timeout_seconds: float = 15.0
     event_queue_maxsize: int = 256
 
+    @classmethod
+    def for_pacing(
+        cls,
+        pacing_mode: PacingMode | str,
+        **overrides: Any,
+    ) -> SessionConfig:
+        """Build a ``SessionConfig`` pre-populated with ``pacing_mode`` defaults."""
+        resolved_mode = PacingMode(pacing_mode)
+        preset = PACING_PRESETS[resolved_mode]
+        parameters: dict[str, Any] = {
+            "pacing_mode": resolved_mode,
+            "min_reply_interval_seconds": preset.min_reply_interval_seconds,
+            "min_tactical_reply_interval_seconds": preset.min_tactical_reply_interval_seconds,
+            "min_strong_reply_interval_seconds": preset.min_strong_reply_interval_seconds,
+            "fast_route_min_confidence": preset.fast_route_min_confidence,
+            "tactical_route_min_confidence": preset.tactical_route_min_confidence,
+            "strong_route_min_confidence": preset.strong_route_min_confidence,
+            "min_state_update_interval_seconds": preset.min_state_update_interval_seconds,
+            "state_update_min_confidence": preset.state_update_min_confidence,
+            "max_notes_chars": preset.max_notes_chars,
+        }
+        parameters.update(overrides)
+        return cls(**parameters)
+
     def __post_init__(self) -> None:
+        object.__setattr__(self, "pacing_mode", PacingMode(self.pacing_mode))
+        object.__setattr__(
+            self,
+            "video_escalation_mode",
+            VideoEscalationMode(self.video_escalation_mode),
+        )
         _validate_positive_finite(
             self.interval_seconds, parameter_name="interval_seconds"
         )
         _validate_non_negative_finite(
             self.min_reply_interval_seconds,
             parameter_name="min_reply_interval_seconds",
+        )
+        _validate_non_negative_finite(
+            self.min_tactical_reply_interval_seconds,
+            parameter_name="min_tactical_reply_interval_seconds",
+        )
+        _validate_non_negative_finite(
+            self.min_strong_reply_interval_seconds,
+            parameter_name="min_strong_reply_interval_seconds",
         )
         _validate_int_bounds(
             self.max_history_turns, parameter_name="max_history_turns", minimum=0
@@ -136,6 +255,53 @@ class SessionConfig:
             )
         _validate_unit_interval(
             self.decision_min_confidence, parameter_name="decision_min_confidence"
+        )
+        _validate_int_bounds(
+            self.motion_pixel_delta_threshold,
+            parameter_name="motion_pixel_delta_threshold",
+            minimum=1,
+            maximum=255,
+        )
+        _validate_unit_interval(
+            self.motion_min_changed_pixel_ratio,
+            parameter_name="motion_min_changed_pixel_ratio",
+        )
+        _validate_non_negative_finite(
+            self.max_motion_skip_seconds, parameter_name="max_motion_skip_seconds"
+        )
+        _validate_unit_interval(
+            self.notable_event_override_confidence,
+            parameter_name="notable_event_override_confidence",
+        )
+        _validate_unit_interval(
+            self.fast_route_min_confidence,
+            parameter_name="fast_route_min_confidence",
+        )
+        _validate_unit_interval(
+            self.tactical_route_min_confidence,
+            parameter_name="tactical_route_min_confidence",
+        )
+        _validate_unit_interval(
+            self.strong_route_min_confidence,
+            parameter_name="strong_route_min_confidence",
+        )
+        _validate_non_negative_finite(
+            self.min_state_update_interval_seconds,
+            parameter_name="min_state_update_interval_seconds",
+        )
+        _validate_unit_interval(
+            self.state_update_min_confidence,
+            parameter_name="state_update_min_confidence",
+        )
+        _validate_positive_finite(
+            self.video_window_seconds, parameter_name="video_window_seconds"
+        )
+        _validate_unit_interval(
+            self.video_min_confidence, parameter_name="video_min_confidence"
+        )
+        _validate_non_negative_finite(
+            self.video_min_frame_gap_seconds,
+            parameter_name="video_min_frame_gap_seconds",
         )
         _validate_positive_finite(
             self.state_update_timeout_seconds,
@@ -164,9 +330,23 @@ class DecisionOutcome:
     input_tokens: int = 0
     image_tokens: int = 0
     used_decision_api: bool = True
+    model_route_probabilities: tuple[tuple[ModelRoute, float], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model_route", ModelRoute(self.model_route))
+        normalized_probabilities: list[tuple[ModelRoute, float]] = []
+        for raw_route, raw_probability in self.model_route_probabilities:
+            resolved_route = ModelRoute(raw_route)
+            _validate_unit_interval(
+                raw_probability,
+                parameter_name=f"model_route_probabilities[{resolved_route.value}]",
+            )
+            normalized_probabilities.append((resolved_route, float(raw_probability)))
+        object.__setattr__(
+            self,
+            "model_route_probabilities",
+            tuple(normalized_probabilities),
+        )
         _validate_unit_interval(
             self.gameplay_active_confidence,
             parameter_name="gameplay_active_confidence",
@@ -194,6 +374,48 @@ class DecisionOutcome:
             self.image_tokens, parameter_name="image_tokens", minimum=0
         )
 
+    def route_probability(self, route: ModelRoute) -> float | None:
+        """Return calibrated probability for ``route``, or ``None`` if unavailable."""
+        for stored_route, probability in self.model_route_probabilities:
+            if stored_route is route:
+                return probability
+        return None
+
+    def cumulative_route_confidence(self, target_route: ModelRoute) -> float:
+        """Return cumulative probability of routes at least as strong as ``target_route``.
+
+        In a 4-way softmax choice, adjacent advice tiers (``strong_advice`` and
+        ``tactical_advice``) frequently split probability mass (for example
+        ``0.44`` and ``0.38``). Evaluating cumulative probability prevents a
+        cascaded downgrade from over-silencing frames where the model is highly
+        confident it should advise or speak:
+
+        - ``STRONG_ADVICE`` -> ``P(strong)``
+        - ``TACTICAL_ADVICE`` -> ``P(strong) + P(tactical)``
+        - ``FAST_COMPANION`` -> ``P(strong) + P(tactical) + P(fast)``
+
+        Falls back to top-1 ``model_route_confidence`` when full probabilities
+        were not supplied by the engine or test fake.
+        """
+        if not self.model_route_probabilities:
+            return self.model_route_confidence
+        probability_map = dict(self.model_route_probabilities)
+        if target_route is ModelRoute.STRONG_ADVICE:
+            total = probability_map.get(ModelRoute.STRONG_ADVICE, 0.0)
+        elif target_route is ModelRoute.TACTICAL_ADVICE:
+            total = probability_map.get(
+                ModelRoute.STRONG_ADVICE, 0.0
+            ) + probability_map.get(ModelRoute.TACTICAL_ADVICE, 0.0)
+        elif target_route is ModelRoute.FAST_COMPANION:
+            total = (
+                probability_map.get(ModelRoute.STRONG_ADVICE, 0.0)
+                + probability_map.get(ModelRoute.TACTICAL_ADVICE, 0.0)
+                + probability_map.get(ModelRoute.FAST_COMPANION, 0.0)
+            )
+        else:
+            total = probability_map.get(ModelRoute.NONE_SILENT, 0.0)
+        return min(1.0, max(0.0, total))
+
 
 @dataclass(frozen=True)
 class SessionSnapshot:
@@ -215,6 +437,10 @@ class SessionSnapshot:
     recent_turns: tuple[Turn, ...]
     match_state: dict[str, Any]
     context_markdown: str
+    motion_ticks_skipped: int = 0
+    routes_downgraded: int = 0
+    video_escalations: int = 0
+    pacing_mode: PacingMode = PacingMode.BALANCED
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +473,8 @@ class DecisionEvent:
     frame_sequence: int
     outcome: DecisionOutcome
     timestamp_epoch: float
+    effective_route: ModelRoute | None = None
+    route_reason: str = ""
 
 
 @dataclass(frozen=True)

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.engines.gemini import GeminiEngine, minimal_thinking_for
+from app.config import Settings
+from app.engines.base import EngineRequest, ReplyDone, TextDelta
+from app.engines.gemini import GeminiEngine, default_thinking_for, minimal_thinking_for
 from app.engines.openai_responses import OpenAIResponsesEngine
 from app.state import (
     ANTI_ANCHORING_NOTICE,
@@ -624,40 +629,171 @@ class TestMatchStateRenderAndPersistence(unittest.TestCase):
             self.assertEqual(leftovers, [])
 
 
-class TestEngineUtilityTier(unittest.TestCase):
-    def test_gemini_utility_tier_mapping_and_fallback(self) -> None:
+class TestEngineFourTierMapping(unittest.TestCase):
+    def test_slim_state_defaults_and_anti_volatile_template(self) -> None:
+        self.assertEqual(DEFAULT_MAX_NOTES_CHARS, 320)
+        self.assertIn("阶段与定位", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+        self.assertIn("核心成型资产", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+        self.assertIn("不写秒表", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+        self.assertIn("FPS/Ping", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+
+    def test_gemini_four_tier_defaults_and_overrides(self) -> None:
         engine = GeminiEngine("dummy-key")
         self.assertEqual(
-            engine._config_for_tier("fast"),
-            ("gemini-4-helium", "high", "low"),
+            engine._config_for_tier("utility"),
+            ("gemini-3.5-flash", "high", "minimal"),
         )
         self.assertEqual(
-            engine._config_for_tier("utility"),
-            ("gemini-4-helium", "high", "minimal"),
+            engine._config_for_tier("fast"),
+            ("gemini-3.5-flash", "high", "minimal"),
+        )
+        self.assertEqual(
+            engine._config_for_tier("medium"),
+            ("gemini-4-helium", "high", "low"),
         )
         self.assertEqual(
             engine._config_for_tier("strong"),
             ("gemini-4-neon", "high", "low"),
         )
 
-        # Models that reject "minimal" must fall back to "low".
+        # Thinking defaults and fallbacks stay accurate across families.
+        self.assertEqual(default_thinking_for("gemini-3.5-flash"), "minimal")
+        self.assertEqual(default_thinking_for("gemini-4-helium"), "low")
         self.assertEqual(minimal_thinking_for("gemini-4-helium"), "minimal")
         self.assertEqual(minimal_thinking_for("gemini-3.5-flash-lite"), "minimal")
         self.assertEqual(minimal_thinking_for("gemini-4-hydrogen"), "low")
         self.assertEqual(minimal_thinking_for("gemini-3.8-flash"), "low")
 
-        # Explicit utility_thinking override takes precedence.
-        override_engine = GeminiEngine("dummy-key", utility_thinking="low")
+        # Settings environment overrides flow cleanly into all 4 tiers.
+        env_overrides = {
+            "GEMINI_API_KEY": "fake-gemini-key",
+            "GEMINI_MODEL": "gemini-3.6-flash",
+            "GEMINI_UTILITY_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_MEDIUM_MODEL": "gemini-4-helium",
+            "GEMINI_STRONG_MODEL": "gemini-4-neon",
+            "GEMINI_MEDIA_RESOLUTION": "medium",
+            "GEMINI_MEDIUM_MEDIA_RESOLUTION": "high",
+            "GEMINI_STRONG_MEDIA_RESOLUTION": "ultra_high",
+            "GEMINI_FAST_THINKING": "minimal",
+            "GEMINI_UTILITY_THINKING": "minimal",
+            "GEMINI_MEDIUM_THINKING": "low",
+            "GEMINI_STRONG_THINKING": "medium",
+        }
+        with patch.dict(os.environ, env_overrides, clear=True):
+            settings = Settings(_env_file=None)
+        from_settings = GeminiEngine.from_settings(settings)
         self.assertEqual(
-            override_engine._config_for_tier("utility"),
+            from_settings._config_for_tier("fast"),
+            ("gemini-3.6-flash", "medium", "minimal"),
+        )
+        self.assertEqual(
+            from_settings._config_for_tier("utility"),
+            ("gemini-3.5-flash-lite", "medium", "minimal"),
+        )
+        self.assertEqual(
+            from_settings._config_for_tier("medium"),
             ("gemini-4-helium", "high", "low"),
         )
+        self.assertEqual(
+            from_settings._config_for_tier("strong"),
+            ("gemini-4-neon", "ultra_high", "medium"),
+        )
 
-    def test_openai_utility_tier_mapping(self) -> None:
+    def test_gemini_stream_forwards_max_output_tokens_and_omits_gemma_resolution(
+        self,
+    ) -> None:
+        recorded_calls: list[dict[str, object]] = []
+
+        async def fake_generate_content_stream(
+            *, model: str, contents: object, config: object
+        ) -> object:
+            recorded_calls.append(
+                {"model": model, "contents": contents, "config": config}
+            )
+
+            async def _gen() -> object:
+                yield SimpleNamespace(
+                    prompt_feedback=None,
+                    text="漂亮！",
+                    usage_metadata=SimpleNamespace(
+                        prompt_token_count=120,
+                        candidates_token_count=4,
+                        thoughts_token_count=0,
+                        cached_content_token_count=0,
+                        prompt_tokens_details=[],
+                    ),
+                    model_version=model,
+                    candidates=[SimpleNamespace(finish_reason=None)],
+                )
+
+            return _gen()
+
+        async def _run() -> None:
+            engine = GeminiEngine("dummy-key")
+            with patch.object(
+                engine._client.aio.models,
+                "generate_content_stream",
+                side_effect=fake_generate_content_stream,
+            ):
+                events = [
+                    event
+                    async for event in engine.stream(
+                        EngineRequest(
+                            instructions="sys",
+                            text="hi",
+                            images=[b"\xff\xd8fake\xff\xd9"],
+                            tier="fast",
+                            max_output_tokens=120,
+                        )
+                    )
+                ]
+            self.assertIsInstance(events[0], TextDelta)
+            self.assertIsInstance(events[-1], ReplyDone)
+            first_config = recorded_calls[0]["config"]
+            self.assertEqual(first_config.max_output_tokens, 120)  # type: ignore[attr-defined]
+            first_contents = recorded_calls[0]["contents"]
+            self.assertIsNotNone(first_contents[0].parts[0].media_resolution)  # type: ignore[index]
+
+            # Gemma 4 models must omit per-part media_resolution to avoid HTTP 400.
+            gemma_engine = GeminiEngine("dummy-key", fast_model="gemma-4-31b-it")
+            with patch.object(
+                gemma_engine._client.aio.models,
+                "generate_content_stream",
+                side_effect=fake_generate_content_stream,
+            ):
+                _ = [
+                    event
+                    async for event in gemma_engine.stream(
+                        EngineRequest(
+                            instructions="sys",
+                            text="hi",
+                            images=[b"\xff\xd8fake\xff\xd9"],
+                            tier="fast",
+                        )
+                    )
+                ]
+            gemma_contents = recorded_calls[1]["contents"]
+            self.assertIsNone(gemma_contents[0].parts[0].media_resolution)  # type: ignore[index]
+            self.assertIsNone(recorded_calls[1]["config"].max_output_tokens)  # type: ignore[attr-defined]
+
+        asyncio.run(_run())
+
+    def test_openai_four_tier_mapping(self) -> None:
         engine = OpenAIResponsesEngine("dummy-key")
         self.assertEqual(engine._config_for_tier("utility"), ("gpt-6-luna", "none"))
-        sol_engine = OpenAIResponsesEngine("dummy-key", fast_model="gpt-6.2-sol")
-        self.assertEqual(sol_engine._config_for_tier("utility"), ("gpt-6.2-sol", "low"))
+        self.assertEqual(engine._config_for_tier("fast"), ("gpt-6-luna", "none"))
+        self.assertEqual(engine._config_for_tier("medium"), ("gpt-6.2-sol", "low"))
+        self.assertEqual(engine._config_for_tier("strong"), ("gpt-6.2-sol", "low"))
+
+        custom_engine = OpenAIResponsesEngine(
+            "dummy-key",
+            fast_model="gpt-6-luna",
+            medium_model="gpt-6.1-terra",
+            strong_model="gpt-6.2-sol",
+        )
+        self.assertEqual(
+            custom_engine._config_for_tier("medium"), ("gpt-6.1-terra", "none")
+        )
 
 
 if __name__ == "__main__":

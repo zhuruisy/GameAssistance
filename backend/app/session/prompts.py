@@ -16,9 +16,14 @@ from app.session.types import DecisionOutcome, ModelRoute
 from app.state import GameProfile, MatchState
 
 _MAX_DECISION_WIKI_CHARS = 1500
+# Hard token caps applied only to true zero-thinking tiers ("fast" / "utility").
+# Thinking models ("medium" / "strong") count reasoning tokens inside the same
+# budget, so they stay uncapped to prevent truncating before visible text.
+FAST_REPLY_MAX_OUTPUT_TOKENS = 120
+STATE_UPDATE_MAX_OUTPUT_TOKENS = 320
 
-# Five cross-game closed-set questions verified on live gameplay streams
-# (2026-12-18). Evaluated in one forward pass by gemini-decision-2 (0 output tokens).
+# Five cross-game closed-set questions evaluated in one forward pass by
+# gemini-decision-2 (0 output tokens), with 4 mutually exclusive output routes.
 UNIVERSAL_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
     "gameplay_active": {
         "type": "noul",
@@ -44,27 +49,28 @@ UNIVERSAL_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
         ),
         "criteria": {
             "true_description": (
-                "进入了新阶段、打开了尚未看过的新物品/技能详情弹窗、发生了明显交火/击杀/购买/结算，"
+                "进入了新阶段、打开了尚未看过的新物品/技能详情弹窗、发生了明显交火/击杀/买活/购买大件/结算，"
                 "或关键资源与场面出现实质变化。"
             ),
             "false_description": (
-                "画面基本静止、只有背景粒子/待机动画、处于非对局菜单，"
-                "或当前内容与刚刚发言/记录时没有实质区别。"
+                "画面基本静止、只有背景粒子/待机动画、只是常规补刀/秒表推进/小幅金币血量波动、"
+                "处于非对局菜单，或当前内容与刚刚发言/记录时没有实质区别。"
             ),
         },
     },
     "needs_state_update": {
         "type": "noul",
         "instructions": (
-            "对比当前缓存的 Match State 与最新截图，判断是否需要调用视觉状态更新器覆写局势笔记。"
+            "对比当前缓存的 Match State 与最新截图，判断是否需要调用视觉状态更新器覆写低频局势脉络笔记。"
         ),
         "criteria": {
             "true_description": (
-                "当前处于有效对局画面，且局势笔记为空、明显过期、与截图矛盾，"
-                "或画面出现了缓存里尚未记录的新阶段、新物品弹窗或关键场面变动。"
+                "当前处于有效对局画面，且局势笔记为空、明显过时与当前大阶段矛盾，"
+                "或出现了核心成型装备/关键卡牌流派变化、大团结算、场景切换等实质里程碑。"
             ),
             "false_description": (
-                "非有效对局画面（如主菜单/桌面遮挡），或缓存状态已经准确反映最新截图，无需重复刷新。"
+                "非有效对局画面，或仅仅是比赛时间推进、金钱/补刀/血蓝小幅跳动、"
+                "常规对线走动等瞬时数值变化，无需重写低频局势笔记。"
             ),
         },
     },
@@ -72,27 +78,32 @@ UNIVERSAL_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "choice",
         "instructions": (
             "综合最新截图、Match State 和近期发言记录，决定此刻应该保持沉默，"
-            "还是路由给轻量陪玩模型或强策略模型发言。"
+            "还是路由给秒回陪玩、局内实用建议或高阶大局观教练。"
         ),
         "criteria": {
             "none_silent": (
                 "保持沉默：非对局画面、被桌面菜单遮挡、画面与上次发言无实质变化、"
-                "几秒前刚评过同一件事，或玩家正在拖拽/过渡动画中不宜打扰。"
+                "几秒前刚评过同一件事、玩家正在拖拽或高强度对枪/微操中不宜打扰。"
             ),
             "fast_companion": (
-                "调用轻量陪玩模型（1-2 句轻松口语反应、夸赞、刚进新阶段或刚买完东西随口聊一句，"
-                "不需要复杂策略推演）。"
+                "秒回短口语陪玩（1 小句 12–30 字轻松情绪反应、惊叹、好奇搭话、吐槽穷局，"
+                "或顺嘴提醒一句残血/买活，不需要策略推演）。"
+            ),
+            "tactical_advice": (
+                "中轻度局内实用建议（适合当前有明确小建议可提：例如哪条线有空线资源/推荐往哪边刷钱、"
+                "顺手拿哪件小装或联动卡、视野或资源节奏小提醒；不需要长篇宏观规划，也绝不指挥技能/走位微操）。"
             ),
             "strong_advice": (
-                "调用强推理模型给策略建议：出现明确的高价值抉择点、物品/技能强联动、"
-                "关键风险提醒或重要战术窗口，且助手尚未给过这条建议。"
+                "高阶大局观教练（仅用于从容的宏观战略窗口：如整体出装路线方向规划、核心阵容/流派构筑抉择、"
+                "当前全局优劣势分析与接下来整体打法思路，如阵亡读秒复盘、商店大件关键抉择或回合准备期；"
+                "严禁在实时团战、对线换血或刚枪微操时选择此项）。"
             ),
         },
     },
     "needs_video": {
         "type": "noul",
         "instructions": (
-            "判断当前场面是否处于高速连续动作/因果变化中，需要补充最近几秒短视频才能看清来龙去脉。"
+            "判断当前场面是否处于高速连续动作/因果变化中，需要补充最近几秒前后画面才能看清来龙去脉。"
         ),
         "criteria": {
             "true_description": (
@@ -106,30 +117,40 @@ UNIVERSAL_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
 }
 
 COMPANION_SYSTEM_PROMPT = (
-    "你是坐在旁边陪朋友玩游戏的搭子。请结合已有的对局状态参考与最新实时截图，用自然、轻松、像朋友聊天一样的中文回复。\n"
+    "你是坐在玩家身边一起看屏幕的好朋友（像熟悉游戏的妹妹或死党陪玩）。请结合状态参考与最新实时截图，用自然轻松的中文短口语搭话。\n"
     "严格要求：\n"
-    "1. 只说 1 到 2 句话（控制在 70 字以内），有陪伴感或顺口给个小提醒，不要机械复述整个画面。\n"
-    "2. 输出纯口语文本，禁止使用任何 Markdown 格式（不要用 **加粗**、项目符号、编号列表或标题），方便直接朗读。\n"
-    "3. 结合历史发言避免重复自己刚刚说过的话。\n"
-    "4. 缓存状态可能过期，一律以最新实时截图为唯一真相；画面里没写出名字或被遮挡的数字绝不编造，只描述看得清的内容。"
+    "1. 像真人看打游戏随口蹦词：每次只说 1 小句（控制在 12 到 30 字以内，最多不超过 35 字）。\n"
+    "2. 严禁播报和复述画面：玩家自己看得见屏幕，绝不要报幕（不要罗列英雄名、比分、时间、血量清单）；只抓最有趣或最关键的 1 个点给情绪反应、好奇发问或顺嘴提醒。\n"
+    "3. 严禁微操指挥：战斗或对枪时绝不教玩家按哪个技能键、怎么走位或怎么瞄准。\n"
+    "4. 输出纯口语文本，禁止使用任何 Markdown 格式（不要用 **加粗**、项目符号、编号列表或标题），方便直接朗读。\n"
+    "5. 结合历史发言避免重复；缓存状态可能过期，一律以最新实时截图为唯一真相，看不清或被遮挡的数字绝不编造。"
+)
+
+TACTICAL_ADVICE_SYSTEM_PROMPT = (
+    "你是懂游戏、坐在旁边的实用派陪玩搭档。请结合状态参考与最新实时截图，给玩家提一个当下实用、接地气的局内小建议。\n"
+    "严格要求：\n"
+    "1. 只用 1 到 2 句自然口语（控制在 20 到 45 字以内），聚焦具体小决策：比如往哪边刷钱/哪条线有空资源、顺手补哪件过渡装或联动卡、或提醒一个关键风险点。\n"
+    "2. 严禁播报画面与微操指挥：不要复述玩家看得见的面板数值，绝不指挥实时按技能键、走位或瞄准细节。\n"
+    "3. 输出纯口语文本，禁止使用任何 Markdown 格式（不要用 **加粗**、项目符号、编号列表或标题），方便直接朗读。\n"
+    "4. 结合历史发言避免重复；缓存状态可能过期，一律以最新实时截图为唯一真相，被遮挡或看不清的数值与物品名绝不猜测编造。"
 )
 
 ADVICE_SYSTEM_PROMPT = (
-    "你是懂游戏策略、站在玩家身旁的实战搭档。请结合已有的对局状态参考与最新实时截图，给出明确、可执行的操作建议和简明理由。\n"
+    "你是大局观极强、像熟人教练一样坐在旁边的策略搭档。请结合状态参考与最新实时截图，趁当前从容窗口给玩家理一下宏观方向。\n"
     "严格要求：\n"
-    "1. 用 2 到 4 句自然口语中文直接说重点和原因（控制在 160 字以内），不要长篇大论。\n"
-    "2. 输出纯口语文本，禁止使用任何 Markdown 格式（不要用 **加粗**、项目符号、编号列表或标题），方便直接朗读。\n"
-    "3. 缓存状态可能过期，一律以最新实时截图为唯一真相；被弹窗遮挡或看不清的数值与未显示的物品名绝不猜测编造。"
+    "1. 用 2 句自然口语中文直接说大方向和核心理由（控制在 35 到 70 字以内），聚焦整体出装路线方向、流派构筑取舍或接下来几分钟的整体打法节奏，不要长篇大论。\n"
+    "2. 严禁微操指挥与机械报幕：不要罗列面板数字，绝不指导实时团战按键或走位微操。\n"
+    "3. 输出纯口语文本，禁止使用任何 Markdown 格式（不要用 **加粗**、项目符号、编号列表或标题），方便直接朗读。\n"
+    "4. 结合历史发言避免重复；缓存状态可能过期，一律以最新实时截图为唯一真相，被遮挡或看不清的数值与未显示的物品名绝不猜测编造。"
 )
 
 STATE_UPDATER_SYSTEM_PROMPT = (
-    "你是游戏陪玩助手的视觉状态记录器，负责把最新截图整段覆写为简洁的 Markdown 局势笔记（不是对玩家说话，不要寒暄或给建议）。\n"
+    "你是游戏陪玩助手的低频局势记录器，负责把最新截图整段覆写为极简的 Markdown 脉络笔记（不是对玩家说话，不要寒暄或给建议）。\n"
     "严格要求：\n"
-    "1. 按提供的状态模板组织要点，只记录对后续决策和陪玩真正有用的事实。\n"
-    "2. 最新实时截图是唯一真相；若旧缓存与当前截图矛盾，以截图为准直接修正。\n"
-    "3. 凡被弹窗遮挡、模糊或画面中未出现的数字与名称，必须明确写“未知/被遮挡”，绝不凭空猜测。\n"
-    "4. 如果旧缓存里记录了前几秒刚确认过且当前仅被临时弹窗遮挡的背景信息（如已拥有的装备），可注明“沿用前序记录”简短保留。\n"
-    "5. 直接输出精炼的 Markdown 列表正文，不要包裹代码块围栏。"
+    "1. 只记录 3 条低频持久脉络（当前大阶段与角色/流派方向、已成型核心装备或关键卡牌组合、最近一次实质性转折）。\n"
+    "2. 严禁记录高频跳动的瞬时数字：绝对不要写比赛秒表、倒计时、每秒跳动的金钱、补刀微增、精确血蓝条、三维属性面板或 FPS/Ping 网络参数。\n"
+    "3. 最新实时截图是唯一真相；若旧缓存与当前截图矛盾，以截图为准直接修正；看不清或被弹窗遮挡的关键信息写“未知/被遮挡”，绝不编造。\n"
+    "4. 直接输出精炼的 Markdown 列表正文，不要包裹代码块围栏，篇幅必须严格短小。"
 )
 
 
@@ -180,22 +201,34 @@ def _parse_choice_route(
     question_id: str,
     *,
     default_route: ModelRoute = ModelRoute.NONE_SILENT,
-) -> tuple[ModelRoute, float]:
-    """Parse the Decisions API ``model_route`` choice answer safely."""
+) -> tuple[ModelRoute, float, tuple[tuple[ModelRoute, float], ...]]:
+    """Parse the Decisions API ``model_route`` choice and per-route probabilities."""
     raw_answer = answers.get(question_id)
     if raw_answer is None:
-        return default_route, 0.0
+        return default_route, 0.0, ()
 
     choice_text = _read_attr_or_key(raw_answer, "choice")
     if not isinstance(choice_text, str):
-        return default_route, 0.0
+        return default_route, 0.0, ()
     try:
         route = ModelRoute(choice_text)
     except ValueError:
-        return default_route, 0.0
+        return default_route, 0.0, ()
 
-    confidence = _safe_unit_float(_read_attr_or_key(raw_answer, "confidence"), default=0.0)
-    return route, confidence
+    confidence = _safe_unit_float(
+        _read_attr_or_key(raw_answer, "confidence"), default=0.0
+    )
+    raw_probabilities = _read_attr_or_key(raw_answer, "probabilities")
+    parsed_probabilities: list[tuple[ModelRoute, float]] = []
+    if isinstance(raw_probabilities, Mapping):
+        for candidate_route in ModelRoute:
+            raw_score = raw_probabilities.get(candidate_route.value)
+            if raw_score is None:
+                continue
+            probability = _safe_unit_float(raw_score, default=-1.0)
+            if probability >= 0.0:
+                parsed_probabilities.append((candidate_route, probability))
+    return route, confidence, tuple(parsed_probabilities)
 
 
 def parse_decision_outcome(raw_result: Any) -> DecisionOutcome:
@@ -212,7 +245,7 @@ def parse_decision_outcome(raw_result: Any) -> DecisionOutcome:
     needs_state_update, needs_state_update_confidence = _parse_noul_answer(
         answers, "needs_state_update", default_value=False
     )
-    model_route, model_route_confidence = _parse_choice_route(
+    model_route, model_route_confidence, model_route_probabilities = _parse_choice_route(
         answers, "model_route", default_route=ModelRoute.NONE_SILENT
     )
     needs_video, needs_video_confidence = _parse_noul_answer(
@@ -258,6 +291,7 @@ def parse_decision_outcome(raw_result: Any) -> DecisionOutcome:
         input_tokens=input_tokens,
         image_tokens=image_tokens,
         used_decision_api=True,
+        model_route_probabilities=model_route_probabilities,
     )
 
 
@@ -364,36 +398,51 @@ def build_reply_request(
     recent_turns: Sequence[Turn],
     jpeg_bytes: bytes,
     now_monotonic: float | None = None,
+    media_bytes: Sequence[bytes] | None = None,
+    media_mime_type: str = "image/jpeg",
+    temporal_context_note: str | None = None,
 ) -> EngineRequest:
-    """Build a stateless ``EngineRequest`` for companion or strategy streaming."""
+    """Build a stateless ``EngineRequest`` for companion, tactical, or macro replies."""
     target_tier = route.target_tier
     if target_tier is None:
         raise ValueError(f"Cannot build a reply request for silent route {route!r}.")
 
-    base_prompt = (
-        ADVICE_SYSTEM_PROMPT
-        if route is ModelRoute.STRONG_ADVICE
-        else COMPANION_SYSTEM_PROMPT
-    )
+    if route is ModelRoute.STRONG_ADVICE:
+        base_prompt = ADVICE_SYSTEM_PROMPT
+        trigger_prompt = (
+            "请结合最新截图和上方脉络参考，趁当前窗口像熟人教练一样用 2 句短口语给个大局方向或出装思路。"
+        )
+        max_output_tokens: int | None = None
+    elif route is ModelRoute.TACTICAL_ADVICE:
+        base_prompt = TACTICAL_ADVICE_SYSTEM_PROMPT
+        trigger_prompt = (
+            "请结合最新截图和上方脉络参考，用 1 到 2 句自然口语提一个当下实用的局内小建议。"
+        )
+        max_output_tokens = None
+    else:
+        base_prompt = COMPANION_SYSTEM_PROMPT
+        trigger_prompt = "看看最新截图，像坐旁边的朋友一样随口蹦一小句自然反应（12–30字）。"
+        max_output_tokens = FAST_REPLY_MAX_OUTPUT_TOKENS
+
     instructions = _append_optional_wiki(base_prompt, profile)
     state_context = match_state.render_context_markdown(
         now_monotonic=now_monotonic
     ).strip()
+    if temporal_context_note:
+        user_text = f"{state_context}\n\n{temporal_context_note}\n{trigger_prompt}"
+    else:
+        user_text = f"{state_context}\n\n{trigger_prompt}"
 
-    trigger_prompt = (
-        "请结合最新截图和上方状态参考，给出一句简短实用的策略建议。"
-        if route is ModelRoute.STRONG_ADVICE
-        else "看看最新截图，自然地和玩家聊一句。"
-    )
-    user_text = f"{state_context}\n\n{trigger_prompt}"
+    resolved_media = list(media_bytes) if media_bytes is not None else [jpeg_bytes]
 
     return EngineRequest(
         instructions=instructions,
         text=user_text,
         history=list(recent_turns),
-        images=[jpeg_bytes],
-        mime_type="image/jpeg",
+        images=resolved_media,
+        mime_type=media_mime_type,
         tier=target_tier,
+        max_output_tokens=max_output_tokens,
     )
 
 
@@ -412,7 +461,7 @@ def build_state_update_request(
     user_text = (
         f"## 推荐记录模板\n{profile.state_template_markdown}\n\n"
         f"## 上一次缓存状态（可能过期，以最新截图为准）\n{previous_context}\n\n"
-        f"请根据最新截图输出覆盖后的局势笔记 Markdown（控制在 {match_state.max_notes_chars} 字以内）。"
+        f"请根据最新截图输出覆盖后的极简低频局势脉络 Markdown（严格控制在 {match_state.max_notes_chars} 字以内，禁写秒表、金币、补刀、血蓝数值与 FPS/Ping）。"
     )
     return EngineRequest(
         instructions=instructions,
@@ -421,4 +470,5 @@ def build_state_update_request(
         images=[jpeg_bytes],
         mime_type="image/jpeg",
         tier="utility",
+        max_output_tokens=STATE_UPDATE_MAX_OUTPUT_TOKENS,
     )

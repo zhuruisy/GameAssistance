@@ -26,6 +26,9 @@ from app.engines.base import (
 from app.engines.gemini import DecisionResult, GeminiEngine
 from app.engines.openai_responses import OpenAIResponsesEngine
 from app.session import (
+    FAST_REPLY_MAX_OUTPUT_TOKENS,
+    STATE_UPDATE_MAX_OUTPUT_TOKENS,
+    TACTICAL_ADVICE_SYSTEM_PROMPT,
     UNIVERSAL_DECISION_QUESTIONS,
     DecisionCapable,
     DecisionEvent,
@@ -81,15 +84,20 @@ class TestSessionContracts(unittest.TestCase):
         )
         self.assertIsNone(ModelRoute.NONE_SILENT.target_tier)
         self.assertEqual(ModelRoute.FAST_COMPANION.target_tier, "fast")
+        self.assertEqual(ModelRoute.TACTICAL_ADVICE.target_tier, "medium")
         self.assertEqual(ModelRoute.STRONG_ADVICE.target_tier, "strong")
 
     def test_session_config_defaults_and_immutability(self) -> None:
         config = SessionConfig()
         self.assertEqual(config.interval_seconds, 5.0)
-        self.assertEqual(config.min_reply_interval_seconds, 12.0)
+        self.assertEqual(config.min_reply_interval_seconds, 14.0)
+        self.assertEqual(config.min_tactical_reply_interval_seconds, 30.0)
+        self.assertEqual(config.min_strong_reply_interval_seconds, 60.0)
+        self.assertEqual(config.min_state_update_interval_seconds, 35.0)
         self.assertEqual(config.max_history_turns, 6)
         self.assertEqual(config.decision_resolution, "medium")
         self.assertEqual(config.decision_min_confidence, 0.70)
+        self.assertTrue(config.enable_motion_gate)
 
         # Boundary valid values (zero cooldown and zero history allowed).
         custom = SessionConfig(
@@ -283,7 +291,12 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
             else:
                 self.assertEqual(
                     set(spec["criteria"].keys()),
-                    {"none_silent", "fast_companion", "strong_advice"},
+                    {
+                        "none_silent",
+                        "fast_companion",
+                        "tactical_advice",
+                        "strong_advice",
+                    },
                 )
 
     def test_parse_decision_outcome_handles_sdk_objects_and_dicts(self) -> None:
@@ -412,11 +425,26 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
             now_monotonic=100.0,
         )
         self.assertEqual(fast_request.tier, "fast")
+        self.assertEqual(fast_request.max_output_tokens, FAST_REPLY_MAX_OUTPUT_TOKENS)
         self.assertEqual(fast_request.images, [fake_jpeg])
         self.assertEqual(fast_request.history, turns)
         self.assertIn("商店卡牌没有名字。", fast_request.instructions)
         self.assertIn("禁止使用任何 Markdown 格式", fast_request.instructions)
+        self.assertIn("严禁微操指挥", fast_request.instructions)
         self.assertIn("第 1 天商店，15 金币", fast_request.text)
+
+        tactical_request = build_reply_request(
+            route=ModelRoute.TACTICAL_ADVICE,
+            profile=profile,
+            match_state=state,
+            recent_turns=turns,
+            jpeg_bytes=fake_jpeg,
+            now_monotonic=100.0,
+        )
+        self.assertEqual(tactical_request.tier, "medium")
+        self.assertIsNone(tactical_request.max_output_tokens)
+        self.assertIn(TACTICAL_ADVICE_SYSTEM_PROMPT, tactical_request.instructions)
+        self.assertIn("局内小建议", tactical_request.text)
 
         strong_request = build_reply_request(
             route=ModelRoute.STRONG_ADVICE,
@@ -427,7 +455,9 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
             now_monotonic=100.0,
         )
         self.assertEqual(strong_request.tier, "strong")
-        self.assertIn("策略建议", strong_request.text)
+        self.assertIsNone(strong_request.max_output_tokens)
+        self.assertIn("大局方向", strong_request.text)
+        self.assertIn("严禁微操指挥", strong_request.instructions)
 
         with self.assertRaises(ValueError):
             build_reply_request(
@@ -445,10 +475,12 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
             now_monotonic=100.0,
         )
         self.assertEqual(state_request.tier, "utility")
+        self.assertEqual(state_request.max_output_tokens, STATE_UPDATE_MAX_OUTPUT_TOKENS)
         self.assertEqual(state_request.history, [])
         self.assertEqual(state_request.images, [fake_jpeg])
         self.assertIn("- 金币\n- 棋盘", state_request.text)
         self.assertIn("未知/被遮挡", state_request.instructions)
+        self.assertIn("FPS/Ping", state_request.instructions)
 
 
 class _FakeCaptureSource:
@@ -798,9 +830,21 @@ class TestWatchSessionLifecycleAndControls(unittest.IsolatedAsyncioTestCase):
 def _make_captured_frame(
     sequence: int,
     *,
-    color_bgr: tuple[int, int, int] = (24, 48, 72),
+    color_bgr: tuple[int, int, int] | None = None,
 ) -> CapturedFrame:
-    """Create a small valid BGR frame so real ``encode_jpeg`` runs fast offline."""
+    """Create a small valid BGR frame so real ``encode_jpeg`` runs fast offline.
+
+    When ``color_bgr`` is omitted, varies luminance deterministically by
+    ``sequence`` so multi-frame tests represent real visual changes across ticks.
+    Pass an explicit ``color_bgr`` when testing static-screen motion skipping.
+    """
+    if color_bgr is None:
+        base_value = ((sequence * 47) % 180) + 24
+        color_bgr = (
+            base_value,
+            (base_value + 37) % 240,
+            (base_value + 73) % 240,
+        )
     image_bgr = np.full((32, 48, 3), color_bgr, dtype=np.uint8)
     return CapturedFrame(
         image_bgr=image_bgr,
@@ -1717,6 +1761,67 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
             self.assertIs(session_two.status, SessionStatus.STOPPED)
             self.assertEqual(capture_two.stop_calls, 1)
             self.assertEqual(failing_engine.aclose_calls, 1)
+
+    async def test_tactical_advice_route_dispatches_to_medium_tier(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            capture = _FakeCaptureSource()
+            capture.frame = _make_captured_frame(12)
+            engine = _ScriptedWatchEngine(
+                decisions=[
+                    _make_decision_payload(
+                        model_route="tactical_advice",
+                        model_route_confidence=0.88,
+                        needs_state_update=0.10,
+                    )
+                ],
+                reply_scripts=[
+                    _StreamScriptItem(
+                        chunks=("上路有一大波空线，", "顺手去收挺肥的。"),
+                    )
+                ],
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="Dota 2",
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=60.0,
+                    enable_state_updates=False,
+                ),
+            )
+
+            collected: list[SessionEvent] = []
+
+            async def _collect_until_reply_done() -> None:
+                async for event in session.events():
+                    collected.append(event)
+                    if isinstance(event, ReplyCompletedEvent):
+                        await session.stop()
+
+            collector = asyncio.create_task(_collect_until_reply_done())
+            await session.start()
+            await asyncio.wait_for(collector, timeout=2.0)
+
+            self.assertEqual(len(engine.stream_requests), 1)
+            request = engine.stream_requests[0]
+            self.assertEqual(request.tier, "medium")
+            self.assertIsNone(request.max_output_tokens)
+            self.assertIn(TACTICAL_ADVICE_SYSTEM_PROMPT, request.instructions)
+
+            started_events = [
+                event for event in collected if isinstance(event, ReplyStartedEvent)
+            ]
+            completed_events = [
+                event for event in collected if isinstance(event, ReplyCompletedEvent)
+            ]
+            self.assertEqual(len(started_events), 1)
+            self.assertIs(started_events[0].route, ModelRoute.TACTICAL_ADVICE)
+            self.assertEqual(started_events[0].tier, "medium")
+            self.assertEqual(len(completed_events), 1)
+            self.assertEqual(
+                completed_events[0].result.text, "上路有一大波空线，顺手去收挺肥的。"
+            )
 
 
 if __name__ == "__main__":
