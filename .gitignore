@@ -32,3 +32,7 @@ games/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+
+# Tauri Rust build outputs and generated capability schemas
+frontend/src-tauri/target/
+frontend/src-tauri/gen/schemas/

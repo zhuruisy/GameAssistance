@@ -1,6 +1,8 @@
 import {
   Activity,
   Pause,
+  Pin,
+  PinOff,
   Play,
   Square,
   Volume2,
@@ -28,7 +30,11 @@ export interface SessionHeaderProps {
   tts: TTSStatusPayload;
   showTelemetry: boolean;
   isControlBusy: boolean;
+  showAlwaysOnTopToggle?: boolean;
+  isAlwaysOnTop?: boolean;
+  isAlwaysOnTopBusy?: boolean;
   onToggleTelemetry: () => void;
+  onToggleAlwaysOnTop?: () => void;
   onToggleMute: () => void;
   onPauseOrResume: () => void;
   onStop: () => void;
@@ -105,7 +111,11 @@ export function SessionHeader({
   tts,
   showTelemetry,
   isControlBusy,
+  showAlwaysOnTopToggle = false,
+  isAlwaysOnTop = false,
+  isAlwaysOnTopBusy = false,
   onToggleTelemetry,
+  onToggleAlwaysOnTop,
   onToggleMute,
   onPauseOrResume,
   onStop,
@@ -151,6 +161,28 @@ export function SessionHeader({
           aria-label="会话控制"
           className="flex shrink-0 items-center gap-1"
         >
+          {showAlwaysOnTopToggle ? (
+            <Button
+              variant={isAlwaysOnTop ? "secondary" : "ghost"}
+              size="sm"
+              aria-label="窗口置顶"
+              aria-pressed={isAlwaysOnTop}
+              title={isAlwaysOnTop ? "取消窗口置顶" : "将窗口置顶钉在最前"}
+              disabled={isAlwaysOnTopBusy}
+              onClick={onToggleAlwaysOnTop}
+              className="h-8 min-w-8 px-2"
+            >
+              {isAlwaysOnTop ? (
+                <Pin className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              ) : (
+                <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden @[440px]:inline">
+                {isAlwaysOnTop ? "已置顶" : "置顶"}
+              </span>
+            </Button>
+          ) : null}
+
           <Button
             variant={showTelemetry ? "secondary" : "ghost"}
             size="sm"

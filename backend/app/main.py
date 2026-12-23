@@ -15,9 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import SessionController, router
 
-# Localhost-only CORS policy for Vite/React dev servers and the future Tauri shell.
+# Localhost-only CORS policy for Vite/React dev servers and the Tauri v2 desktop shell
+# (Windows WebView2 serves bundled assets from http(s)://tauri.localhost; macOS/Linux use tauri://localhost).
 LOCAL_CORS_ORIGIN_REGEX = (
-    r"^(?:http://(?:localhost|127\.0\.0\.1)(?::\d+)?|tauri://localhost)$"
+    r"^(?:http://(?:localhost|127\.0\.0\.1)(?::\d+)?|tauri://localhost|https?://tauri\.localhost)$"
 )
 
 

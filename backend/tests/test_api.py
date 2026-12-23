@@ -396,11 +396,13 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(snapshot["session"])
                 self.assertFalse(snapshot["tts"]["enabled"])
 
-                # Localhost & Tauri origins are allowed by CORS.
+                # Localhost & Tauri origins (including Windows WebView2 http(s)://tauri.localhost) are allowed by CORS.
                 for allowed_origin in (
                     "http://localhost:5173",
                     "http://127.0.0.1:3000",
                     "tauri://localhost",
+                    "http://tauri.localhost",
+                    "https://tauri.localhost",
                 ):
                     preflight = await client.options(
                         "/api/session/start",
@@ -414,17 +416,23 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
                         allowed_origin,
                     )
 
-                # External origins are NOT allowed.
-                blocked_preflight = await client.options(
-                    "/api/session/start",
-                    headers={
-                        "Origin": "https://evil.example",
-                        "Access-Control-Request-Method": "POST",
-                    },
-                )
-                self.assertIsNone(
-                    blocked_preflight.headers.get("access-control-allow-origin")
-                )
+                # External and spoofed origins are NOT allowed.
+                for blocked_origin in (
+                    "https://evil.example",
+                    "http://tauri.localhost.evil.example",
+                    "http://evil-tauri.localhost",
+                ):
+                    blocked_preflight = await client.options(
+                        "/api/session/start",
+                        headers={
+                            "Origin": blocked_origin,
+                            "Access-Control-Request-Method": "POST",
+                        },
+                    )
+                    self.assertIsNone(
+                        blocked_preflight.headers.get("access-control-allow-origin"),
+                        msg=f"origin={blocked_origin!r}",
+                    )
 
     async def test_request_validation_422_and_idle_conflicts(self) -> None:
         controller = SessionController(settings_loader=_make_test_settings)

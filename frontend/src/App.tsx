@@ -1,6 +1,6 @@
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, Loader2, X } from "lucide-react";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
 import { MatchStateDrawer } from "./components/MatchStateDrawer";
@@ -10,6 +10,13 @@ import {
   useWatchSession,
   type UseWatchSessionOptions,
 } from "./hooks/useWatchSession";
+import {
+  fetchDesktopBackendStatus,
+  isTauriDesktopRuntime,
+  readWindowAlwaysOnTop,
+  setWindowAlwaysOnTop,
+  type BackendStatusSnapshot,
+} from "./lib/tauriDesktop";
 
 export interface AppProps {
   sessionOptions?: UseWatchSessionOptions;
@@ -17,8 +24,85 @@ export interface AppProps {
 
 export function App({ sessionOptions }: AppProps) {
   const { state, actions } = useWatchSession(sessionOptions);
+  const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
+  const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
+  const [isAlwaysOnTopBusy, setIsAlwaysOnTopBusy] = useState(false);
+  const hasUserToggledAlwaysOnTopReference = useRef(false);
+  const [backendStatus, setBackendStatus] =
+    useState<BackendStatusSnapshot | null>(null);
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktopShell) {
+      return;
+    }
+    let isDisposed = false;
+    void readWindowAlwaysOnTop()
+      .then((pinned) => {
+        if (!isDisposed && !hasUserToggledAlwaysOnTopReference.current) {
+          setIsAlwaysOnTop(pinned);
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal desktop pin read errors during initialization.
+      });
+    return () => {
+      isDisposed = true;
+    };
+  }, [isDesktopShell]);
+
+  useEffect(() => {
+    if (!isDesktopShell || state.connectionState === "connected") {
+      return;
+    }
+    let isDisposed = false;
+    let pollTimerId: ReturnType<typeof setTimeout> | null = null;
+
+    const pollStatus = async (): Promise<void> => {
+      try {
+        const snapshot = await fetchDesktopBackendStatus();
+        if (isDisposed || !snapshot) {
+          return;
+        }
+        setBackendStatus(snapshot);
+        if (snapshot.mode === "starting") {
+          pollTimerId = setTimeout(() => {
+            pollTimerId = null;
+            void pollStatus();
+          }, 350);
+        }
+      } catch {
+        // Ignore transient IPC read errors; SSE reconnect loop continues independently.
+      }
+    };
+
+    void pollStatus();
+
+    return () => {
+      isDisposed = true;
+      if (pollTimerId !== null) {
+        clearTimeout(pollTimerId);
+      }
+    };
+  }, [isDesktopShell, state.connectionState]);
+
+  const handleToggleAlwaysOnTop = async (): Promise<void> => {
+    if (!isDesktopShell || isAlwaysOnTopBusy) {
+      return;
+    }
+    hasUserToggledAlwaysOnTopReference.current = true;
+    setIsAlwaysOnTopBusy(true);
+    try {
+      const nextAlwaysOnTop = !isAlwaysOnTop;
+      const updated = await setWindowAlwaysOnTop(nextAlwaysOnTop);
+      setIsAlwaysOnTop(updated);
+    } catch {
+      // Leave current pin state unchanged if window manager rejects the call.
+    } finally {
+      setIsAlwaysOnTopBusy(false);
+    }
+  };
 
   const handleToggleMute = async (): Promise<void> => {
     setIsControlBusy(true);
@@ -79,11 +163,67 @@ export function App({ sessionOptions }: AppProps) {
             tts={state.tts}
             showTelemetry={showTelemetry}
             isControlBusy={isControlBusy}
+            showAlwaysOnTopToggle={isDesktopShell}
+            isAlwaysOnTop={isAlwaysOnTop}
+            isAlwaysOnTopBusy={isAlwaysOnTopBusy}
             onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
+            onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
             onToggleMute={() => void handleToggleMute()}
             onPauseOrResume={() => void handlePauseOrResume()}
             onStop={() => void handleStop()}
           />
+
+          <AnimatePresence>
+            {isDesktopShell &&
+            state.connectionState !== "connected" &&
+            backendStatus?.mode === "starting" ? (
+              <m.div
+                key="desktop-backend-starting"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.15 }}
+                role="status"
+                className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <Loader2
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 truncate">
+                  {backendStatus.detail ?? "正在自动启动本地 Python 后端..."}
+                </span>
+              </m.div>
+            ) : null}
+
+            {isDesktopShell &&
+            state.connectionState !== "connected" &&
+            backendStatus?.mode === "failed" ? (
+              <m.div
+                key="desktop-backend-failed"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.15 }}
+                role="alert"
+                className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+              >
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 break-words">
+                  <span className="font-mono font-medium">
+                    [backend_supervisor]
+                  </span>{" "}
+                  <span>
+                    {backendStatus.detail ??
+                      "未能自动启动本地 Python 后端，请检查 uv 与 Python 环境。"}
+                  </span>
+                </div>
+              </m.div>
+            ) : null}
+          </AnimatePresence>
 
           <AnimatePresence>
             {state.lastError ? (

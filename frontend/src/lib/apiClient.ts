@@ -34,12 +34,49 @@ export class ApiClientError extends Error {
   }
 }
 
-export function getConfiguredApiBaseUrl(overrideBaseUrl?: string): string {
-  const rawBaseUrl =
-    overrideBaseUrl !== undefined
-      ? overrideBaseUrl
-      : (import.meta.env.VITE_API_BASE_URL ?? "");
-  return rawBaseUrl.trim().replace(/\/+$/, "");
+export const DEFAULT_LOCAL_BACKEND_BASE_URL = "http://127.0.0.1:8000";
+
+export interface RuntimeWindowLike {
+  readonly location?: {
+    readonly protocol?: string;
+    readonly hostname?: string;
+  };
+  readonly __TAURI_INTERNALS__?: unknown;
+}
+
+export function isTauriRuntimeWindow(
+  targetWindow: RuntimeWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as RuntimeWindowLike)
+    : undefined,
+): boolean {
+  if (!targetWindow) {
+    return false;
+  }
+  const hostname = targetWindow.location?.hostname?.toLowerCase() ?? "";
+  const protocol = targetWindow.location?.protocol?.toLowerCase() ?? "";
+  if (hostname === "tauri.localhost" || protocol === "tauri:") {
+    return true;
+  }
+  return Boolean(targetWindow.__TAURI_INTERNALS__);
+}
+
+export function getConfiguredApiBaseUrl(
+  overrideBaseUrl?: string,
+  targetWindow?: RuntimeWindowLike,
+): string {
+  if (overrideBaseUrl !== undefined) {
+    return overrideBaseUrl.trim().replace(/\/+$/, "");
+  }
+  const configuredEnvBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (configuredEnvBaseUrl) {
+    return configuredEnvBaseUrl;
+  }
+  if (isTauriRuntimeWindow(targetWindow)) {
+    return DEFAULT_LOCAL_BACKEND_BASE_URL;
+  }
+  return "";
 }
 
 export function resolveApiUrl(path: string, apiBaseUrl?: string): string {

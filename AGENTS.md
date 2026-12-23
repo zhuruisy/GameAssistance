@@ -138,6 +138,45 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
+Decided on 2026-12-23 for the Tauri v2 standalone desktop shell (Task 013,
+prioritized ahead of Task 012; global hotkeys intentionally deferred):
+
+- **Standalone desktop shell (`frontend/src-tauri/`):** `Tauri v2` (`Rust` Core
+  + OS `Microsoft Edge WebView2` Runtime, no bundled Chromium), configured as a
+  standard native dark desktop window (`420×780`, min `360×520`,
+  `decorations: true`, `theme: "Dark"`, `transparent: false` strictly obeying
+  the No-Overlay rule). Capabilities (`capabilities/default.json`) follow
+  least-privilege ACL granting only `core:default`,
+  `core:window:allow-set-always-on-top`, and
+  `core:window:allow-is-always-on-top` (no `tauri-plugin-global-shortcut`).
+- **Smart local Python backend supervisor (`src/backend.rs`):** on startup,
+  probes `http://127.0.0.1:8000/api/health` in a background thread so the
+  window opens immediately, verifying JSON `status == "ok"` and
+  `session_status`:
+  - **Reuse mode (`managed_by_tauri = false`):** reuses an already-running
+    local backend (e.g. developer `uvicorn --reload`) without spawning a second
+    server or stopping/killing it on window close.
+  - **Managed spawn mode (`managed_by_tauri = true`):** locates workspace
+    `backend/` (`GAME_ASSISTANCE_BACKEND_DIR` -> `current_exe()` ancestors ->
+    `current_dir()` -> `CARGO_MANIFEST_DIR`) and spawns `uv --directory
+    <backend> run uvicorn app.main:app --host 127.0.0.1 --port 8000` with
+    Windows `CREATE_NO_WINDOW` (`0x08000000`, zero flashing console) bound to a
+    Win32 **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, no breakaway).
+  - **Zero-orphan exit:** on window close / exit, sends a short-timeout
+    graceful `POST http://127.0.0.1:8000/api/session/stop` (flushing
+    `SessionRecorder` JSON and closing WASAPI audio), closes the Job handle so
+    the Windows kernel terminates `uv.exe -> python.exe -> ProcessCapture`, and
+    keeps a silent `taskkill /T /F` fallback.
+- **Windows WebView2 origin, CORS & desktop UI integration:** `backend/app/main.py`
+  extends `LOCAL_CORS_ORIGIN_REGEX` to allow `https?://tauri\.localhost`;
+  `frontend/src/lib/apiClient.ts` automatically resolves Tauri runtimes
+  (`tauri.localhost`, `tauri:`, or `window.__TAURI_INTERNALS__`) to
+  `http://127.0.0.1:8000` while keeping browser Vite proxy (`""`) unchanged;
+  `frontend/src/lib/tauriDesktop.ts` isolates `@tauri-apps/api` so plain
+  browser mode and Vitest remain unaffected while the desktop shell renders an
+  Always-on-Top (`Pin`) toggle in `SessionHeader` and `get_backend_status`
+  startup/error feedback banners in `App.tsx`.
+
 Decided on 2026-12-22 for the frontend UI stack, web platform guidance
 boundaries, and browser support policy (Task 011):
 
@@ -185,8 +224,9 @@ Decided on 2026-12-22 for the frontend-to-backend protocol and FastAPI layer
   all connected clients) and unified `POST /api/session/cancel`.
 - **Privacy & local-only surface:** no open-window enumeration endpoint (callers
   supply `window_name` or `window_hwnd` explicitly); CORS restricted via regex
-  to `http://localhost:*`, `http://127.0.0.1:*`, and `tauri://localhost`; API
-  keys are scrubbed from error responses before returning HTTP 400/502.
+  to `http://localhost:*`, `http://127.0.0.1:*`, `tauri://localhost`, and
+  `http(s)://tauri.localhost`; API keys are scrubbed from error responses before
+  returning HTTP 400/502.
 
 Decided on 2026-11-28 for the first version:
 
@@ -280,39 +320,68 @@ the backend.
 
 ## Current status
 
-The React + TypeScript narrow companion chat interface and FastAPI backend run
-together in development with:
+The standalone Tauri v2 desktop companion window (auto-spawning or reusing the
+local Python backend automatically) runs via:
+
+    .\frontend\src-tauri\target\release\game-assistance-desktop.exe
+    npm --prefix frontend run tauri dev
+    npm --prefix frontend run tauri build -- --no-bundle
+
+Or run the React + TypeScript interface and FastAPI backend separately in a
+browser during development:
 
     uv --directory backend run uvicorn app.main:app --reload
     npm --prefix frontend run dev
 
-with frontend verification commands:
+Verification commands:
 
+    cargo test --manifest-path frontend/src-tauri/Cargo.toml
     npm --prefix frontend test
     npm --prefix frontend run build
-
-and backend full test suite:
-
     uv --directory backend run python -m unittest discover -s tests
 
-`frontend/` (Task 011, `Vite 8` + `React 19` + `TypeScript` + `Tailwind CSS v4`
-+ `@radix-ui/react-collapsible` + `Streamdown` + `Motion` `LazyMotion`):
+`frontend/src-tauri/` (Task 013, `Tauri v2` + `Rust 2021` + `windows-sys 0.61`):
 
-- `vite.config.ts`, `index.html`, `src/index.css`: dev proxy `/api -> http://127.0.0.1:8000`,
+- `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`:
+  minimal desktop crate (no global shortcut plugin), native dark `420×780`
+  window (`min 360×520`, `decorations: true`, `transparent: false`), and
+  least-privilege ACL granting `core:default` plus
+  `core:window:allow-{set,is}-always-on-top`.
+- `src/backend.rs`, `src/lib.rs`, `src/main.rs`: `#![cfg_attr(not(debug_assertions),
+  windows_subsystem = "windows")]` release entry point, background
+  `BackendSupervisor` (`std::net::TcpStream` JSON `/api/health` probe for Reuse
+  vs Managed spawn vs foreign-port detection, `CREATE_NO_WINDOW` `uv` launch,
+  Win32 `WindowsJobObject` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, idempotent
+  `shutdown()` sending `POST /api/session/stop` before kernel Job reap and
+  `taskkill /T /F` fallback), `get_backend_status` Tauri command, and 4 Rust
+  unit tests (`cargo test`).
+
+`frontend/` (Tasks 011 & 013, `Vite 8` + `React 19` + `TypeScript` + `Tailwind
+CSS v4` + `@radix-ui/react-collapsible` + `Streamdown` + `Motion` `LazyMotion` +
+`@tauri-apps/api`):
+
+- `vite.config.ts`, `index.html`, `src/index.css`: dev proxy `/api -> http://127.0.0.1:8000`
+  (`strictPort: true`, `clearScreen: false`, `watch.ignored: ["**/src-tauri/**"]`),
   dark-first `<meta name="color-scheme">` + OKLCH tokens, Tailwind v4 +
   `streamdown/styles.css` + `@source "../node_modules/streamdown/dist/*.js"`,
   native `field-sizing: content`, `:user-invalid`, `@container`, and accessible
   `scrollbar-color`.
-- `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/sessionReducer.ts`,
-  `src/hooks/useWatchSession.ts`: 1:1 TypeScript wire contracts for all 12 named
-  SSE events (`ALL_SSE_EVENT_TYPES`), typed `fetch` client (`VITE_API_BASE_URL`
-  ready for Task 013 Tauri, FastAPI string + 422 array `ApiClientError`), pure
-  deterministic reducer (`snapshot.chat_history` F5 hydration, `window_closed ->
-  started` cross-session reset, `activityPulse` separation), and persistent
-  `EventSource` hook with exponential backoff (`1s -> 10s`).
+- `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/tauriDesktop.ts`,
+  `src/lib/sessionReducer.ts`, `src/hooks/useWatchSession.ts`: 1:1 TypeScript
+  wire contracts for all 12 named SSE events (`ALL_SSE_EVENT_TYPES`), typed
+  `fetch` client (`isTauriRuntimeWindow()` auto-targeting
+  `http://127.0.0.1:8000` inside Tauri while keeping browser Vite proxy default,
+  FastAPI string + 422 array `ApiClientError`), runtime-guarded Tauri desktop
+  bridge (`readWindowAlwaysOnTop`, `setWindowAlwaysOnTop`,
+  `fetchDesktopBackendStatus`), pure deterministic reducer (`snapshot.chat_history`
+  F5 hydration, `window_closed -> started` cross-session reset, `activityPulse`
+  separation), and persistent `EventSource` hook with exponential backoff
+  (`1s -> 10s`).
 - `src/components/` & `src/App.tsx`: `<LazyMotion features={domAnimation}>`
   `max-w-xl @container` Claude Code-style narrow panel with `SessionHeader`
-  (`role="toolbar"`, `aria-pressed` Telemetry/Mute toggles), `MatchStateDrawer`
+  (`role="toolbar"`, `aria-pressed` Telemetry/Mute toggles plus desktop-only
+  Always-on-Top `Pin` toggle), desktop `get_backend_status` starting/failed
+  banners, `MatchStateDrawer`
   (Radix collapsible + `Streamdown`), `ConnectWindowCard` (privacy-safe explicit
   `window_name`, `localStorage` recent 5 targets, flat Pacing `RadioPills`),
   `ChatFeed` / `ChatMessageRow` (left-accent bubble-free `Streamdown` stream,
@@ -577,19 +646,17 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   The Bazaar, and Non-Game Cute Dogs.
 
 Tasks 006 (2026-12-18), 007 (2026-12-21), 008 (2026-12-21), 009 (2026-12-22),
-010 (2026-12-22), and **Task 011** (preemptive `WatchSession.ask()` with
-`ReplyOrigin` / `UserQuestionEvent` / turn-level `_reply_turn_lock`,
-`backend/app/api/` package split with PEP 562 lazy FastAPI route loading,
-`POST /api/session/ask` + `"user_message"` SSE + `snapshot.chat_history` F5
-hydration, full `frontend/` React 19 + TypeScript + Tailwind v4 + Radix +
-Streamdown + Motion narrow chat panel, post-playtest fixes raising
-`STATE_UPDATE_MAX_OUTPUT_TOKENS` to `4096` with failure cooldown backoff,
-`gemini-3.6-flash` default, and OpenRouter reasoning-rejection cache, **205
-backend tests + 11 frontend Vitest tests + clean `tsc -b && vite build`**, and
-an 89.1-minute live Dota 2 browser + speaker playtest with 4/4 live Q&A turns
-and 195 zero-error TTS sentences) are complete (2026-12-23).
+010 (2026-12-22), 011 (2026-12-23), and **Task 013** (Tauri v2 standalone dark
+`420×780` desktop shell in `frontend/src-tauri/`, Windows WebView2 CORS
+`https?://tauri\.localhost`, automatic Tauri API base URL routing, smart
+`BackendSupervisor` with Reuse vs `CREATE_NO_WINDOW` Managed spawn + Win32 Job
+Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + graceful `POST /api/session/stop`
+zero-orphan teardown, desktop-only Always-on-Top `Pin` toggle & startup status
+banners; **205 backend tests + 15 frontend Vitest tests + 4 Rust tests + clean
+`tsc -b && vite build` + `8.63 MB` Release `.exe` verified live at `1.93s`
+auto-spawn with `subscribers_count: 1` and `0.04s` zero-orphan exit**) are
+complete (2026-12-23).
 Next up is **Task 012** (outer Interactive Agent + Match Bootstrap / on-demand
-OCR) or **Task 013** (Tauri v2 standalone desktop window + global hotkeys, if
-prioritized earlier).
+OCR; global hotkeys deferred to a later follow-up).
 The remaining steps are in `tasks/roadmap.md`. Record further decisions here as
 they are made.
