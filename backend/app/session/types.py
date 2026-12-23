@@ -81,23 +81,23 @@ class PacingPreset:
 
 PACING_PRESETS: dict[PacingMode, PacingPreset] = {
     PacingMode.FAST: PacingPreset(
-        min_reply_interval_seconds=16.0,
-        min_tactical_reply_interval_seconds=35.0,
-        min_strong_reply_interval_seconds=90.0,
-        fast_route_min_confidence=0.68,
-        tactical_route_min_confidence=0.68,
-        strong_route_min_confidence=0.65,
+        min_reply_interval_seconds=18.0,
+        min_tactical_reply_interval_seconds=48.0,
+        min_strong_reply_interval_seconds=70.0,
+        fast_route_min_confidence=0.72,
+        tactical_route_min_confidence=0.50,
+        strong_route_min_confidence=0.36,
         min_state_update_interval_seconds=45.0,
         state_update_min_confidence=0.75,
-        max_notes_chars=240,
+        max_notes_chars=260,
     ),
     PacingMode.BALANCED: PacingPreset(
-        min_reply_interval_seconds=14.0,
-        min_tactical_reply_interval_seconds=30.0,
-        min_strong_reply_interval_seconds=60.0,
-        fast_route_min_confidence=0.64,
-        tactical_route_min_confidence=0.62,
-        strong_route_min_confidence=0.55,
+        min_reply_interval_seconds=15.0,
+        min_tactical_reply_interval_seconds=38.0,
+        min_strong_reply_interval_seconds=55.0,
+        fast_route_min_confidence=0.66,
+        tactical_route_min_confidence=0.48,
+        strong_route_min_confidence=0.34,
         min_state_update_interval_seconds=35.0,
         state_update_min_confidence=0.75,
         max_notes_chars=DEFAULT_MAX_NOTES_CHARS,
@@ -107,8 +107,8 @@ PACING_PRESETS: dict[PacingMode, PacingPreset] = {
         min_tactical_reply_interval_seconds=20.0,
         min_strong_reply_interval_seconds=35.0,
         fast_route_min_confidence=0.60,
-        tactical_route_min_confidence=0.55,
-        strong_route_min_confidence=0.42,
+        tactical_route_min_confidence=0.45,
+        strong_route_min_confidence=0.32,
         min_state_update_interval_seconds=35.0,
         state_update_min_confidence=0.70,
         max_notes_chars=380,
@@ -160,9 +160,9 @@ class SessionConfig:
     games_directory: Path = GAMES_DIR
     pacing_mode: PacingMode = PacingMode.BALANCED
     interval_seconds: float = 5.0
-    min_reply_interval_seconds: float = 14.0
-    min_tactical_reply_interval_seconds: float = 30.0
-    min_strong_reply_interval_seconds: float = 60.0
+    min_reply_interval_seconds: float = 15.0
+    min_tactical_reply_interval_seconds: float = 38.0
+    min_strong_reply_interval_seconds: float = 55.0
     max_history_turns: int = 6
     max_notes_chars: int = DEFAULT_MAX_NOTES_CHARS
     jpeg_max_side: int = DEFAULT_MAX_SIDE
@@ -175,12 +175,13 @@ class SessionConfig:
     max_motion_skip_seconds: float = 30.0
     require_notable_event: bool = True
     notable_event_override_confidence: float = 0.85
-    fast_route_min_confidence: float = 0.64
-    tactical_route_min_confidence: float = 0.62
-    strong_route_min_confidence: float = 0.55
+    fast_route_min_confidence: float = 0.66
+    tactical_route_min_confidence: float = 0.48
+    strong_route_min_confidence: float = 0.34
     min_state_update_interval_seconds: float = 35.0
     state_update_min_confidence: float = 0.75
     video_escalation_mode: VideoEscalationMode = VideoEscalationMode.DUAL_FRAME
+    video_escalation_fast_only: bool = True
     video_window_seconds: float = 6.0
     video_min_confidence: float = 0.75
     video_min_frame_gap_seconds: float = 1.5
@@ -475,6 +476,9 @@ class DecisionEvent:
     timestamp_epoch: float
     effective_route: ModelRoute | None = None
     route_reason: str = ""
+    frame_captured_at_monotonic: float | None = None
+    frame_age_at_decision_seconds: float | None = None
+    context_notes_markdown: str = ""
 
 
 @dataclass(frozen=True)
@@ -499,6 +503,9 @@ class ReplyStartedEvent:
     tier: Tier
     frame_sequence: int
     timestamp_epoch: float
+    scene_age_at_start_seconds: float | None = None
+    media_count: int = 1
+    used_video_escalation: bool = False
 
 
 @dataclass(frozen=True)
@@ -519,6 +526,12 @@ class ReplyCompletedEvent:
     frame_sequence: int
     result: ReplyResult
     timestamp_epoch: float
+    scene_age_at_start_seconds: float | None = None
+    scene_to_first_text_seconds: float | None = None
+    scene_to_done_seconds: float | None = None
+    context_notes_markdown: str = ""
+    media_count: int = 1
+    used_video_escalation: bool = False
 
 
 @dataclass(frozen=True)

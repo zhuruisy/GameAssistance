@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-EngineName = Literal["gemini", "openai"]
+EngineName = Literal["gemini", "openai", "openrouter"]
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
 GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash"
-    gemini_utility_model: str | None = None
+    gemini_utility_model: str = "gemini-4-helium"
     gemini_medium_model: str = "gemini-4-helium"
     gemini_strong_model: str = "gemini-4-neon"
     gemini_decision_model: str = "gemini-decision-2"
@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     gemini_strong_thinking: GeminiThinkingLevel | None = None
 
     openrouter_api_key: SecretStr | None = None
+    openrouter_model: str = "qwen/qwen3-vl-30b-a3b-instruct"
+    openrouter_utility_model: str | None = None
+    openrouter_medium_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
+    openrouter_strong_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
+    openrouter_reasoning_enabled: bool = False
     tts_model: str = "bytedance-seed/seed-tts-3-0"
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
     tts_format: TTSAudioFormat = "pcm"

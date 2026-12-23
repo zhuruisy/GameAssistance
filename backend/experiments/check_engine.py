@@ -10,6 +10,7 @@ Run from the repository root:
     uv --directory backend run python -m experiments.check_engine --list-models
     uv --directory backend run python -m experiments.check_engine captures/20261130-032042.png
     uv --directory backend run python -m experiments.check_engine captures/20261130-032042.png --tier strong
+    uv --directory backend run python -m experiments.check_engine --engine openrouter
     uv --directory backend run python -m experiments.check_engine --engine openai
 """
 
@@ -89,54 +90,64 @@ def build_engine(args: argparse.Namespace) -> Engine:
     if args.engine:
         settings.engine = args.engine
 
+    if args.model:
+        if settings.engine == "openrouter":
+            if args.tier == "strong":
+                settings.openrouter_strong_model = args.model
+            elif args.tier == "medium":
+                settings.openrouter_medium_model = args.model
+            elif args.tier == "utility":
+                settings.openrouter_utility_model = args.model
+            else:
+                settings.openrouter_model = args.model
+        elif settings.engine == "gemini":
+            if args.tier == "strong":
+                settings.gemini_strong_model = args.model
+            elif args.tier == "medium":
+                settings.gemini_medium_model = args.model
+            elif args.tier == "utility":
+                settings.gemini_utility_model = args.model
+            else:
+                settings.gemini_model = args.model
+        elif settings.engine == "openai":
+            if args.tier == "strong":
+                settings.openai_strong_model = args.model
+            elif args.tier == "medium":
+                settings.openai_medium_model = args.model
+            else:
+                settings.openai_model = args.model
+
     engine = create_engine(settings)
 
-    # Apply temporary CLI overrides to the chosen tier without touching .env.
-    if settings.engine == "gemini":
+    # Apply optional Gemini thinking/resolution or OpenAI effort overrides.
+    if settings.engine == "gemini" and hasattr(engine, "fast_model"):
         if args.tier == "strong":
-            if args.model:
-                engine.strong_model = args.model  # type: ignore[attr-defined]
             if args.thinking:
                 engine.strong_thinking = args.thinking  # type: ignore[attr-defined]
             if args.resolution:
                 engine.strong_resolution = args.resolution  # type: ignore[attr-defined]
         elif args.tier == "medium":
-            if args.model:
-                engine.medium_model = args.model  # type: ignore[attr-defined]
             if args.thinking:
                 engine.medium_thinking = args.thinking  # type: ignore[attr-defined]
             if args.resolution:
                 engine.medium_resolution = args.resolution  # type: ignore[attr-defined]
         elif args.tier == "utility":
-            if args.model:
-                engine.utility_model = args.model  # type: ignore[attr-defined]
             if args.thinking:
                 engine.utility_thinking = args.thinking  # type: ignore[attr-defined]
             if args.resolution:
                 engine.fast_resolution = args.resolution  # type: ignore[attr-defined]
         else:
-            if args.model:
-                engine.fast_model = args.model  # type: ignore[attr-defined]
             if args.thinking:
                 engine.fast_thinking = args.thinking  # type: ignore[attr-defined]
             if args.resolution:
                 engine.fast_resolution = args.resolution  # type: ignore[attr-defined]
     elif settings.engine == "openai":
-        if args.tier == "strong":
-            if args.model:
-                engine.strong_model = args.model  # type: ignore[attr-defined]
-            if args.effort:
-                engine.strong_effort = args.effort  # type: ignore[attr-defined]
-        elif args.tier == "medium":
-            if args.model:
-                engine.medium_model = args.model  # type: ignore[attr-defined]
-            if args.effort:
-                engine.medium_effort = args.effort  # type: ignore[attr-defined]
-        else:
-            if args.model:
-                engine.fast_model = args.model  # type: ignore[attr-defined]
-            if args.effort:
-                engine.fast_effort = args.effort  # type: ignore[attr-defined]
+        if args.tier == "strong" and args.effort:
+            engine.strong_effort = args.effort  # type: ignore[attr-defined]
+        elif args.tier == "medium" and args.effort:
+            engine.medium_effort = args.effort  # type: ignore[attr-defined]
+        elif args.effort:
+            engine.fast_effort = args.effort  # type: ignore[attr-defined]
 
     return engine
 

@@ -31,6 +31,11 @@ from app.session.prompts import (
     build_state_update_request,
     parse_decision_outcome,
 )
+from app.session.recorder import (
+    SESSIONS_LOG_DIR,
+    SessionRecorder,
+    default_session_log_path,
+)
 from app.session.runner import WatchSession
 from app.session.types import (
     PACING_PRESETS,
@@ -73,11 +78,13 @@ __all__ = [
     "ReplyStartedEvent",
     "ReplyTextDeltaEvent",
     "RouteResolution",
+    "SESSIONS_LOG_DIR",
     "STATE_UPDATER_SYSTEM_PROMPT",
     "STATE_UPDATE_MAX_OUTPUT_TOKENS",
     "SessionConfig",
     "SessionErrorEvent",
     "SessionEvent",
+    "SessionRecorder",
     "SessionSnapshot",
     "SessionStatus",
     "SessionStatusEvent",
@@ -91,6 +98,7 @@ __all__ = [
     "build_fallback_decision_outcome",
     "build_reply_request",
     "build_state_update_request",
+    "default_session_log_path",
     "parse_decision_outcome",
     "resolve_effective_route",
     "should_update_match_notes",

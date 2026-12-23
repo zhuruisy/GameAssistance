@@ -90,9 +90,9 @@ class TestSessionContracts(unittest.TestCase):
     def test_session_config_defaults_and_immutability(self) -> None:
         config = SessionConfig()
         self.assertEqual(config.interval_seconds, 5.0)
-        self.assertEqual(config.min_reply_interval_seconds, 14.0)
-        self.assertEqual(config.min_tactical_reply_interval_seconds, 30.0)
-        self.assertEqual(config.min_strong_reply_interval_seconds, 60.0)
+        self.assertEqual(config.min_reply_interval_seconds, 15.0)
+        self.assertEqual(config.min_tactical_reply_interval_seconds, 38.0)
+        self.assertEqual(config.min_strong_reply_interval_seconds, 55.0)
         self.assertEqual(config.min_state_update_interval_seconds, 35.0)
         self.assertEqual(config.max_history_turns, 6)
         self.assertEqual(config.decision_resolution, "medium")

@@ -16,14 +16,15 @@ import asyncio
 import io
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, TextIO
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO
 
 from app.capture import CaptureConfig, CaptureError, ProcessCapture
 from app.config import EngineName, Settings, load_settings
 from app.encode import DEFAULT_MAX_SIDE
-from app.engines import EngineError, create_engine
+from app.engines import EngineError, create_engine, describe_configured_models
 from app.session import (
     DecisionEvent,
     ModelRoute,
@@ -34,6 +35,7 @@ from app.session import (
     SessionConfig,
     SessionErrorEvent,
     SessionEvent,
+    SessionRecorder,
     SessionSnapshot,
     SessionStatus,
     SessionStatusEvent,
@@ -41,6 +43,7 @@ from app.session import (
     TickSkippedEvent,
     VideoEscalationMode,
     WatchSession,
+    default_session_log_path,
 )
 from app.state import (
     DEFAULT_GAME_SLUG,
@@ -126,14 +129,50 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--interval",
         type=float,
-        default=5.0,
-        help="Seconds to wait after each completed tick before the next. Default: 5.0.",
+        default=None,
+        help="Seconds to wait after each completed tick before the next. Default: 5.0 (or profile.json).",
     )
     parser.add_argument(
         "--cooldown",
         type=float,
         default=None,
         help="Override minimum seconds between spoken replies (defaults to the active pacing preset).",
+    )
+    parser.add_argument(
+        "--tactical-cooldown",
+        type=float,
+        default=None,
+        help="Override minimum seconds between medium/tactical advice replies.",
+    )
+    parser.add_argument(
+        "--strong-cooldown",
+        type=float,
+        default=None,
+        help="Override minimum seconds between strong macro-coach replies.",
+    )
+    parser.add_argument(
+        "--fast-min-conf",
+        type=float,
+        default=None,
+        help="Override L1 cumulative speaking confidence floor (0.0 to 1.0) for fast_companion.",
+    )
+    parser.add_argument(
+        "--tactical-min-conf",
+        type=float,
+        default=None,
+        help="Override L1 cumulative advice confidence floor (0.0 to 1.0) for tactical_advice.",
+    )
+    parser.add_argument(
+        "--strong-min-conf",
+        type=float,
+        default=None,
+        help="Override L1 strong_advice confidence floor (0.0 to 1.0).",
+    )
+    parser.add_argument(
+        "--motion-ratio",
+        type=float,
+        default=None,
+        help="Override L0 minimum changed-pixel ratio (0.0 to 1.0) to trigger evaluation.",
     )
     parser.add_argument(
         "--pacing",
@@ -186,9 +225,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--engine",
-        choices=("gemini", "openai"),
+        choices=("gemini", "openrouter", "openai"),
         default=None,
-        help="Override the configured engine (gemini or openai) without editing .env.",
+        help="Override the configured engine (gemini, openrouter, or openai) without editing .env.",
+    )
+    parser.add_argument(
+        "--fast-model",
+        type=str,
+        default=None,
+        help="Override the fast companion model ID (supports vendor/model OpenRouter slugs even in gemini mode).",
+    )
+    parser.add_argument(
+        "--utility-model",
+        type=str,
+        default=None,
+        help="Override the utility state-notes model ID.",
+    )
+    parser.add_argument(
+        "--medium-model",
+        type=str,
+        default=None,
+        help="Override the medium tactical-advice model ID.",
+    )
+    parser.add_argument(
+        "--strong-model",
+        type=str,
+        default=None,
+        help="Override the strong macro-coach model ID.",
+    )
+    parser.add_argument(
+        "--session-log",
+        type=Path,
+        default=None,
+        help="Custom output path for the incremental session JSON log (default: captures/sessions/session-<time>-<game>.json).",
+    )
+    parser.add_argument(
+        "--no-session-log",
+        action="store_true",
+        help="Disable automatic session JSON file recording.",
     )
     parser.add_argument(
         "--no-tts",
@@ -229,21 +303,91 @@ def build_configs(
     game_slug = slugify_game_name(raw_game_name)
     profile = load_game_profile(game_slug)
     pacing_mode = resolve_pacing_mode(arguments.pacing, profile)
-    config_overrides: dict[str, object] = {
-        "game_name": game_slug,
-        "interval_seconds": arguments.interval,
-        "jpeg_max_side": arguments.max_side,
-        "enable_motion_gate": not arguments.no_motion_gate,
-        "video_escalation_mode": VideoEscalationMode(arguments.video_mode),
-        "enable_decision": not arguments.no_decision,
-        "enable_reply": not arguments.dry_run,
-        "enable_state_updates": not (arguments.dry_run or arguments.no_state_update),
-    }
+    config_overrides: dict[str, Any] = dict(profile.tuning_overrides_dict)
+    config_overrides.update(
+        {
+            "game_name": game_slug,
+            "jpeg_max_side": arguments.max_side,
+            "video_escalation_mode": VideoEscalationMode(arguments.video_mode),
+            "enable_decision": not arguments.no_decision,
+            "enable_reply": not arguments.dry_run,
+            "enable_state_updates": not (
+                arguments.dry_run or arguments.no_state_update
+            ),
+        }
+    )
+    if arguments.no_motion_gate:
+        config_overrides["enable_motion_gate"] = False
+    if arguments.interval is not None:
+        config_overrides["interval_seconds"] = arguments.interval
     if arguments.cooldown is not None:
         config_overrides["min_reply_interval_seconds"] = arguments.cooldown
+    if getattr(arguments, "tactical_cooldown", None) is not None:
+        config_overrides["min_tactical_reply_interval_seconds"] = (
+            arguments.tactical_cooldown
+        )
+    if getattr(arguments, "strong_cooldown", None) is not None:
+        config_overrides["min_strong_reply_interval_seconds"] = (
+            arguments.strong_cooldown
+        )
+    if getattr(arguments, "fast_min_conf", None) is not None:
+        config_overrides["fast_route_min_confidence"] = arguments.fast_min_conf
+    if getattr(arguments, "tactical_min_conf", None) is not None:
+        config_overrides["tactical_route_min_confidence"] = (
+            arguments.tactical_min_conf
+        )
+    if getattr(arguments, "strong_min_conf", None) is not None:
+        config_overrides["strong_route_min_confidence"] = arguments.strong_min_conf
+    if getattr(arguments, "motion_ratio", None) is not None:
+        config_overrides["motion_min_changed_pixel_ratio"] = arguments.motion_ratio
 
     session_config = SessionConfig.for_pacing(pacing_mode, **config_overrides)
     return capture_config, session_config
+
+
+def apply_settings_overrides(
+    settings: Settings, arguments: argparse.Namespace
+) -> Settings:
+    """Apply CLI ``--engine`` and per-tier ``--*-model`` overrides cleanly."""
+    updates: dict[str, Any] = {}
+    target_engine: EngineName = (
+        arguments.engine if arguments.engine is not None else settings.engine
+    )
+    if arguments.engine is not None:
+        updates["engine"] = arguments.engine
+
+    fast_override = getattr(arguments, "fast_model", None)
+    utility_override = getattr(arguments, "utility_model", None)
+    medium_override = getattr(arguments, "medium_model", None)
+    strong_override = getattr(arguments, "strong_model", None)
+
+    if target_engine == "openrouter":
+        if fast_override:
+            updates["openrouter_model"] = fast_override
+        if utility_override:
+            updates["openrouter_utility_model"] = utility_override
+        if medium_override:
+            updates["openrouter_medium_model"] = medium_override
+        if strong_override:
+            updates["openrouter_strong_model"] = strong_override
+    elif target_engine == "openai":
+        if fast_override:
+            updates["openai_model"] = fast_override
+        if medium_override:
+            updates["openai_medium_model"] = medium_override
+        if strong_override:
+            updates["openai_strong_model"] = strong_override
+    else:
+        if fast_override:
+            updates["gemini_model"] = fast_override
+        if utility_override:
+            updates["gemini_utility_model"] = utility_override
+        if medium_override:
+            updates["gemini_medium_model"] = medium_override
+        if strong_override:
+            updates["gemini_strong_model"] = strong_override
+
+    return settings.model_copy(update=updates) if updates else settings
 
 
 class TerminalRenderer:
@@ -280,6 +424,8 @@ class TerminalRenderer:
         session: WatchSession,
         interactive_keys: bool,
         tts_status: str = "关",
+        models_summary: Mapping[str, str | None] | None = None,
+        session_log_path: Path | None = None,
     ) -> None:
         """Print startup configuration summary and active keyboard controls."""
         config = session.config
@@ -300,12 +446,28 @@ class TerminalRenderer:
                 f"决策门控：{'开' if config.enable_decision else '关'} | "
                 f"笔记刷新：{'开' if config.enable_state_updates else '关'} | 语音：{tts_status}"
             ),
-            f"节拍：interval={config.interval_seconds:.1f}s | 节奏档：{config.pacing_mode} | "
-            f"冷却：{config.min_reply_interval_seconds:.0f}/{config.min_tactical_reply_interval_seconds:.0f}/{config.min_strong_reply_interval_seconds:.0f}s | "
-            f"运动门控：{'开' if config.enable_motion_gate else '关'} | 时序：{config.video_escalation_mode} | 长边：{config.jpeg_max_side}px",
-            f"知识档案：{wiki_text} | 状态模板：{template_text}",
-            f"状态落盘：{profile.current_state_markdown_path}",
         ]
+        if models_summary is not None:
+            lines.append(
+                f"模型：decision={models_summary.get('decision') or '关'} | "
+                f"utility={models_summary.get('utility')} | "
+                f"fast={models_summary.get('fast')} | "
+                f"medium={models_summary.get('medium')} | "
+                f"strong={models_summary.get('strong')}"
+            )
+        lines.extend(
+            [
+                f"节拍：interval={config.interval_seconds:.1f}s | 节奏档：{config.pacing_mode} | "
+                f"冷却：{config.min_reply_interval_seconds:.0f}/{config.min_tactical_reply_interval_seconds:.0f}/{config.min_strong_reply_interval_seconds:.0f}s | "
+                f"L1门槛：fast>={config.fast_route_min_confidence:.2f} tac>={config.tactical_route_min_confidence:.2f} str>={config.strong_route_min_confidence:.2f}",
+                f"运动门控：{'开' if config.enable_motion_gate else '关'} (ratio>={config.motion_min_changed_pixel_ratio:.3f}) | "
+                f"时序：{config.video_escalation_mode} | 长边：{config.jpeg_max_side}px",
+                f"知识档案：{wiki_text} | 状态模板：{template_text}",
+                f"状态落盘：{profile.current_state_markdown_path}",
+            ]
+        )
+        if session_log_path is not None:
+            lines.append(f"会话日志：{session_log_path}（实时增量落盘）")
         if interactive_keys:
             lines.append(
                 "终端快捷键（仅终端聚焦时生效）：[ 暂停/恢复 | ] 打断回复/语音 | m 静音/取消静音 | \\ 查看快照 | Esc / Ctrl+C 退出"
@@ -407,13 +569,30 @@ class TerminalRenderer:
                 ttft_text = (
                     f"{result.ttft_s:.2f}s" if result.ttft_s is not None else "n/a"
                 )
+                scene_parts = [f"event=#{event.frame_sequence}"]
+                if event.scene_to_first_text_seconds is not None:
+                    scene_parts.append(
+                        f"scene_ttft={event.scene_to_first_text_seconds:.2f}s"
+                    )
+                if event.scene_to_done_seconds is not None:
+                    scene_parts.append(
+                        f"scene_total={event.scene_to_done_seconds:.2f}s"
+                    )
+                if event.used_video_escalation:
+                    scene_parts.append(f"media={event.media_count}")
+                scene_prefix = " ".join(scene_parts)
                 output.write(
-                    f"\n  └─ model={result.model} ttft={ttft_text} "
+                    f"\n  └─ {scene_prefix} model={result.model} ttft={ttft_text} "
                     f"total={result.total_s:.2f}s in={result.input_tokens} "
                     f"out={result.output_tokens} think={result.reasoning_tokens}\n"
                 )
             else:
-                output.write("\n")
+                if event.scene_to_first_text_seconds is not None:
+                    output.write(
+                        f" (#{event.frame_sequence}, {event.scene_to_first_text_seconds:.1f}s)\n"
+                    )
+                else:
+                    output.write("\n")
             output.flush()
             self._streaming_reply_id = None
             return
@@ -454,6 +633,17 @@ class TerminalRenderer:
                             f":{event.route_reason}" if event.route_reason else ""
                         )
                         route_text += f"->{event.effective_route}({reason_suffix.lstrip(':')})"
+                    if outcome.model_route_probabilities:
+                        p_strong = outcome.cumulative_route_confidence(
+                            ModelRoute.STRONG_ADVICE
+                        )
+                        p_advice = outcome.cumulative_route_confidence(
+                            ModelRoute.TACTICAL_ADVICE
+                        )
+                        p_speak = outcome.cumulative_route_confidence(
+                            ModelRoute.FAST_COMPANION
+                        )
+                        route_text += f"[P>={p_strong:.2f}/{p_advice:.2f}/{p_speak:.2f}]"
                     self._write_line(
                         f"[{_format_clock(event.timestamp_epoch)}] "
                         f"[决策 #{event.frame_sequence}] "
@@ -618,9 +808,8 @@ async def run_cli(arguments: argparse.Namespace) -> None:
     """Run one Watch Loop terminal session until stopped or target window closes."""
     capture_config, session_config = build_configs(arguments)
 
-    settings = load_settings()
-    if arguments.engine is not None:
-        settings = settings.model_copy(update={"engine": arguments.engine})
+    settings = apply_settings_overrides(load_settings(), arguments)
+    models_summary = describe_configured_models(settings)
 
     model_engine = create_engine(settings)
     capture_source = ProcessCapture(capture_config)
@@ -640,6 +829,25 @@ async def run_cli(arguments: argparse.Namespace) -> None:
         else f"HWND {capture_config.window_hwnd}"
     )
 
+    session_recorder: SessionRecorder | None = None
+    if not arguments.no_session_log:
+        log_path = (
+            arguments.session_log
+            if arguments.session_log is not None
+            else default_session_log_path(game_slug=session.profile.game_slug)
+        )
+        session_recorder = SessionRecorder(
+            log_path,
+            target_label=target_label,
+            game_slug=session.profile.game_slug,
+            engine_name=settings.engine,
+            models_metadata={
+                **models_summary,
+                "tts": None if arguments.no_tts else settings.tts_model,
+            },
+            session_config=session.config,
+        )
+
     speech_consumer: SpeechConsumer | None = None
     consumer_task: asyncio.Task[None] | None = None
     tts_task: asyncio.Task[None] | None = None
@@ -649,6 +857,11 @@ async def run_cli(arguments: argparse.Namespace) -> None:
     async def consume_events() -> None:
         async for event in session.events():
             renderer.render_event(event)
+            if session_recorder is not None:
+                session_recorder.record_event(
+                    event,
+                    match_state_snapshot=session.match_state.to_dict(),
+                )
 
     try:
         speech_consumer, tts_status = await setup_tts_consumer(
@@ -671,9 +884,15 @@ async def run_cli(arguments: argparse.Namespace) -> None:
             session=session,
             interactive_keys=interactive_keys,
             tts_status=tts_status,
+            models_summary=models_summary,
+            session_log_path=(
+                session_recorder.output_path if session_recorder is not None else None
+            ),
         )
         await session.start()
         session_started = True
+        if session_recorder is not None:
+            session_recorder.flush()
         if interactive_keys:
             keyboard_task = asyncio.create_task(
                 _poll_keyboard_controls(
@@ -707,7 +926,13 @@ async def run_cli(arguments: argparse.Namespace) -> None:
             await speech_consumer.aclose()
 
         if session_started:
-            renderer.print_summary(session.snapshot(), tts_stats=final_tts_stats)
+            final_snapshot = session.snapshot()
+            if session_recorder is not None:
+                saved_path = session_recorder.finalize(
+                    final_snapshot, tts_stats=final_tts_stats
+                )
+                renderer.print_notice(f"会话日志已保存：{saved_path}")
+            renderer.print_summary(final_snapshot, tts_stats=final_tts_stats)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

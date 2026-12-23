@@ -17,6 +17,7 @@ from unittest.mock import patch
 from app.capture.base import CapturedFrame, ClipResult, EncodedFrame
 from app.cli import (
     TerminalRenderer,
+    apply_settings_overrides,
     build_configs,
     build_parser,
     dispatch_key_command,
@@ -115,9 +116,9 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
         dota_arguments = parser.parse_args(["Dota 2"])
         _, dota_session = build_configs(dota_arguments)
         self.assertEqual(dota_session.pacing_mode, "fast")
-        self.assertEqual(dota_session.min_reply_interval_seconds, 16.0)
-        self.assertEqual(dota_session.min_strong_reply_interval_seconds, 90.0)
-        self.assertEqual(dota_session.max_notes_chars, 240)
+        self.assertEqual(dota_session.min_reply_interval_seconds, 18.0)
+        self.assertEqual(dota_session.min_strong_reply_interval_seconds, 70.0)
+        self.assertEqual(dota_session.max_notes_chars, 260)
 
         custom_pacing_args = parser.parse_args(
             [
@@ -127,12 +128,27 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
                 "--video-mode",
                 "mp4",
                 "--no-motion-gate",
+                "--strong-cooldown",
+                "45",
+                "--strong-min-conf",
+                "0.30",
+                "--tactical-min-conf",
+                "0.46",
+                "--fast-min-conf",
+                "0.65",
+                "--motion-ratio",
+                "0.04",
             ]
         )
         _, custom_pacing_session = build_configs(custom_pacing_args)
         self.assertEqual(custom_pacing_session.pacing_mode, "balanced")
         self.assertEqual(custom_pacing_session.video_escalation_mode, "mp4")
         self.assertFalse(custom_pacing_session.enable_motion_gate)
+        self.assertEqual(custom_pacing_session.min_strong_reply_interval_seconds, 45.0)
+        self.assertEqual(custom_pacing_session.strong_route_min_confidence, 0.30)
+        self.assertEqual(custom_pacing_session.tactical_route_min_confidence, 0.46)
+        self.assertEqual(custom_pacing_session.fast_route_min_confidence, 0.65)
+        self.assertEqual(custom_pacing_session.motion_min_changed_pixel_ratio, 0.04)
 
     def test_dry_run_and_diagnostic_toggles(self) -> None:
         parser = build_parser()
@@ -200,6 +216,36 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
         self.assertTrue(custom_arguments.no_tts)
         self.assertEqual(custom_arguments.tts_voice, "custom_voice")
         self.assertAlmostEqual(custom_arguments.tts_speed, 1.25)
+
+    def test_openrouter_and_tier_model_cli_overrides(self) -> None:
+        parser = build_parser()
+        with patch.dict(os.environ, {}, clear=True):
+            base_settings = Settings(_env_file=None)
+
+        or_args = parser.parse_args(
+            [
+                "Dota 2",
+                "--engine",
+                "openrouter",
+                "--fast-model",
+                "deepseek/deepseek-v4.1-flash",
+                "--strong-model",
+                "qwen/qwen3-vl-235b-a22b-instruct",
+            ]
+        )
+        or_settings = apply_settings_overrides(base_settings, or_args)
+        self.assertEqual(or_settings.engine, "openrouter")
+        self.assertEqual(or_settings.openrouter_model, "deepseek/deepseek-v4.1-flash")
+        self.assertEqual(
+            or_settings.openrouter_strong_model, "qwen/qwen3-vl-235b-a22b-instruct"
+        )
+
+        hybrid_args = parser.parse_args(
+            ["Dota 2", "--fast-model", "qwen/qwen4-35b-a3b"]
+        )
+        hybrid_settings = apply_settings_overrides(base_settings, hybrid_args)
+        self.assertEqual(hybrid_settings.engine, "gemini")
+        self.assertEqual(hybrid_settings.gemini_model, "qwen/qwen4-35b-a3b")
 
 
 class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
@@ -273,7 +319,17 @@ class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
         renderer.render_event(ReplyTextDeltaEvent(1, "买下"))
         renderer.render_event(ReplyTextDeltaEvent(1, "摇钱树很赚！"))
         renderer.render_event(
-            ReplyCompletedEvent(1, ModelRoute.FAST_COMPANION, "fast", 4, result, 103.9)
+            ReplyCompletedEvent(
+                1,
+                ModelRoute.FAST_COMPANION,
+                "fast",
+                4,
+                result,
+                103.9,
+                scene_age_at_start_seconds=0.60,
+                scene_to_first_text_seconds=2.05,
+                scene_to_done_seconds=2.40,
+            )
         )
         renderer.render_event(
             StateUpdatedEvent(
@@ -305,6 +361,9 @@ class TestCliRendererAndKeyCommands(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[陪玩/fast] 买下摇钱树很赚！", output)
         self.assertIn("[建议/medium] 下路有空线可以去收。", output)
         self.assertIn("[教练/strong] 刚说一半 [已打断]", output)
+        self.assertIn("event=#4", output)
+        self.assertIn("scene_ttft=2.05s", output)
+        self.assertIn("scene_total=2.40s", output)
         self.assertIn("ttft=1.45s", output)
         self.assertIn("[状态已更新 #4]", output)
         self.assertIn("[错误:decision] 503 overload", output)

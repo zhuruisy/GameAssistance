@@ -9,11 +9,12 @@ Two surfaces are exposed on ``GeminiEngine``:
 
 - ``stream(request)`` implements the provider-agnostic async ``Engine``
   protocol over ``generate_content_stream`` (``v1``), routing across 4 tiers:
-  ``"utility"`` -> ``gemini-3.5-flash`` (``minimal`` / 0 thinking for fast
-  state notes), ``"fast"`` -> ``gemini-3.5-flash`` (``minimal`` / 0 thinking
-  for sub-second short companion reactions), ``"medium"`` -> ``gemini-4-helium``
-  (``low`` thinking for in-game tactical suggestions), and ``"strong"`` ->
-  ``gemini-4-neon`` (``low`` thinking for deep macro coaching).
+  ``"utility"`` -> ``gemini-4-helium`` (``minimal`` thinking for accurate,
+  non-hallucinating match notes), ``"fast"`` -> ``gemini-3.5-flash``
+  (``minimal`` / 0 thinking for fast emotional companion reactions),
+  ``"medium"`` -> ``gemini-4-helium`` (``low`` thinking for in-game tactical
+  suggestions), and ``"strong"`` -> ``gemini-4-neon`` (``low`` thinking for
+  deep macro coaching).
 - ``decide(...)`` calls the Gemini Decisions API (``v1beta``,
   ``gemini-decision-2``), returning calibrated probabilities with 0 output
   tokens for routing, state-update and capture-mode checks.
@@ -197,7 +198,7 @@ class GeminiEngine:
         api_key: str,
         *,
         fast_model: str = "gemini-3.5-flash",
-        utility_model: str | None = None,
+        utility_model: str | None = "gemini-4-helium",
         medium_model: str = "gemini-4-helium",
         strong_model: str = "gemini-4-neon",
         decision_model: str = "gemini-decision-2",

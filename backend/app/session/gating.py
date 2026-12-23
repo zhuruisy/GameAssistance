@@ -209,13 +209,36 @@ def resolve_effective_route(
             was_downgraded=False,
             reason="inactive_gameplay",
         )
+    speak_confidence = outcome.cumulative_route_confidence(ModelRoute.FAST_COMPANION)
     if requested_route is ModelRoute.NONE_SILENT:
-        return RouteResolution(
-            requested_route=requested_route,
-            effective_route=ModelRoute.NONE_SILENT,
-            was_downgraded=False,
-            reason="decision_silent",
-        )
+        if (
+            not outcome.model_route_probabilities
+            or speak_confidence < config.fast_route_min_confidence
+        ):
+            return RouteResolution(
+                requested_route=requested_route,
+                effective_route=ModelRoute.NONE_SILENT,
+                was_downgraded=False,
+                reason="decision_silent",
+            )
+        # In a 4-way choice, speaking probability can exceed fast_route_min_confidence
+        # (for example silent=0.25, tactical=0.24, strong=0.24, fast=0.27 -> P_speak=0.75)
+        # even when silent wins plurality by 1%. Promote the strongest non-silent route.
+        non_silent_candidates = [
+            (route, probability)
+            for route, probability in outcome.model_route_probabilities
+            if route is not ModelRoute.NONE_SILENT
+        ]
+        if not non_silent_candidates:
+            return RouteResolution(
+                requested_route=requested_route,
+                effective_route=ModelRoute.NONE_SILENT,
+                was_downgraded=False,
+                reason="decision_silent",
+            )
+        promoted_route = max(non_silent_candidates, key=lambda item: item[1])[0]
+    else:
+        promoted_route = None
 
     if (
         last_reply_age_seconds is not None
@@ -238,7 +261,6 @@ def resolve_effective_route(
             reason="fallback_approved",
         )
 
-    speak_confidence = outcome.cumulative_route_confidence(ModelRoute.FAST_COMPANION)
     if (
         config.require_notable_event
         and not outcome.notable_event
@@ -251,7 +273,8 @@ def resolve_effective_route(
             reason="low_notable_event",
         )
 
-    candidate_route = requested_route
+    baseline_route = promoted_route if promoted_route is not None else requested_route
+    candidate_route = baseline_route
     downgrade_reason: str | None = None
 
     if candidate_route is ModelRoute.STRONG_ADVICE:
@@ -272,7 +295,11 @@ def resolve_effective_route(
                 requested_route=requested_route,
                 effective_route=ModelRoute.STRONG_ADVICE,
                 was_downgraded=False,
-                reason="approved",
+                reason=(
+                    "promoted_split_majority"
+                    if promoted_route is not None
+                    else "approved"
+                ),
             )
 
     if candidate_route is ModelRoute.TACTICAL_ADVICE:
@@ -293,8 +320,13 @@ def resolve_effective_route(
             return RouteResolution(
                 requested_route=requested_route,
                 effective_route=ModelRoute.TACTICAL_ADVICE,
-                was_downgraded=(requested_route is not ModelRoute.TACTICAL_ADVICE),
-                reason=downgrade_reason or "approved",
+                was_downgraded=(baseline_route is not ModelRoute.TACTICAL_ADVICE),
+                reason=downgrade_reason
+                or (
+                    "promoted_split_majority"
+                    if promoted_route is not None
+                    else "approved"
+                ),
             )
 
     # candidate_route is now ModelRoute.FAST_COMPANION.
@@ -309,8 +341,11 @@ def resolve_effective_route(
     return RouteResolution(
         requested_route=requested_route,
         effective_route=ModelRoute.FAST_COMPANION,
-        was_downgraded=(requested_route is not ModelRoute.FAST_COMPANION),
-        reason=downgrade_reason or "approved",
+        was_downgraded=(baseline_route is not ModelRoute.FAST_COMPANION),
+        reason=downgrade_reason
+        or (
+            "promoted_split_majority" if promoted_route is not None else "approved"
+        ),
     )
 
 

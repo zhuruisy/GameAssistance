@@ -58,7 +58,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 # does not exist. Tracks only low-frequency durable context so notes do not
 # self-invalidate every 5 seconds on volatile HUD numbers.
 DEFAULT_STATE_TEMPLATE_MARKDOWN = """\
-- **阶段与定位**：（当前大阶段、所选角色或流派方向；不写秒表与倒计时）
+- **阶段与定位**：（玩家操控的英雄/角色名、所属阵营与血条颜色区分，以及当前大阶段；不写秒表与倒计时）
 - **核心成型资产**：（已成型的核心装备、关键卡牌与联动组合；不写跳动金钱、补刀、精确血蓝或 FPS/Ping）
 - **近期关键转折**：（最近一次实质性变化，如刚买大件、刚打完关键团、刚进商店或刚买活）"""
 
@@ -135,24 +135,87 @@ def infer_default_pacing(game_slug: str) -> PacingMode:
     return PacingMode.BALANCED
 
 
-def _read_optional_profile_pacing(path: Path) -> tuple[PacingMode | None, bool]:
-    """Read optional ``pacing`` from ``games/<slug>/profile.json`` safely."""
+_PROFILE_FLOAT_TUNING_KEYS = frozenset(
+    {
+        "interval_seconds",
+        "min_reply_interval_seconds",
+        "min_tactical_reply_interval_seconds",
+        "min_strong_reply_interval_seconds",
+        "fast_route_min_confidence",
+        "tactical_route_min_confidence",
+        "strong_route_min_confidence",
+        "min_state_update_interval_seconds",
+        "state_update_min_confidence",
+        "motion_min_changed_pixel_ratio",
+        "max_motion_skip_seconds",
+        "notable_event_override_confidence",
+    }
+)
+_PROFILE_INT_TUNING_KEYS = frozenset(
+    {
+        "max_notes_chars",
+        "motion_pixel_delta_threshold",
+    }
+)
+_PROFILE_BOOL_TUNING_KEYS = frozenset(
+    {
+        "enable_motion_gate",
+        "require_notable_event",
+    }
+)
+
+
+def _extract_tuning_overrides(
+    mapping: dict[str, Any],
+) -> tuple[tuple[str, Any], ...]:
+    """Extract validated primitive L0/L1 tuning overrides from ``profile.json``."""
+    candidate_sources: list[dict[str, Any]] = [mapping]
+    nested_tuning = mapping.get("tuning")
+    if isinstance(nested_tuning, dict):
+        candidate_sources.append(nested_tuning)
+
+    extracted: dict[str, Any] = {}
+    for source in candidate_sources:
+        for key, raw_value in source.items():
+            if key in _PROFILE_BOOL_TUNING_KEYS:
+                if isinstance(raw_value, bool):
+                    extracted[key] = raw_value
+            elif key in _PROFILE_INT_TUNING_KEYS:
+                if isinstance(raw_value, int) and not isinstance(raw_value, bool):
+                    if raw_value > 0:
+                        extracted[key] = raw_value
+            elif key in _PROFILE_FLOAT_TUNING_KEYS:
+                if (
+                    isinstance(raw_value, (int, float))
+                    and not isinstance(raw_value, bool)
+                    and math.isfinite(float(raw_value))
+                    and float(raw_value) >= 0.0
+                ):
+                    extracted[key] = float(raw_value)
+    return tuple(sorted(extracted.items()))
+
+
+def _read_optional_profile_json(
+    path: Path,
+) -> tuple[PacingMode | None, tuple[tuple[str, Any], ...], bool]:
+    """Read optional ``pacing`` and L0/L1 tuning overrides from ``profile.json``."""
     if not path.is_file():
-        return None, False
+        return None, (), False
     try:
         raw_payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None, False
+        return None, (), False
     if not isinstance(raw_payload, dict):
-        return None, False
+        return None, (), False
 
+    tuning_overrides = _extract_tuning_overrides(raw_payload)
     raw_pacing = raw_payload.get("pacing")
     if isinstance(raw_pacing, str):
         try:
-            return PacingMode(raw_pacing.strip().lower()), True
+            return PacingMode(raw_pacing.strip().lower()), tuning_overrides, True
         except ValueError:
-            return None, True
-    return None, True
+            return None, tuning_overrides, True
+    return None, tuning_overrides, True
 
 
 def _read_optional_markdown(path: Path) -> str | None:
@@ -182,6 +245,12 @@ class GameProfile:
     current_state_json_path: Path
     pacing: PacingMode | None = None
     has_custom_profile: bool = False
+    tuning_overrides: tuple[tuple[str, Any], ...] = ()
+
+    @property
+    def tuning_overrides_dict(self) -> dict[str, Any]:
+        """Return optional per-game L0/L1 ``SessionConfig`` overrides from ``profile.json``."""
+        return dict(self.tuning_overrides)
 
 
 def resolve_pacing_mode(
@@ -211,7 +280,7 @@ def load_game_profile(
 
     wiki_markdown = _read_optional_markdown(directory / "wiki.md")
     custom_template = _read_optional_markdown(directory / "state_template.md")
-    custom_pacing, has_custom_profile = _read_optional_profile_pacing(
+    custom_pacing, tuning_overrides, has_custom_profile = _read_optional_profile_json(
         directory / "profile.json"
     )
 
@@ -230,6 +299,7 @@ def load_game_profile(
         current_state_json_path=directory / "current_state.json",
         pacing=custom_pacing,
         has_custom_profile=has_custom_profile,
+        tuning_overrides=tuning_overrides,
     )
 
 

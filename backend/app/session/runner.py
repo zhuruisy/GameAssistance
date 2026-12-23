@@ -432,10 +432,20 @@ class WatchSession:
         tier: Tier,
         frame_sequence: int,
         request: EngineRequest,
+        frame_captured_at_monotonic: float | None = None,
+        context_notes_markdown: str = "",
+        media_count: int = 1,
+        used_video_escalation: bool = False,
     ) -> ReplyResult:
         """Consume ``model_engine.stream(request)``, emitting delta and final events."""
         partial_chunks: list[str] = []
         completed_result: ReplyResult | None = None
+        reply_started_monotonic = self._monotonic_clock()
+        scene_age_at_start_seconds = (
+            max(0.0, reply_started_monotonic - frame_captured_at_monotonic)
+            if frame_captured_at_monotonic is not None
+            else None
+        )
 
         self._emit(
             ReplyStartedEvent(
@@ -444,6 +454,9 @@ class WatchSession:
                 tier=tier,
                 frame_sequence=frame_sequence,
                 timestamp_epoch=time.time(),
+                scene_age_at_start_seconds=scene_age_at_start_seconds,
+                media_count=media_count,
+                used_video_escalation=used_video_escalation,
             )
         )
         try:
@@ -480,6 +493,17 @@ class WatchSession:
             self._recent_turns.append(
                 Turn(role="assistant", text=completed_result.text.strip())
             )
+        scene_to_first_text_seconds = (
+            scene_age_at_start_seconds + completed_result.ttft_s
+            if scene_age_at_start_seconds is not None
+            and completed_result.ttft_s is not None
+            else None
+        )
+        scene_to_done_seconds = (
+            max(0.0, completed_monotonic - frame_captured_at_monotonic)
+            if frame_captured_at_monotonic is not None
+            else None
+        )
         self._emit(
             ReplyCompletedEvent(
                 reply_id=reply_id,
@@ -488,6 +512,12 @@ class WatchSession:
                 frame_sequence=frame_sequence,
                 result=completed_result,
                 timestamp_epoch=time.time(),
+                scene_age_at_start_seconds=scene_age_at_start_seconds,
+                scene_to_first_text_seconds=scene_to_first_text_seconds,
+                scene_to_done_seconds=scene_to_done_seconds,
+                context_notes_markdown=context_notes_markdown,
+                media_count=media_count,
+                used_video_escalation=used_video_escalation,
             )
         )
         return completed_result
@@ -498,6 +528,10 @@ class WatchSession:
         route: ModelRoute,
         frame_sequence: int,
         request: EngineRequest,
+        frame_captured_at_monotonic: float | None = None,
+        context_notes_markdown: str = "",
+        media_count: int = 1,
+        used_video_escalation: bool = False,
     ) -> tuple[ReplyResult | None, bool]:
         """Run one cancellable reply task; returns ``(result, was_cancelled)``."""
         target_tier = route.target_tier
@@ -513,6 +547,10 @@ class WatchSession:
                 tier=target_tier,
                 frame_sequence=frame_sequence,
                 request=request,
+                frame_captured_at_monotonic=frame_captured_at_monotonic,
+                context_notes_markdown=context_notes_markdown,
+                media_count=media_count,
+                used_video_escalation=used_video_escalation,
             ),
             name=f"watch-reply-{reply_id}",
         )
@@ -584,8 +622,15 @@ class WatchSession:
         frame_sequence: int,
         jpeg_bytes: bytes,
         now_monotonic: float,
+        frame_captured_at_monotonic: float | None = None,
     ) -> tuple[DecisionOutcome, RouteResolution] | None:
         """Evaluate routing via Decisions API (or fallback) and apply L1 gating."""
+        context_notes_snapshot = self._match_state.notes_markdown
+        frame_age_at_decision = (
+            max(0.0, now_monotonic - frame_captured_at_monotonic)
+            if frame_captured_at_monotonic is not None
+            else None
+        )
         if self._config.enable_decision and isinstance(
             self._model_engine, DecisionCapable
         ):
@@ -654,6 +699,9 @@ class WatchSession:
                 timestamp_epoch=time.time(),
                 effective_route=route_resolution.effective_route,
                 route_reason=route_resolution.reason,
+                frame_captured_at_monotonic=frame_captured_at_monotonic,
+                frame_age_at_decision_seconds=frame_age_at_decision,
+                context_notes_markdown=context_notes_snapshot,
             )
         )
         return outcome, route_resolution
@@ -704,16 +752,26 @@ class WatchSession:
     async def _resolve_reply_media(
         self,
         *,
+        route: ModelRoute,
         outcome: DecisionOutcome,
         frame: CapturedFrame,
         current_jpeg_bytes: bytes,
     ) -> tuple[list[bytes], str, str | None]:
-        """Attach optional ``BEFORE+AFTER`` pair or MP4 clip when ``needs_video`` fires."""
+        """Attach optional ``BEFORE+AFTER`` pair or MP4 clip when ``needs_video`` fires.
+
+        When ``video_escalation_fast_only`` is enabled (the default), thinking
+        coach routes (``tactical_advice`` / ``strong_advice``) stay on one
+        crisp latest JPEG to avoid 850-1,260 token dual-frame thinking spikes.
+        """
         mode = self._config.video_escalation_mode
         if (
             mode is VideoEscalationMode.OFF
             or not outcome.needs_video
             or outcome.needs_video_confidence < self._config.video_min_confidence
+            or (
+                self._config.video_escalation_fast_only
+                and route is not ModelRoute.FAST_COMPANION
+            )
         ):
             return [current_jpeg_bytes], "image/jpeg", None
 
@@ -969,6 +1027,7 @@ class WatchSession:
             frame_sequence=frame.sequence,
             jpeg_bytes=jpeg_bytes,
             now_monotonic=decision_monotonic,
+            frame_captured_at_monotonic=frame.captured_at,
         )
         if self._stop_signal.is_set():
             return False
@@ -989,10 +1048,15 @@ class WatchSession:
                 self._routes_downgraded += 1
             media_bytes, media_mime_type, temporal_note = (
                 await self._resolve_reply_media(
+                    route=effective_route,
                     outcome=outcome,
                     frame=frame,
                     current_jpeg_bytes=jpeg_bytes,
                 )
+            )
+            context_notes_for_reply = self._match_state.notes_markdown
+            used_video_escalation = (
+                media_mime_type != "image/jpeg" or len(media_bytes) > 1
             )
             reply_request = build_reply_request(
                 route=effective_route,
@@ -1010,6 +1074,10 @@ class WatchSession:
                     route=effective_route,
                     frame_sequence=frame.sequence,
                     request=reply_request,
+                    frame_captured_at_monotonic=frame.captured_at,
+                    context_notes_markdown=context_notes_for_reply,
+                    media_count=len(media_bytes),
+                    used_video_escalation=used_video_escalation,
                 )
             except (EngineError, TimeoutError) as error:
                 reply_failed = True

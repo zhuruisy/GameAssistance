@@ -641,7 +641,7 @@ class TestEngineFourTierMapping(unittest.TestCase):
         engine = GeminiEngine("dummy-key")
         self.assertEqual(
             engine._config_for_tier("utility"),
-            ("gemini-3.5-flash", "high", "minimal"),
+            ("gemini-4-helium", "high", "minimal"),
         )
         self.assertEqual(
             engine._config_for_tier("fast"),

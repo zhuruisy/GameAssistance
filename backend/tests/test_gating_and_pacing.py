@@ -246,13 +246,31 @@ class TestPacingModeAndProfileJson(unittest.TestCase):
             dota_dir = games_root / "dota-2"
             dota_dir.mkdir()
             (dota_dir / "profile.json").write_text(
-                json.dumps({"pacing": "strategy"}), encoding="utf-8"
+                json.dumps(
+                    {
+                        "pacing": "strategy",
+                        "tuning": {
+                            "strong_route_min_confidence": 0.28,
+                            "min_strong_reply_interval_seconds": 50.0,
+                            "max_notes_chars": 300,
+                        },
+                    }
+                ),
+                encoding="utf-8",
             )
             profile = load_game_profile("Dota 2", games_directory=games_root)
             self.assertTrue(profile.has_custom_profile)
             self.assertIs(profile.pacing, PacingMode.STRATEGY)
             self.assertIs(resolve_pacing_mode("auto", profile), PacingMode.STRATEGY)
             self.assertIs(resolve_pacing_mode("fast", profile), PacingMode.FAST)
+            self.assertEqual(
+                profile.tuning_overrides_dict,
+                {
+                    "max_notes_chars": 300,
+                    "min_strong_reply_interval_seconds": 50.0,
+                    "strong_route_min_confidence": 0.28,
+                },
+            )
 
             # Malformed JSON or unknown pacing string falls back cleanly.
             broken_dir = games_root / "broken-game"
@@ -270,7 +288,7 @@ class TestPacingModeAndProfileJson(unittest.TestCase):
             fast_config.min_strong_reply_interval_seconds,
             PACING_PRESETS[PacingMode.FAST].min_strong_reply_interval_seconds,
         )
-        self.assertEqual(fast_config.max_notes_chars, 240)
+        self.assertEqual(fast_config.max_notes_chars, 260)
 
         custom = SessionConfig.for_pacing(
             "strategy",
@@ -448,10 +466,10 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
     def test_cumulative_four_way_probabilities_prevent_split_starvation(self) -> None:
         from app.session.prompts import parse_decision_outcome
 
-        # Real Bazaar-style 4-way split: strong=0.40, tactical=0.38, fast=0.17, silent=0.05.
-        # In STRATEGY mode (strong>=0.42, tactical>=0.55, fast>=0.60):
-        # P(strong)=0.40 < 0.42 -> downgrades to tactical;
-        # P(strong+tactical)=0.78 >= 0.55 -> APPROVED as TACTICAL_ADVICE (Helium) instead of silenced!
+        # Real 4-way split: strong=0.28, tactical=0.38, fast=0.24, silent=0.10.
+        # In STRATEGY mode (strong>=0.32, tactical>=0.45, fast>=0.60):
+        # P(strong)=0.28 < 0.32 -> downgrades to tactical;
+        # P(strong+tactical)=0.66 >= 0.45 -> APPROVED as TACTICAL_ADVICE (Helium) instead of silenced!
         raw_split = {
             "answers": {
                 "gameplay_active": {"noul": 0.99},
@@ -459,12 +477,12 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
                 "needs_state_update": {"noul": 0.20},
                 "model_route": {
                     "choice": "strong_advice",
-                    "confidence": 0.40,
+                    "confidence": 0.28,
                     "probabilities": {
-                        "strong_advice": 0.40,
+                        "strong_advice": 0.28,
                         "tactical_advice": 0.38,
-                        "fast_companion": 0.17,
-                        "none_silent": 0.05,
+                        "fast_companion": 0.24,
+                        "none_silent": 0.10,
                     },
                 },
                 "needs_video": {"noul": 0.10},
@@ -472,13 +490,13 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
         }
         outcome = parse_decision_outcome(raw_split)
         self.assertAlmostEqual(
-            outcome.cumulative_route_confidence(ModelRoute.STRONG_ADVICE), 0.40
+            outcome.cumulative_route_confidence(ModelRoute.STRONG_ADVICE), 0.28
         )
         self.assertAlmostEqual(
-            outcome.cumulative_route_confidence(ModelRoute.TACTICAL_ADVICE), 0.78
+            outcome.cumulative_route_confidence(ModelRoute.TACTICAL_ADVICE), 0.66
         )
         self.assertAlmostEqual(
-            outcome.cumulative_route_confidence(ModelRoute.FAST_COMPANION), 0.95
+            outcome.cumulative_route_confidence(ModelRoute.FAST_COMPANION), 0.90
         )
 
         strategy_config = SessionConfig.for_pacing(PacingMode.STRATEGY)
@@ -490,22 +508,23 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
             last_strong_reply_age_seconds=None,
         )
         self.assertIs(resolved.effective_route, ModelRoute.TACTICAL_ADVICE)
-        self.assertTrue(resolved.was_downgraded)
+        self.assertTrue(resolved_strong_downgrade := resolved.was_downgraded)
+        self.assertTrue(resolved_strong_downgrade)
         self.assertEqual(resolved.reason, "downgraded_strong_confidence")
 
-        # When P(strong)=0.44 >= 0.42 in STRATEGY mode, Neon is approved cleanly.
+        # When P(strong)=0.36 >= 0.32 in STRATEGY mode, Neon is approved cleanly.
         strong_outcome = parse_decision_outcome(
             {
                 "answers": {
                     **raw_split["answers"],
                     "model_route": {
                         "choice": "strong_advice",
-                        "confidence": 0.44,
+                        "confidence": 0.36,
                         "probabilities": {
-                            "strong_advice": 0.44,
-                            "tactical_advice": 0.36,
-                            "fast_companion": 0.15,
-                            "none_silent": 0.05,
+                            "strong_advice": 0.36,
+                            "tactical_advice": 0.34,
+                            "fast_companion": 0.20,
+                            "none_silent": 0.10,
                         },
                     },
                 }
@@ -521,20 +540,20 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
         self.assertIs(resolved_strong.effective_route, ModelRoute.STRONG_ADVICE)
         self.assertFalse(resolved_strong.was_downgraded)
 
-        # In FAST mode (Dota 2): tactical=0.55 + strong=0.06 = 0.61 (< 0.68),
-        # but P(speak)=0.86 (>= 0.68) -> downgrades cleanly to FAST_COMPANION (not silenced).
+        # In FAST mode (Dota 2): tactical=0.40 + strong=0.06 = 0.46 (< 0.50),
+        # while P(speak)=0.82 (>= 0.72) -> downgrades cleanly to FAST_COMPANION.
         dota_split = parse_decision_outcome(
             {
                 "answers": {
                     **raw_split["answers"],
                     "model_route": {
                         "choice": "tactical_advice",
-                        "confidence": 0.55,
+                        "confidence": 0.40,
                         "probabilities": {
                             "strong_advice": 0.06,
-                            "tactical_advice": 0.55,
-                            "fast_companion": 0.25,
-                            "none_silent": 0.14,
+                            "tactical_advice": 0.40,
+                            "fast_companion": 0.36,
+                            "none_silent": 0.18,
                         },
                     },
                 }
@@ -551,6 +570,35 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
         self.assertIs(resolved_dota.effective_route, ModelRoute.FAST_COMPANION)
         self.assertTrue(resolved_dota.was_downgraded)
         self.assertEqual(resolved_dota.reason, "downgraded_tactical_confidence")
+
+        # Plurality split rescue: silent=0.27 wins top-1 by 1%, while
+        # strong=0.25 + tactical=0.26 + fast=0.22 = 0.73 (>= 0.72) and P(advice)=0.51 (>= 0.50).
+        plurality_silent_split = parse_decision_outcome(
+            {
+                "answers": {
+                    **raw_split["answers"],
+                    "model_route": {
+                        "choice": "none_silent",
+                        "confidence": 0.27,
+                        "probabilities": {
+                            "none_silent": 0.27,
+                            "tactical_advice": 0.26,
+                            "strong_advice": 0.25,
+                            "fast_companion": 0.22,
+                        },
+                    },
+                }
+            }
+        )
+        rescued = resolve_effective_route(
+            plurality_silent_split,
+            config=fast_config,
+            last_reply_age_seconds=None,
+            last_tactical_reply_age_seconds=None,
+            last_strong_reply_age_seconds=None,
+        )
+        self.assertIs(rescued.effective_route, ModelRoute.TACTICAL_ADVICE)
+        self.assertEqual(rescued.reason, "promoted_split_majority")
 
     def test_state_update_confidence_and_rate_limit(self) -> None:
         config = SessionConfig.for_pacing(PacingMode.FAST)
@@ -821,6 +869,48 @@ class TestWatchSessionStep9cEndToEnd(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fallback_request.mime_type, "image/jpeg")
             self.assertEqual(session_fail.snapshot().video_escalations, 0)
             self.assertEqual(session_fail.snapshot().errors_count, 0)
+
+            # Case D: Thinking coach routes (TACTICAL_ADVICE) stay single-frame by default
+            # (video_escalation_fast_only=True) to prevent dual-frame thinking spikes.
+            capture_tactical = _EscalationCaptureSource(
+                [_solid_frame(13, (210, 210, 210), captured_at=40.0)],
+                recent_frames_list=[
+                    EncodedFrame(
+                        jpeg_bytes=prior_jpeg,
+                        width=48,
+                        height=32,
+                        captured_at=35.0,
+                        wgc_timespan=35_000_000,
+                    )
+                ],
+            )
+            engine_tactical = _RecordingDecisionEngine(
+                [
+                    _raw_decision(
+                        model_route="tactical_advice",
+                        model_route_confidence=0.85,
+                        needs_video=0.95,
+                    )
+                ]
+            )
+            session_tactical = WatchSession(
+                capture_tactical,
+                engine_tactical,
+                SessionConfig(
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=0.005,
+                    enable_state_updates=False,
+                    video_escalation_mode=VideoEscalationMode.DUAL_FRAME,
+                ),
+            )
+            await session_tactical.start()
+            async for _ in session_tactical.events():
+                pass
+
+            tactical_request = engine_tactical.stream_requests[0]
+            self.assertEqual(len(tactical_request.images), 1)
+            self.assertEqual(tactical_request.mime_type, "image/jpeg")
+            self.assertEqual(session_tactical.snapshot().video_escalations, 0)
 
     async def test_injected_monotonic_clock_drives_cooldowns_deterministically(
         self,
