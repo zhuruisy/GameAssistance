@@ -1,0 +1,480 @@
+import {
+  ChevronDown,
+  Loader2,
+  MonitorPlay,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import { ApiClientError } from "../lib/apiClient";
+import { cn } from "../lib/cn";
+import type {
+  ConnectionState,
+  EngineName,
+  PacingRequestOption,
+  SessionStartRequestPayload,
+  VideoEscalationMode,
+} from "../types/events";
+import { Button } from "./ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "./ui/collapsible";
+import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
+
+export const RECENT_WINDOWS_STORAGE_KEY = "game_assistance.recent_windows";
+const MAX_RECENT_WINDOWS = 5;
+
+const PACING_OPTIONS: readonly RadioPillOption<PacingRequestOption>[] = [
+  { value: "auto", label: "自动推断", hint: "auto" },
+  { value: "fast", label: "快节奏", hint: "fast" },
+  { value: "balanced", label: "均衡", hint: "balanced" },
+  { value: "strategy", label: "策略", hint: "strategy" },
+];
+
+type EngineOption = "default" | EngineName;
+
+const ENGINE_OPTIONS: readonly RadioPillOption<EngineOption>[] = [
+  { value: "default", label: "默认" },
+  { value: "gemini", label: "Gemini" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "openai", label: "OpenAI" },
+];
+
+const VIDEO_MODE_OPTIONS: readonly RadioPillOption<VideoEscalationMode>[] = [
+  { value: "dual_frame", label: "双帧", hint: "dual" },
+  { value: "mp4", label: "短视频", hint: "mp4" },
+  { value: "off", label: "关闭", hint: "off" },
+];
+
+export function loadRecentWindows(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(RECENT_WINDOWS_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .slice(0, MAX_RECENT_WINDOWS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentWindow(
+  windowName: string,
+  previousList: string[],
+): string[] {
+  const trimmed = windowName.trim();
+  if (!trimmed) {
+    return previousList;
+  }
+  const deduplicated = [
+    trimmed,
+    ...previousList.filter(
+      (item) => item.toLowerCase() !== trimmed.toLowerCase(),
+    ),
+  ].slice(0, MAX_RECENT_WINDOWS);
+  try {
+    globalThis.localStorage?.setItem(
+      RECENT_WINDOWS_STORAGE_KEY,
+      JSON.stringify(deduplicated),
+    );
+  } catch {
+    // Ignore storage quota / private-browsing failures.
+  }
+  return deduplicated;
+}
+
+export function removeRecentWindow(
+  targetTitle: string,
+  previousList: string[],
+): string[] {
+  const nextList = previousList.filter((item) => item !== targetTitle);
+  try {
+    globalThis.localStorage?.setItem(
+      RECENT_WINDOWS_STORAGE_KEY,
+      JSON.stringify(nextList),
+    );
+  } catch {
+    // Ignore storage failures.
+  }
+  return nextList;
+}
+
+export interface ConnectWindowCardProps {
+  connectionState: ConnectionState;
+  onStartSession: (requestBody: SessionStartRequestPayload) => Promise<unknown>;
+}
+
+export function ConnectWindowCard({
+  connectionState,
+  onStartSession,
+}: ConnectWindowCardProps) {
+  const windowInputId = useId();
+  const gameNameInputId = useId();
+  const fastModelInputId = useId();
+  const ttsSpeedInputId = useId();
+
+  const [windowName, setWindowName] = useState("");
+  const [recentWindows, setRecentWindows] = useState<string[]>(() =>
+    loadRecentWindows(),
+  );
+  const [pacing, setPacing] = useState<PacingRequestOption>("auto");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [gameNameOverride, setGameNameOverride] = useState("");
+  const [fastModelOverride, setFastModelOverride] = useState("");
+  const [engineOption, setEngineOption] = useState<EngineOption>("default");
+  const [videoMode, setVideoMode] = useState<VideoEscalationMode>("dual_frame");
+  const [enableTts, setEnableTts] = useState(true);
+  const [ttsSpeedText, setTtsSpeedText] = useState("");
+  const [dryRun, setDryRun] = useState(false);
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleSubmit = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault();
+    const trimmedWindowName = windowName.trim();
+    if (!trimmedWindowName) {
+      setErrorMessage("请先输入游戏窗口标题关键字。");
+      return;
+    }
+
+    const requestBody: SessionStartRequestPayload = {
+      window_name: trimmedWindowName,
+      pacing,
+      video_mode: videoMode,
+      enable_tts: enableTts,
+      dry_run: dryRun,
+    };
+
+    if (gameNameOverride.trim()) {
+      requestBody.game_name = gameNameOverride.trim();
+    }
+    if (fastModelOverride.trim()) {
+      requestBody.fast_model = fastModelOverride.trim();
+    }
+    if (engineOption !== "default") {
+      requestBody.engine = engineOption;
+    }
+    if (ttsSpeedText.trim()) {
+      const parsedSpeed = Number(ttsSpeedText.trim());
+      if (Number.isNaN(parsedSpeed) || parsedSpeed < 0.25 || parsedSpeed > 4.0) {
+        setErrorMessage("语音倍速需在 0.25 到 4.0 之间。");
+        return;
+      }
+      requestBody.tts_speed = parsedSpeed;
+    }
+
+    setErrorMessage(null);
+    setIsSubmitting(true);
+    try {
+      await onStartSession(requestBody);
+      const updatedRecent = saveRecentWindow(trimmedWindowName, recentWindows);
+      setRecentWindows(updatedRecent);
+    } catch (error) {
+      if (error instanceof ApiClientError) {
+        setErrorMessage(error.detail);
+      } else if (error instanceof Error && error.message) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage("启动观战失败，请确认游戏窗口已打开且后端正在运行。");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label="连接游戏窗口"
+      className="mx-auto w-full max-w-md px-3 py-5"
+    >
+      <div className="rounded-lg border border-border bg-card/85 p-4">
+        <div className="flex items-start gap-2.5">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-primary/35 bg-primary/15 text-primary">
+            <MonitorPlay className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-foreground">
+              连接游戏窗口开始观战
+            </h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+          <div>
+            <label
+              htmlFor={windowInputId}
+              className="block text-xs font-medium text-foreground"
+            >
+              游戏窗口标题关键字
+            </label>
+            <input
+              id={windowInputId}
+              type="text"
+              required
+              value={windowName}
+              onChange={(changeEvent) => {
+                setWindowName(changeEvent.target.value);
+                if (errorMessage) {
+                  setErrorMessage(null);
+                }
+              }}
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="输入游戏窗口标题关键字，如 Dota 2 或 The Bazaar"
+              className="validated-input mt-1.5 w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+            />
+          </div>
+
+          {recentWindows.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                最近连接
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recentWindows.map((recentTitle) => (
+                  <span
+                    key={recentTitle}
+                    className="inline-flex items-center rounded-md border border-border bg-muted/50 text-xs text-foreground"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWindowName(recentTitle);
+                        setErrorMessage(null);
+                      }}
+                      className="px-2 py-1 text-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+                    >
+                      {recentTitle}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`移除常用窗口 ${recentTitle}`}
+                      title={`移除 ${recentTitle}`}
+                      onClick={() =>
+                        setRecentWindows((previous) =>
+                          removeRecentWindow(recentTitle, previous),
+                        )
+                      }
+                      className="inline-flex h-6 w-6 items-center justify-center border-l border-border/70 text-muted-foreground hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-foreground">
+              游戏节奏预设
+            </div>
+            <RadioPills
+              name="session-pacing"
+              legend="选择游戏节奏预设"
+              value={pacing}
+              options={PACING_OPTIONS}
+              onChange={setPacing}
+              compact
+            />
+          </div>
+
+          <Collapsible
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
+            className="rounded-md border border-border/80 bg-background/50"
+          >
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  高级设置
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 transition-transform duration-150",
+                    advancedOpen && "rotate-180",
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
+            </CollapsibleTrigger>
+
+            <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3 text-xs">
+              <div>
+                <label
+                  htmlFor={gameNameInputId}
+                  className="block text-xs text-muted-foreground"
+                >
+                  档案名称覆盖（game_name，可选）
+                </label>
+                <input
+                  id={gameNameInputId}
+                  type="text"
+                  value={gameNameOverride}
+                  onChange={(changeEvent) =>
+                    setGameNameOverride(changeEvent.target.value)
+                  }
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="默认沿用窗口关键字"
+                  className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={fastModelInputId}
+                  className="block text-xs text-muted-foreground"
+                >
+                  陪玩模型覆盖（fast_model，可选）
+                </label>
+                <input
+                  id={fastModelInputId}
+                  type="text"
+                  value={fastModelOverride}
+                  onChange={(changeEvent) =>
+                    setFastModelOverride(changeEvent.target.value)
+                  }
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="如 qwen/qwen3-vl-235b-a22b-instruct"
+                  className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-xs text-muted-foreground">模型引擎</div>
+                <RadioPills
+                  name="session-engine"
+                  legend="选择模型引擎"
+                  value={engineOption}
+                  options={ENGINE_OPTIONS}
+                  onChange={setEngineOption}
+                  compact
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-xs text-muted-foreground">
+                  动态画面升级（video_mode）
+                </div>
+                <RadioPills
+                  name="session-video-mode"
+                  legend="选择动态画面升级模式"
+                  value={videoMode}
+                  options={VIDEO_MODE_OPTIONS}
+                  onChange={setVideoMode}
+                  compact
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableTts}
+                    onChange={(changeEvent) =>
+                      setEnableTts(changeEvent.target.checked)
+                    }
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  启用本机语音播报（TTS）
+                </label>
+
+                <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={dryRun}
+                    onChange={(changeEvent) =>
+                      setDryRun(changeEvent.target.checked)
+                    }
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  Dry-run（仅决策路由）
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor={ttsSpeedInputId}
+                  className="text-xs text-muted-foreground"
+                >
+                  语音倍速（tts_speed，可选）
+                </label>
+                <input
+                  id={ttsSpeedInputId}
+                  type="number"
+                  min={0.25}
+                  max={4.0}
+                  step={0.05}
+                  value={ttsSpeedText}
+                  onChange={(changeEvent) =>
+                    setTtsSpeedText(changeEvent.target.value)
+                  }
+                  placeholder="1.12"
+                  className="w-24 rounded-md border border-border bg-input px-2 py-1 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+                />
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          {errorMessage ? (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/45 bg-destructive/12 px-3 py-2 text-xs leading-relaxed text-destructive"
+            >
+              {errorMessage}
+            </div>
+          ) : null}
+
+          {connectionState === "reconnecting" ? (
+            <p className="text-[11px] text-warning">
+              后端事件流正在重连，请确认本地 FastAPI 服务（:8000）已启动。
+            </p>
+          ) : null}
+
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            disabled={isSubmitting}
+            className="w-full"
+          >
+            {isSubmitting ? (
+              <>
+                <Loader2
+                  className="h-4 w-4 animate-spin"
+                  aria-hidden="true"
+                />
+                正在连接窗口...
+              </>
+            ) : (
+              "开始观战"
+            )}
+          </Button>
+        </form>
+      </div>
+    </section>
+  );
+}

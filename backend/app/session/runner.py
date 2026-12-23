@@ -42,6 +42,7 @@ from app.session.prompts import (
     build_fallback_decision_outcome,
     build_reply_request,
     build_state_update_request,
+    build_user_ask_request,
     parse_decision_outcome,
 )
 from app.session.types import (
@@ -51,6 +52,7 @@ from app.session.types import (
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyOrigin,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -61,6 +63,8 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    UserAskOutcome,
+    UserQuestionEvent,
     VideoEscalationMode,
 )
 from app.state import (
@@ -70,6 +74,13 @@ from app.state import (
     load_game_profile,
     save_match_state,
 )
+
+
+_ASK_TIER_TO_ROUTE: dict[Tier, ModelRoute] = {
+    "fast": ModelRoute.FAST_COMPANION,
+    "medium": ModelRoute.TACTICAL_ADVICE,
+    "strong": ModelRoute.STRONG_ADVICE,
+}
 
 
 def _put_event_nowait(
@@ -137,6 +148,9 @@ class WatchSession:
         self._active_reply_task: asyncio.Task[ReplyResult] | None = None
         self._active_reply_id: int | None = None
         self._next_reply_id = 1
+        self._next_question_id = 1
+        self._pending_user_asks = 0
+        self._reply_turn_lock = asyncio.Lock()
         self._cancelled_reply_ids: set[int] = set()
         self._active_state_task: asyncio.Task[ReplyResult] | None = None
 
@@ -362,6 +376,120 @@ class WatchSession:
         self._cancelled_reply_ids.discard(reply_id)
         return False
 
+    async def ask(
+        self,
+        question_text: str,
+        *,
+        tier: Tier = "medium",
+    ) -> UserAskOutcome:
+        """Preempt any ongoing reply and answer an in-game question with the live frame."""
+        stripped_question = question_text.strip()
+        if not stripped_question:
+            raise ValueError("question_text must not be empty.")
+        route = _ASK_TIER_TO_ROUTE.get(tier)
+        if route is None:
+            raise ValueError(
+                f"User ask tier must be 'fast', 'medium', or 'strong' (got {tier!r})."
+            )
+        if (
+            self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
+            or self._stop_signal.is_set()
+        ):
+            raise RuntimeError("WatchSession is not active.")
+
+        self._pending_user_asks += 1
+        try:
+            await self.cancel_reply()
+
+            state_task = self._active_state_task
+            if state_task is not None and not state_task.done():
+                state_task.cancel()
+
+            async with self._reply_turn_lock:
+                if (
+                    self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
+                    or self._stop_signal.is_set()
+                ):
+                    raise RuntimeError("WatchSession is not active.")
+                if not self._check_capture_alive():
+                    raise CaptureError("Target game window is closed.")
+
+                frame = self._capture_source.latest_frame()
+                if not self._check_capture_alive():
+                    raise CaptureError("Target game window is closed.")
+                if frame is None:
+                    raise CaptureError("No captured game frame is available yet.")
+
+                jpeg_bytes = await asyncio.to_thread(
+                    encode_jpeg,
+                    frame.image_bgr,
+                    max_side=self._config.jpeg_max_side,
+                    quality=self._config.jpeg_quality,
+                )
+
+                if (
+                    self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
+                    or self._stop_signal.is_set()
+                ):
+                    raise RuntimeError("WatchSession is not active.")
+
+                question_id = self._next_question_id
+                self._next_question_id += 1
+                reply_id = self._next_reply_id
+                self._next_reply_id += 1
+
+                self._emit(
+                    UserQuestionEvent(
+                        question_id=question_id,
+                        text=stripped_question,
+                        tier=tier,
+                        frame_sequence=frame.sequence,
+                        timestamp_epoch=time.time(),
+                    )
+                )
+
+                context_notes_for_reply = self._match_state.notes_markdown
+                ask_request = build_user_ask_request(
+                    question_text=stripped_question,
+                    tier=tier,
+                    profile=self._profile,
+                    match_state=self._match_state,
+                    recent_turns=tuple(self._recent_turns),
+                    jpeg_bytes=jpeg_bytes,
+                    now_monotonic=self._monotonic_clock(),
+                )
+                try:
+                    result, was_cancelled = await self._stream_reply(
+                        reply_id=reply_id,
+                        route=route,
+                        frame_sequence=frame.sequence,
+                        request=ask_request,
+                        frame_captured_at_monotonic=frame.captured_at,
+                        context_notes_markdown=context_notes_for_reply,
+                        origin=ReplyOrigin.USER_ASK,
+                        question_id=question_id,
+                        user_question_text=stripped_question,
+                    )
+                except (EngineError, TimeoutError) as error:
+                    error_message = str(error) or type(error).__name__
+                    self._record_error(
+                        stage="user_ask",
+                        message=error_message,
+                        recoverable=True,
+                    )
+                    raise
+
+                return UserAskOutcome(
+                    question_id=question_id,
+                    reply_id=reply_id,
+                    frame_sequence=frame.sequence,
+                    tier=tier,
+                    cancelled=was_cancelled,
+                    result=result,
+                )
+        finally:
+            self._pending_user_asks -= 1
+
     async def stop(self, *, reason: str = "user_stop") -> None:
         """Gracefully stop the Watch Loop, cancel any active reply, and release resources."""
         if self._status is SessionStatus.STOPPED and self._finalized:
@@ -436,6 +564,9 @@ class WatchSession:
         context_notes_markdown: str = "",
         media_count: int = 1,
         used_video_escalation: bool = False,
+        origin: ReplyOrigin = ReplyOrigin.PROACTIVE,
+        question_id: int | None = None,
+        user_question_text: str | None = None,
     ) -> ReplyResult:
         """Consume ``model_engine.stream(request)``, emitting delta and final events."""
         partial_chunks: list[str] = []
@@ -457,6 +588,8 @@ class WatchSession:
                 scene_age_at_start_seconds=scene_age_at_start_seconds,
                 media_count=media_count,
                 used_video_escalation=used_video_escalation,
+                origin=origin,
+                question_id=question_id,
             )
         )
         try:
@@ -489,9 +622,16 @@ class WatchSession:
             self._last_tactical_reply_monotonic = completed_monotonic
         elif route is ModelRoute.STRONG_ADVICE:
             self._last_strong_reply_monotonic = completed_monotonic
-        if completed_result.text.strip():
+        cleaned_reply_text = completed_result.text.strip()
+        if cleaned_reply_text:
+            if origin is ReplyOrigin.USER_ASK:
+                cleaned_question = (user_question_text or "").strip()
+                if cleaned_question:
+                    self._recent_turns.append(
+                        Turn(role="user", text=cleaned_question)
+                    )
             self._recent_turns.append(
-                Turn(role="assistant", text=completed_result.text.strip())
+                Turn(role="assistant", text=cleaned_reply_text)
             )
         scene_to_first_text_seconds = (
             scene_age_at_start_seconds + completed_result.ttft_s
@@ -518,6 +658,8 @@ class WatchSession:
                 context_notes_markdown=context_notes_markdown,
                 media_count=media_count,
                 used_video_escalation=used_video_escalation,
+                origin=origin,
+                question_id=question_id,
             )
         )
         return completed_result
@@ -532,14 +674,19 @@ class WatchSession:
         context_notes_markdown: str = "",
         media_count: int = 1,
         used_video_escalation: bool = False,
+        reply_id: int | None = None,
+        origin: ReplyOrigin = ReplyOrigin.PROACTIVE,
+        question_id: int | None = None,
+        user_question_text: str | None = None,
     ) -> tuple[ReplyResult | None, bool]:
         """Run one cancellable reply task; returns ``(result, was_cancelled)``."""
         target_tier = route.target_tier
         if target_tier is None:
             return None, False
 
-        reply_id = self._next_reply_id
-        self._next_reply_id += 1
+        if reply_id is None:
+            reply_id = self._next_reply_id
+            self._next_reply_id += 1
         reply_task = asyncio.create_task(
             self._consume_reply_stream(
                 reply_id=reply_id,
@@ -551,6 +698,9 @@ class WatchSession:
                 context_notes_markdown=context_notes_markdown,
                 media_count=media_count,
                 used_video_escalation=used_video_escalation,
+                origin=origin,
+                question_id=question_id,
+                user_question_text=user_question_text,
             ),
             name=f"watch-reply-{reply_id}",
         )
@@ -867,8 +1017,13 @@ class WatchSession:
             await asyncio.gather(state_task, return_exceptions=True)
             if self._stop_signal.is_set():
                 return False
-            raise
+            current_task = asyncio.current_task()
+            if current_task is not None and current_task.cancelling() > 0:
+                raise
+            # Preempted cleanly by WatchSession.ask() while loop stays alive.
+            return True
         except TimeoutError:
+            self._last_state_update_monotonic = self._monotonic_clock()
             self._record_error(
                 stage="state_update",
                 message=(
@@ -879,6 +1034,7 @@ class WatchSession:
             )
             return True
         except EngineError as error:
+            self._last_state_update_monotonic = self._monotonic_clock()
             self._record_error(
                 stage="state_update",
                 message=str(error),
@@ -892,6 +1048,7 @@ class WatchSession:
             return False
 
         if not result.text.strip():
+            self._last_state_update_monotonic = self._monotonic_clock()
             self._record_error(
                 stage="state_update",
                 message="State updater returned empty notes.",
@@ -964,6 +1121,9 @@ class WatchSession:
         if not self._check_capture_alive():
             return False
 
+        if self._pending_user_asks > 0:
+            return self._check_capture_alive() and not self._stop_signal.is_set()
+
         try:
             frame = self._capture_source.latest_frame()
         except CaptureError as error:
@@ -1022,6 +1182,9 @@ class WatchSession:
             )
             return True
 
+        if self._pending_user_asks > 0:
+            return self._check_capture_alive() and not self._stop_signal.is_set()
+
         decision_monotonic = self._monotonic_clock()
         evaluated = await self._evaluate_decision(
             frame_sequence=frame.sequence,
@@ -1033,66 +1196,76 @@ class WatchSession:
             return False
         if evaluated is None:
             return self._check_capture_alive()
+        if self._pending_user_asks > 0:
+            return self._check_capture_alive() and not self._stop_signal.is_set()
         outcome, route_resolution = evaluated
 
         reply_was_cancelled = False
         reply_failed = False
-        reply_monotonic = self._monotonic_clock()
         effective_route = route_resolution.effective_route
         if (
             effective_route is not ModelRoute.NONE_SILENT
+            and self._pending_user_asks == 0
             and not self._stop_signal.is_set()
             and self._not_paused_signal.is_set()
         ):
-            if route_resolution.was_downgraded:
-                self._routes_downgraded += 1
-            media_bytes, media_mime_type, temporal_note = (
-                await self._resolve_reply_media(
-                    route=effective_route,
-                    outcome=outcome,
-                    frame=frame,
-                    current_jpeg_bytes=jpeg_bytes,
-                )
-            )
-            context_notes_for_reply = self._match_state.notes_markdown
-            used_video_escalation = (
-                media_mime_type != "image/jpeg" or len(media_bytes) > 1
-            )
-            reply_request = build_reply_request(
-                route=effective_route,
-                profile=self._profile,
-                match_state=self._match_state,
-                recent_turns=tuple(self._recent_turns),
-                jpeg_bytes=jpeg_bytes,
-                now_monotonic=reply_monotonic,
-                media_bytes=media_bytes,
-                media_mime_type=media_mime_type,
-                temporal_context_note=temporal_note,
-            )
-            try:
-                _, reply_was_cancelled = await self._stream_reply(
-                    route=effective_route,
-                    frame_sequence=frame.sequence,
-                    request=reply_request,
-                    frame_captured_at_monotonic=frame.captured_at,
-                    context_notes_markdown=context_notes_for_reply,
-                    media_count=len(media_bytes),
-                    used_video_escalation=used_video_escalation,
-                )
-            except (EngineError, TimeoutError) as error:
-                reply_failed = True
-                error_message = str(error) or type(error).__name__
-                self._record_error(
-                    stage="reply",
-                    message=error_message,
-                    recoverable=True,
-                )
+            async with self._reply_turn_lock:
+                if (
+                    self._pending_user_asks == 0
+                    and not self._stop_signal.is_set()
+                    and self._not_paused_signal.is_set()
+                ):
+                    if route_resolution.was_downgraded:
+                        self._routes_downgraded += 1
+                    reply_monotonic = self._monotonic_clock()
+                    media_bytes, media_mime_type, temporal_note = (
+                        await self._resolve_reply_media(
+                            route=effective_route,
+                            outcome=outcome,
+                            frame=frame,
+                            current_jpeg_bytes=jpeg_bytes,
+                        )
+                    )
+                    context_notes_for_reply = self._match_state.notes_markdown
+                    used_video_escalation = (
+                        media_mime_type != "image/jpeg" or len(media_bytes) > 1
+                    )
+                    reply_request = build_reply_request(
+                        route=effective_route,
+                        profile=self._profile,
+                        match_state=self._match_state,
+                        recent_turns=tuple(self._recent_turns),
+                        jpeg_bytes=jpeg_bytes,
+                        now_monotonic=reply_monotonic,
+                        media_bytes=media_bytes,
+                        media_mime_type=media_mime_type,
+                        temporal_context_note=temporal_note,
+                    )
+                    try:
+                        _, reply_was_cancelled = await self._stream_reply(
+                            route=effective_route,
+                            frame_sequence=frame.sequence,
+                            request=reply_request,
+                            frame_captured_at_monotonic=frame.captured_at,
+                            context_notes_markdown=context_notes_for_reply,
+                            media_count=len(media_bytes),
+                            used_video_escalation=used_video_escalation,
+                        )
+                    except (EngineError, TimeoutError) as error:
+                        reply_failed = True
+                        error_message = str(error) or type(error).__name__
+                        self._record_error(
+                            stage="reply",
+                            message=error_message,
+                            recoverable=True,
+                        )
 
         if self._stop_signal.is_set():
             return False
 
         if (
-            not reply_was_cancelled
+            self._pending_user_asks == 0
+            and not reply_was_cancelled
             and not reply_failed
             and self._should_update_notes(
                 outcome, now_monotonic=self._monotonic_clock()

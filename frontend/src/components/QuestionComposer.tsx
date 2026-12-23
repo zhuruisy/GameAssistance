@@ -1,0 +1,233 @@
+import { SendHorizontal, Square } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CompositionEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { ApiClientError } from "../lib/apiClient";
+import type { AskTier, SessionAskRequestPayload } from "../types/events";
+import { Button } from "./ui/button";
+import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
+
+const ASK_TIER_OPTIONS: readonly RadioPillOption<AskTier>[] = [
+  { value: "fast", label: "快答", hint: "Fast" },
+  { value: "medium", label: "战术", hint: "Helium" },
+  { value: "strong", label: "教练", hint: "Neon" },
+];
+
+const POST_COMPOSITION_GUARD_MILLISECONDS = 50;
+
+export interface QuestionComposerProps {
+  active: boolean;
+  isReplyStreaming: boolean;
+  isTtsSpeaking: boolean;
+  onAsk: (requestBody: SessionAskRequestPayload) => Promise<unknown>;
+  onCancel: () => Promise<unknown>;
+}
+
+export function QuestionComposer({
+  active,
+  isReplyStreaming,
+  isTtsSpeaking,
+  onAsk,
+  onCancel,
+}: QuestionComposerProps) {
+  const textareaId = useId();
+  const lastCompositionEndTimestampReference = useRef<number | null>(null);
+
+  const [questionText, setQuestionText] = useState("");
+  const [selectedTier, setSelectedTier] = useState<AskTier>("medium");
+  const [isSending, setIsSending] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+
+  const isSpeakingOrStreaming = isReplyStreaming || isTtsSpeaking;
+
+  const triggerCancel = async (): Promise<void> => {
+    if (!active || isCancelling) {
+      return;
+    }
+    setIsCancelling(true);
+    try {
+      await onCancel();
+    } catch {
+      // Errors are surfaced via SSE or ignored if already idle.
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
+  // Window-level Escape shortcut to silence speech immediately without typing.
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const handleWindowKeyDown = (keyboardEvent: globalThis.KeyboardEvent) => {
+      if (keyboardEvent.key !== "Escape") {
+        return;
+      }
+      if (keyboardEvent.isComposing || keyboardEvent.keyCode === 229) {
+        return;
+      }
+      void onCancel();
+    };
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown);
+    };
+  }, [active, onCancel]);
+
+  const handleCompositionEnd = (
+    compositionEvent: CompositionEvent<HTMLTextAreaElement>,
+  ) => {
+    lastCompositionEndTimestampReference.current =
+      compositionEvent.nativeEvent.timeStamp;
+  };
+
+  const handleKeyDown = (keyboardEvent: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (keyboardEvent.key !== "Enter" || keyboardEvent.shiftKey) {
+      return;
+    }
+    // Suppress default newline before checking IME state.
+    keyboardEvent.preventDefault();
+
+    const nativeEvent = keyboardEvent.nativeEvent;
+    const lastCompositionTimestamp =
+      lastCompositionEndTimestampReference.current;
+    const isWithinCompositionWindow =
+      lastCompositionTimestamp !== null &&
+      Math.abs(nativeEvent.timeStamp - lastCompositionTimestamp) <
+        POST_COMPOSITION_GUARD_MILLISECONDS;
+
+    if (
+      nativeEvent.isComposing ||
+      nativeEvent.keyCode === 229 ||
+      isWithinCompositionWindow
+    ) {
+      return;
+    }
+
+    keyboardEvent.currentTarget.form?.requestSubmit();
+  };
+
+  const handleSubmit = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault();
+    const trimmedQuestion = questionText.trim();
+    if (!active || !trimmedQuestion || isSending) {
+      return;
+    }
+
+    setComposerError(null);
+    setQuestionText("");
+    setIsSending(true);
+    try {
+      await onAsk({
+        text: trimmedQuestion,
+        tier: selectedTier,
+      });
+    } catch (error) {
+      if (error instanceof ApiClientError) {
+        setComposerError(error.detail);
+      } else if (error instanceof Error && error.message) {
+        setComposerError(error.message);
+      } else {
+        setComposerError("提问发送失败，请稍后重试。");
+      }
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div className="shrink-0 border-t border-border bg-sidebar/95 px-3 py-2.5">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <RadioPills
+          name="ask-tier"
+          legend="选择提问模型档位"
+          value={selectedTier}
+          options={ASK_TIER_OPTIONS}
+          onChange={setSelectedTier}
+          disabled={!active}
+          compact
+        />
+
+        <Button
+          type="button"
+          variant={isSpeakingOrStreaming ? "destructive" : "dangerSoft"}
+          size="sm"
+          disabled={!active || isCancelling}
+          onClick={() => void triggerCancel()}
+          title="立即打断当前回复并停止语音播报（快捷键 Esc）"
+          className="h-7 px-2.5 font-medium"
+        >
+          <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+          闭嘴
+        </Button>
+      </div>
+
+      {composerError ? (
+        <div
+          role="alert"
+          className="mb-2 rounded-md border border-destructive/45 bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          {composerError}
+        </div>
+      ) : null}
+
+      <form onSubmit={handleSubmit} className="flex items-end gap-2">
+        <label htmlFor={textareaId} className="sr-only">
+          向陪玩助手看图提问
+        </label>
+        <textarea
+          id={textareaId}
+          value={questionText}
+          onChange={(changeEvent) => {
+            setQuestionText(changeEvent.target.value);
+            if (composerError) {
+              setComposerError(null);
+            }
+          }}
+          onCompositionEnd={handleCompositionEnd}
+          onKeyDown={handleKeyDown}
+          disabled={!active}
+          rows={1}
+          maxLength={500}
+          placeholder={
+            active
+              ? "输入问题看图提问（Enter 打断并发送，Shift+Enter 换行）"
+              : "请先连接游戏窗口以开启看图提问"
+          }
+          className="composer-textarea flex-1 resize-none rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-55"
+        />
+
+        <Button
+          type="submit"
+          variant="primary"
+          size="icon"
+          aria-label="发送提问"
+          disabled={!active || isSending || !questionText.trim()}
+          className="h-9 w-9 shrink-0"
+        >
+          <SendHorizontal className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </form>
+
+      <div className="mt-1.5 flex select-none items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <span>
+          {active
+            ? "Enter 立即打断并发送 · Shift+Enter 换行 · Esc 闭嘴"
+            : "请先连接游戏窗口以开启看图提问"}
+        </span>
+        {active && questionText.length > 0 ? (
+          <span className="font-mono tabular-nums">
+            {questionText.length}/500
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}

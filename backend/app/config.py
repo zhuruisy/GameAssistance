@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     openai_strong_model: str = "gpt-6.2-sol"
 
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
     gemini_utility_model: str = "gemini-4-helium"
     gemini_medium_model: str = "gemini-4-helium"
     gemini_strong_model: str = "gemini-4-neon"

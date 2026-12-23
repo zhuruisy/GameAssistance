@@ -1,8 +1,10 @@
-"""FastAPI REST control surface, persistent SSE stream, and ``SessionController``.
+"""Framework-free server-lifetime ``SessionController`` and SSE fan-out hub.
 
-Together with ``app.main``, this is the only module in the backend that imports
-FastAPI. Inner layers (``capture``, ``session``, ``engines``, ``tts``,
-``state``, ``events``) remain completely framework-free.
+This module intentionally does **not** import FastAPI, Starlette, or Uvicorn.
+It orchestrates repeated ``WatchSession`` lifecycles, optional local
+``SpeechConsumer`` TTS playback, incremental ``SessionRecorder`` checkpoints,
+bounded per-session UI ``chat_history``, and cross-session persistent SSE
+event broadcasting.
 """
 
 from __future__ import annotations
@@ -10,15 +12,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
+from app.api.schemas import SessionAskRequest, SessionStartRequest
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
 from app.config import EngineName, Settings, load_settings
 from app.engines import Engine, EngineError, create_engine, describe_configured_models
@@ -32,10 +32,16 @@ from app.events import (
 )
 from app.session import (
     SESSIONS_LOG_DIR,
+    ReplyCancelledEvent,
+    ReplyCompletedEvent,
+    ReplyStartedEvent,
+    ReplyTextDeltaEvent,
     SessionConfig,
+    SessionErrorEvent,
+    SessionEvent,
     SessionRecorder,
     SessionStatus,
-    VideoEscalationMode,
+    UserQuestionEvent,
     WatchSession,
     default_session_log_path,
 )
@@ -50,89 +56,12 @@ from app.tts import TTSError, create_tts_consumer
 
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
 DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE = 256
+DEFAULT_CHAT_HISTORY_MAX_ITEMS = 100
 _TTS_TASK_SHUTDOWN_TIMEOUT_SECONDS = 2.0
 
 
 class SessionConflictError(Exception):
     """Raised when an operation conflicts with the current session lifecycle state."""
-
-
-class SessionStartRequest(BaseModel):
-    """Validated JSON request body for ``POST /api/session/start``.
-
-    Privacy rule: callers supply an explicit ``window_name`` substring or
-    ``window_hwnd`` handle; the backend never enumerates arbitrary open windows.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    window_name: str | None = None
-    window_hwnd: int | None = Field(default=None, gt=0)
-    game_name: str | None = None
-    pacing: Literal["auto", "fast", "balanced", "strategy"] = "auto"
-    interval_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    cooldown_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    video_mode: VideoEscalationMode = VideoEscalationMode.DUAL_FRAME
-    enable_motion_gate: bool = True
-    engine: EngineName | None = None
-    fast_model: str | None = None
-    utility_model: str | None = None
-    medium_model: str | None = None
-    strong_model: str | None = None
-    enable_tts: bool = True
-    tts_voice: str | None = None
-    tts_speed: float | None = Field(default=None, ge=0.25, le=4.0, allow_inf_nan=False)
-    enable_session_log: bool = True
-    dry_run: bool = False
-
-    @field_validator(
-        "window_hwnd",
-        "interval_seconds",
-        "cooldown_seconds",
-        "tts_speed",
-        mode="before",
-    )
-    @classmethod
-    def _reject_boolean_numbers(cls, value: Any) -> Any:
-        if isinstance(value, bool):
-            raise ValueError("Boolean values are not valid numeric parameters.")
-        return value
-
-    @model_validator(mode="after")
-    def _validate_target_and_strings(self) -> SessionStartRequest:
-        if self.window_name is not None:
-            stripped_window = self.window_name.strip()
-            if not stripped_window:
-                raise ValueError("window_name must not be empty.")
-            self.window_name = stripped_window
-
-        has_window_name = self.window_name is not None
-        has_window_hwnd = self.window_hwnd is not None
-        if has_window_name == has_window_hwnd:
-            raise ValueError("Specify exactly one of window_name or window_hwnd.")
-
-        for field_name in (
-            "game_name",
-            "fast_model",
-            "utility_model",
-            "medium_model",
-            "strong_model",
-            "tts_voice",
-        ):
-            raw_value = getattr(self, field_name)
-            if raw_value is not None:
-                stripped = raw_value.strip()
-                setattr(self, field_name, stripped if stripped else None)
-
-        return self
-
-
-class MuteRequest(BaseModel):
-    """Validated JSON request body for ``POST /api/session/mute``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    muted: bool | None = None
 
 
 def _redact_secrets(message: str, settings: Settings | None) -> str:
@@ -237,6 +166,95 @@ class _SessionRun:
     event_pump_task: asyncio.Task[None] | None = None
     tts_task: asyncio.Task[None] | None = None
     final_snapshot_payload: dict[str, Any] | None = None
+    chat_history: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=DEFAULT_CHAT_HISTORY_MAX_ITEMS)
+    )
+
+
+def _find_reply_history_item(
+    chat_history: deque[dict[str, Any]],
+    reply_id: int,
+) -> dict[str, Any] | None:
+    """Locate the assistant chat history entry matching ``reply_id`` from newest first."""
+    target_item_id = f"r-{reply_id}"
+    for entry in reversed(chat_history):
+        if entry.get("item_id") == target_item_id:
+            return entry
+    return None
+
+
+def _record_chat_history_event(
+    chat_history: deque[dict[str, Any]],
+    event: SessionEvent,
+    outbound: OutboundSSEEvent,
+) -> None:
+    """Update a session run's bounded UI chat history from one ``WatchSession`` event."""
+    envelope = outbound.to_dict()
+    timestamp_epoch = envelope["timestamp_epoch"]
+    timestamp_iso = envelope["timestamp_iso"]
+
+    if isinstance(event, UserQuestionEvent):
+        chat_history.append(
+            {
+                "item_id": f"q-{event.question_id}",
+                "kind": "user",
+                "question_id": event.question_id,
+                "text": event.text,
+                "tier": event.tier,
+                "frame_sequence": event.frame_sequence,
+                "timestamp_epoch": timestamp_epoch,
+                "timestamp_iso": timestamp_iso,
+            }
+        )
+        return
+
+    if isinstance(event, ReplyStartedEvent):
+        chat_history.append(
+            {
+                "item_id": f"r-{event.reply_id}",
+                "kind": "assistant",
+                "reply_id": event.reply_id,
+                "origin": event.origin.value,
+                "question_id": event.question_id,
+                "route": event.route.value,
+                "tier": event.tier,
+                "frame_sequence": event.frame_sequence,
+                "text": "",
+                "status": "streaming",
+                "model": None,
+                "used_video_escalation": event.used_video_escalation,
+                "scene_to_first_text_seconds": None,
+                "llm_total_seconds": None,
+                "timestamp_epoch": timestamp_epoch,
+                "timestamp_iso": timestamp_iso,
+            }
+        )
+        return
+
+    if isinstance(event, ReplyTextDeltaEvent):
+        entry = _find_reply_history_item(chat_history, event.reply_id)
+        if entry is not None:
+            entry["text"] = f"{entry.get('text', '')}{event.text}"
+        return
+
+    if isinstance(event, ReplyCompletedEvent):
+        entry = _find_reply_history_item(chat_history, event.reply_id)
+        payload = envelope["payload"]
+        if entry is not None:
+            entry["status"] = "completed"
+            entry["text"] = event.result.text
+            entry["model"] = event.result.model
+            entry["scene_to_first_text_seconds"] = payload[
+                "scene_to_first_text_seconds"
+            ]
+            entry["llm_total_seconds"] = payload["llm_total_seconds"]
+        return
+
+    if isinstance(event, ReplyCancelledEvent):
+        entry = _find_reply_history_item(chat_history, event.reply_id)
+        if entry is not None:
+            entry["status"] = "cancelled"
+            entry["text"] = event.partial_text
 
 
 class SessionController:
@@ -395,6 +413,7 @@ class SessionController:
             tts_status=self._build_run_tts_status(run),
             subscribers_count=len(self._subscribers),
             last_event_id=self._next_event_id,
+            chat_history=tuple(dict(entry) for entry in run.chat_history),
         )
 
     def health_payload(self) -> dict[str, Any]:
@@ -488,6 +507,18 @@ class SessionController:
                     event,
                     event_id=self._allocate_event_id(),
                 )
+                if isinstance(event, SessionErrorEvent):
+                    redacted_message = _redact_secrets(
+                        outbound.payload["message"], run.settings
+                    )
+                    if redacted_message != outbound.payload["message"]:
+                        outbound = OutboundSSEEvent(
+                            event_id=outbound.event_id,
+                            event_type=outbound.event_type,
+                            timestamp_epoch=outbound.timestamp_epoch,
+                            payload={**outbound.payload, "message": redacted_message},
+                        )
+                _record_chat_history_event(run.chat_history, event, outbound)
                 self._broadcast_outbound(outbound)
         finally:
             await self._cleanup_run_after_stream(run)
@@ -814,6 +845,54 @@ class SessionController:
             "tts_interrupted": bool(tts_interrupted),
         }
 
+    async def ask(self, request_body: SessionAskRequest) -> dict[str, Any]:
+        """Preempt any ongoing reply/TTS and answer a user question with the live frame."""
+        run = self._active_run
+        if run is None or run.session.status not in (
+            SessionStatus.RUNNING,
+            SessionStatus.PAUSED,
+        ):
+            raise SessionConflictError(
+                "No active watch session. Start watching a game window before asking."
+            )
+
+        if run.speech_consumer is not None:
+            await run.speech_consumer.interrupt(reason="user_ask")
+
+        try:
+            outcome = await run.session.ask(
+                request_body.text,
+                tier=request_body.tier,
+            )
+        except RuntimeError as error:
+            raise SessionConflictError(str(error)) from None
+        except CaptureError as error:
+            raise CaptureError(_redact_secrets(str(error), run.settings)) from None
+        except ValueError as error:
+            raise ValueError(_redact_secrets(str(error), run.settings)) from None
+        except EngineError as error:
+            raise EngineError(_redact_secrets(str(error), run.settings)) from None
+        except TimeoutError as error:
+            redacted = _redact_secrets(
+                str(error) or "Model request timed out while answering question.",
+                run.settings,
+            )
+            raise TimeoutError(redacted) from None
+
+        # Yield once so _pump_session_events drains final reply events into
+        # run.chat_history and SSE subscriber queues before the HTTP response returns.
+        await asyncio.sleep(0)
+
+        return {
+            "question_id": outcome.question_id,
+            "reply_id": outcome.reply_id,
+            "frame_sequence": outcome.frame_sequence,
+            "tier": outcome.tier,
+            "cancelled": outcome.cancelled,
+            "text": outcome.result.text if outcome.result is not None else "",
+            "model": outcome.result.model if outcome.result is not None else None,
+        }
+
     async def mute(self, muted: bool | None = None) -> dict[str, Any]:
         """Toggle or explicitly set TTS mute and broadcast ``tts_status`` to all clients."""
         async with self._lifecycle_lock:
@@ -893,135 +972,10 @@ class SessionController:
             _put_outbound_nowait(subscriber_queue, None)
 
 
-def get_session_controller(request: Request) -> SessionController:
-    """FastAPI dependency returning the app's ``SessionController`` instance."""
-    controller = getattr(request.app.state, "session_controller", None)
-    if not isinstance(controller, SessionController):
-        raise RuntimeError("SessionController is not attached to app.state.")
-    return controller
-
-
-router = APIRouter(prefix="/api")
-
-
-@router.get("/health")
-async def get_health(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Lightweight server liveness and current session state summary."""
-    return controller.health_payload()
-
-
-@router.get("/session")
-async def get_session(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Return the current uniform session, match-state, and TTS snapshot."""
-    return controller.snapshot_payload()
-
-
-@router.post("/session/start")
-async def start_session(
-    request_body: SessionStartRequest,
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Start watching the requested game window."""
-    try:
-        return await controller.start(request_body)
-    except SessionConflictError as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(error),
-        ) from None
-    except (CaptureError, ValueError) as error:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(error),
-        ) from None
-    except EngineError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(error),
-        ) from None
-
-
-@router.post("/session/stop")
-async def stop_session(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Stop the active session if any (idempotent)."""
-    return await controller.stop(reason="user_stop")
-
-
-@router.post("/session/pause")
-async def pause_session(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Pause Watch Loop ticks and interrupt trailing TTS audio."""
-    try:
-        return await controller.pause()
-    except SessionConflictError as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(error),
-        ) from None
-
-
-@router.post("/session/resume")
-async def resume_session(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Resume a paused Watch Loop session."""
-    try:
-        return await controller.resume()
-    except SessionConflictError as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(error),
-        ) from None
-
-
-@router.post("/session/cancel")
-async def cancel_reply(
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, bool]:
-    """Cancel any in-flight model reply and interrupt trailing TTS playback."""
-    return await controller.cancel()
-
-
-@router.post("/session/mute")
-async def mute_tts(
-    request_body: MuteRequest | None = None,
-    controller: SessionController = Depends(get_session_controller),
-) -> dict[str, Any]:
-    """Toggle or set TTS mute state and broadcast ``tts_status`` to SSE clients."""
-    requested_muted = request_body.muted if request_body is not None else None
-    return await controller.mute(muted=requested_muted)
-
-
-@router.get("/events")
-async def stream_events(
-    controller: SessionController = Depends(get_session_controller),
-) -> StreamingResponse:
-    """Persistent native JSON Server-Sent Events (SSE) stream."""
-    return StreamingResponse(
-        controller.subscribe_sse(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
 __all__ = [
+    "DEFAULT_CHAT_HISTORY_MAX_ITEMS",
     "DEFAULT_KEEPALIVE_INTERVAL_SECONDS",
     "DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE",
-    "MuteRequest",
     "SessionConflictError",
     "SessionController",
-    "SessionStartRequest",
-    "get_session_controller",
-    "router",
 ]

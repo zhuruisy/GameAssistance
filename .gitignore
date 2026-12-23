@@ -27,3 +27,8 @@ captures/
 
 # Local per-game knowledge, templates, and live match state snapshots
 games/
+
+# Frontend dependencies and build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/

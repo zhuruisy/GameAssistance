@@ -1,7 +1,7 @@
 """Outbound JSON event contracts and SSE wire framing for external UI clients.
 
 This module intentionally does **not** import FastAPI, Starlette, or Uvicorn
-(only ``app.api`` and ``app.main`` depend on FastAPI). It converts internal
+(only ``app.api.routes`` and ``app.main`` depend on FastAPI). It converts internal
 ``WatchSession`` events, controller snapshots, and TTS status snapshots into
 JSON-safe payloads and formats RFC/WHATWG-compliant Server-Sent Events (SSE)
 text frames.
@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -35,6 +35,7 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    UserQuestionEvent,
 )
 from app.tts.base import TTSConfig, TTSStats
 
@@ -43,6 +44,7 @@ SSEEventType = Literal[
     "session_status",
     "tick_skipped",
     "decision",
+    "user_message",
     "reply_started",
     "reply_delta",
     "reply_completed",
@@ -356,6 +358,7 @@ def build_controller_snapshot_payload(
     tts_status: Mapping[str, Any] | None = None,
     subscribers_count: int = 0,
     last_event_id: int = 0,
+    chat_history: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Build the uniform state document for ``GET /api/session`` and SSE ``snapshot``.
 
@@ -408,6 +411,7 @@ def build_controller_snapshot_payload(
         "last_event_id": last_event_id,
         "tts": resolved_tts,
         "session": serialized_session,
+        "chat_history": _sanitize_json_value(list(chat_history)),
     }
 
 
@@ -416,7 +420,7 @@ def serialize_session_event(
     *,
     now_epoch: float | None = None,
 ) -> tuple[SSEEventType, float, dict[str, Any]]:
-    """Serialize any of the 9 ``WatchSession`` events into ``(event_type, timestamp_epoch, payload)``."""
+    """Serialize any of the 10 ``WatchSession`` events into ``(event_type, timestamp_epoch, payload)``."""
     if isinstance(event, SessionStatusEvent):
         return (
             "session_status",
@@ -482,6 +486,20 @@ def serialize_session_event(
             },
         )
 
+    if isinstance(event, UserQuestionEvent):
+        return (
+            "user_message",
+            _validate_finite_number(
+                event.timestamp_epoch, parameter_name="timestamp_epoch"
+            ),
+            {
+                "question_id": event.question_id,
+                "text": event.text,
+                "tier": event.tier,
+                "frame_sequence": event.frame_sequence,
+            },
+        )
+
     if isinstance(event, ReplyStartedEvent):
         return (
             "reply_started",
@@ -490,6 +508,8 @@ def serialize_session_event(
             ),
             {
                 "reply_id": event.reply_id,
+                "origin": event.origin.value,
+                "question_id": event.question_id,
                 "route": event.route.value,
                 "tier": event.tier,
                 "frame_sequence": event.frame_sequence,
@@ -527,6 +547,8 @@ def serialize_session_event(
             ),
             {
                 "reply_id": event.reply_id,
+                "origin": event.origin.value,
+                "question_id": event.question_id,
                 "route": event.route.value,
                 "tier": event.tier,
                 "frame_sequence": event.frame_sequence,

@@ -30,12 +30,14 @@ from app.session import (
     STATE_UPDATE_MAX_OUTPUT_TOKENS,
     TACTICAL_ADVICE_SYSTEM_PROMPT,
     UNIVERSAL_DECISION_QUESTIONS,
+    USER_ASK_SYSTEM_PROMPT,
     DecisionCapable,
     DecisionEvent,
     DecisionOutcome,
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyOrigin,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -46,11 +48,14 @@ from app.session import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    UserAskOutcome,
+    UserQuestionEvent,
     WatchSession,
     build_decision_input_text,
     build_fallback_decision_outcome,
     build_reply_request,
     build_state_update_request,
+    build_user_ask_request,
     parse_decision_outcome,
 )
 from app.state import MatchState, StateSource, load_game_profile
@@ -94,7 +99,7 @@ class TestSessionContracts(unittest.TestCase):
         self.assertEqual(config.min_tactical_reply_interval_seconds, 38.0)
         self.assertEqual(config.min_strong_reply_interval_seconds, 55.0)
         self.assertEqual(config.min_state_update_interval_seconds, 35.0)
-        self.assertEqual(config.max_history_turns, 6)
+        self.assertEqual(config.max_history_turns, 8)
         self.assertEqual(config.decision_resolution, "medium")
         self.assertEqual(config.decision_min_confidence, 0.70)
         self.assertTrue(config.enable_motion_gate)
@@ -184,7 +189,7 @@ class TestSessionContracts(unittest.TestCase):
                 latency_seconds=0.5,
             )
 
-    def test_all_nine_event_types_and_snapshot_are_immutable(self) -> None:
+    def test_all_ten_event_types_and_snapshot_are_immutable(self) -> None:
         outcome = DecisionOutcome(
             gameplay_active=True,
             gameplay_active_confidence=0.99,
@@ -212,13 +217,29 @@ class TestSessionContracts(unittest.TestCase):
             TickSkippedEvent("same_frame", 10, 101.0),
             DecisionEvent(11, outcome, 102.0),
             StateUpdatedEvent(11, "- 商店", Path("current_state.md"), 1.5, 1100, 50, 103.0),
+            UserQuestionEvent(1, "先出 BKB 还是林肯？", "medium", 11, 102.05),
             ReplyStartedEvent(1, ModelRoute.FAST_COMPANION, "fast", 11, 102.1),
             ReplyTextDeltaEvent(1, "买下"),
             ReplyCompletedEvent(1, ModelRoute.FAST_COMPANION, "fast", 11, reply_result, 104.0),
             ReplyCancelledEvent(2, "刚说一", 105.0),
             SessionErrorEvent("decision", "timeout", True, 106.0),
         ]
-        self.assertEqual(len(events), 9)
+        self.assertEqual(len(events), 10)
+        self.assertIs(events[5].origin, ReplyOrigin.PROACTIVE)  # type: ignore[union-attr]
+        self.assertIsNone(events[5].question_id)  # type: ignore[union-attr]
+        self.assertIs(events[7].origin, ReplyOrigin.PROACTIVE)  # type: ignore[union-attr]
+        self.assertIsNone(events[7].question_id)  # type: ignore[union-attr]
+        ask_outcome = UserAskOutcome(
+            question_id=1,
+            reply_id=3,
+            frame_sequence=11,
+            tier="medium",
+            cancelled=False,
+            result=reply_result,
+        )
+        self.assertEqual(ask_outcome.question_id, 1)
+        with self.assertRaises(FrozenInstanceError):
+            ask_outcome.cancelled = True  # type: ignore[misc]
         for event in events:
             with self.assertRaises(FrozenInstanceError):
                 setattr(event, "timestamp_epoch", 999.0)
@@ -481,6 +502,79 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
         self.assertIn("- 金币\n- 棋盘", state_request.text)
         self.assertIn("未知/被遮挡", state_request.instructions)
         self.assertIn("FPS/Ping", state_request.instructions)
+
+        # build_user_ask_request validates inputs, sets max_output_tokens only on fast,
+        # and decision memory renders both user questions and assistant replies.
+        mixed_turns = [
+            Turn(role="user", text="蓝鸟要拿吗？"),
+            Turn(role="assistant", text="2 块直接拿下很赚！"),
+        ]
+        mixed_decision_text = build_decision_input_text(
+            profile=profile,
+            match_state=state,
+            recent_turns=mixed_turns,
+            last_reply_age_seconds=5.0,
+            now_monotonic=100.0,
+        )
+        self.assertIn("玩家提问：蓝鸟要拿吗？", mixed_decision_text)
+        self.assertIn("助手发言：2 块直接拿下很赚！", mixed_decision_text)
+
+        ask_medium = build_user_ask_request(
+            question_text="  接下来买壶铃还是刷新？  ",
+            tier="medium",
+            profile=profile,
+            match_state=state,
+            recent_turns=mixed_turns,
+            jpeg_bytes=fake_jpeg,
+            now_monotonic=100.0,
+        )
+        self.assertEqual(ask_medium.tier, "medium")
+        self.assertIsNone(ask_medium.max_output_tokens)
+        self.assertEqual(ask_medium.history, mixed_turns)
+        self.assertEqual(ask_medium.images, [fake_jpeg])
+        self.assertIn(USER_ASK_SYSTEM_PROMPT, ask_medium.instructions)
+        self.assertIn("商店卡牌没有名字。", ask_medium.instructions)
+        self.assertIn("接下来买壶铃还是刷新？", ask_medium.text)
+        self.assertIn("第 1 天商店，15 金币", ask_medium.text)
+
+        ask_fast = build_user_ask_request(
+            question_text="这把能赢吗",
+            tier="fast",
+            profile=profile,
+            match_state=state,
+            recent_turns=(),
+            jpeg_bytes=fake_jpeg,
+        )
+        self.assertEqual(ask_fast.max_output_tokens, FAST_REPLY_MAX_OUTPUT_TOKENS)
+
+        ask_strong = build_user_ask_request(
+            question_text="后期怎么转阵容",
+            tier="strong",
+            profile=profile,
+            match_state=state,
+            recent_turns=(),
+            jpeg_bytes=fake_jpeg,
+        )
+        self.assertIsNone(ask_strong.max_output_tokens)
+
+        with self.assertRaises(ValueError):
+            build_user_ask_request(
+                question_text="   ",
+                tier="medium",
+                profile=profile,
+                match_state=state,
+                recent_turns=(),
+                jpeg_bytes=fake_jpeg,
+            )
+        with self.assertRaises(ValueError):
+            build_user_ask_request(
+                question_text="帮我看下装备",
+                tier="utility",
+                profile=profile,
+                match_state=state,
+                recent_turns=(),
+                jpeg_bytes=fake_jpeg,
+            )
 
 
 class _FakeCaptureSource:
@@ -1576,6 +1670,7 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
                 games_directory=Path(temporary_directory),
                 interval_seconds=0.01,
                 min_reply_interval_seconds=0.0,
+                min_state_update_interval_seconds=0.0,
                 state_update_timeout_seconds=0.03,
             )
             session = WatchSession(capture, engine, config)
@@ -1822,6 +1917,349 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 completed_events[0].result.text, "上路有一大波空线，顺手去收挺肥的。"
             )
+
+    async def test_ask_preempts_proactive_reply_and_records_paired_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            proactive_started = asyncio.Event()
+            proactive_hold = asyncio.Event()
+            capture = _FakeCaptureSource()
+            capture.frame = _make_captured_frame(21)
+            engine = _ScriptedWatchEngine(
+                decisions=[
+                    _make_decision_payload(
+                        model_route="fast_companion",
+                        model_route_confidence=0.92,
+                        needs_state_update=0.95,
+                    )
+                ],
+                reply_scripts=[
+                    _StreamScriptItem(
+                        chunks=("这波操作", "后面会被打断"),
+                        started_event=proactive_started,
+                        wait_event=proactive_hold,
+                    ),
+                    _StreamScriptItem(
+                        chunks=("先出 BKB，", "对面控制太多了。"),
+                    ),
+                ],
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="Dota 2",
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=60.0,
+                    min_reply_interval_seconds=0.0,
+                    enable_motion_gate=False,
+                ),
+            )
+            collected: list[SessionEvent] = []
+
+            async def drain() -> None:
+                async for event in session.events():
+                    collected.append(event)
+
+            consumer = asyncio.create_task(drain())
+            await asyncio.sleep(0)
+            await session.start()
+            await asyncio.wait_for(proactive_started.wait(), timeout=2.0)
+
+            capture.frame = _make_captured_frame(22)
+            outcome = await asyncio.wait_for(
+                session.ask("现在先做 BKB 还是林肯？", tier="strong"),
+                timeout=2.0,
+            )
+
+            self.assertEqual(outcome.question_id, 1)
+            self.assertEqual(outcome.frame_sequence, 22)
+            self.assertEqual(outcome.tier, "strong")
+            self.assertFalse(outcome.cancelled)
+            self.assertIsNotNone(outcome.result)
+            assert outcome.result is not None
+            self.assertEqual(outcome.result.text, "先出 BKB，对面控制太多了。")
+
+            snapshot = session.snapshot()
+            self.assertEqual(snapshot.replies_cancelled, 1)
+            self.assertEqual(snapshot.replies_completed, 1)
+            self.assertEqual(
+                snapshot.recent_turns,
+                (
+                    Turn(role="user", text="现在先做 BKB 还是林肯？"),
+                    Turn(role="assistant", text="先出 BKB，对面控制太多了。"),
+                ),
+            )
+
+            await session.stop()
+            await asyncio.wait_for(consumer, timeout=2.0)
+
+            event_sequence = [
+                type(event).__name__
+                for event in collected
+                if isinstance(
+                    event,
+                    (
+                        ReplyCancelledEvent,
+                        UserQuestionEvent,
+                        ReplyStartedEvent,
+                        ReplyCompletedEvent,
+                    ),
+                )
+            ]
+            self.assertEqual(
+                event_sequence,
+                [
+                    "ReplyStartedEvent",
+                    "ReplyCancelledEvent",
+                    "UserQuestionEvent",
+                    "ReplyStartedEvent",
+                    "ReplyCompletedEvent",
+                ],
+            )
+            user_question_event = next(
+                event for event in collected if isinstance(event, UserQuestionEvent)
+            )
+            self.assertEqual(user_question_event.question_id, 1)
+            self.assertEqual(user_question_event.frame_sequence, 22)
+            self.assertEqual(user_question_event.tier, "strong")
+
+            ask_started = [
+                event for event in collected if isinstance(event, ReplyStartedEvent)
+            ][1]
+            self.assertIs(ask_started.origin, ReplyOrigin.USER_ASK)
+            self.assertEqual(ask_started.question_id, 1)
+            self.assertIs(ask_started.route, ModelRoute.STRONG_ADVICE)
+
+            ask_completed = next(
+                event for event in collected if isinstance(event, ReplyCompletedEvent)
+            )
+            self.assertIs(ask_completed.origin, ReplyOrigin.USER_ASK)
+            self.assertEqual(ask_completed.question_id, 1)
+
+    async def test_ask_preempts_in_flight_state_update_without_crashing_loop(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_started = asyncio.Event()
+            state_hold = asyncio.Event()
+            capture = _FakeCaptureSource()
+            capture.frame = _make_captured_frame(30)
+            engine = _ScriptedWatchEngine(
+                decisions=[
+                    _make_decision_payload(
+                        model_route="none_silent", needs_state_update=0.99
+                    ),
+                    _make_decision_payload(
+                        model_route="none_silent", needs_state_update=0.10
+                    ),
+                ],
+                state_scripts=[
+                    _StreamScriptItem(
+                        chunks=("- 慢速更新",),
+                        started_event=state_started,
+                        wait_event=state_hold,
+                    )
+                ],
+                reply_scripts=[
+                    _StreamScriptItem(chunks=("先拿摇钱树！",)),
+                ],
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="The Bazaar",
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=0.02,
+                    state_update_timeout_seconds=30.0,
+                    enable_motion_gate=False,
+                ),
+            )
+            await session.start()
+            await asyncio.wait_for(state_started.wait(), timeout=2.0)
+
+            outcome = await asyncio.wait_for(
+                session.ask("摇钱树要不要买？", tier="fast"),
+                timeout=2.0,
+            )
+            self.assertFalse(outcome.cancelled)
+            self.assertIsNotNone(outcome.result)
+            # Watch Loop stays RUNNING after state_task was preempted by ask().
+            capture.frame = _make_captured_frame(31)
+            await asyncio.sleep(0.08)
+            self.assertIs(session.status, SessionStatus.RUNNING)
+            self.assertGreaterEqual(session.snapshot().decisions_made, 2)
+            await session.stop()
+
+    async def test_ask_while_paused_cancellation_and_error_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            ask_started = asyncio.Event()
+            ask_hold = asyncio.Event()
+            capture = _FakeCaptureSource()
+            engine = _ScriptedWatchEngine(
+                decisions=[],
+                reply_scripts=[
+                    _StreamScriptItem(chunks=("暂停时也能看图回答！",)),
+                    _StreamScriptItem(
+                        chunks=("前半句", "不会被写入历史"),
+                        started_event=ask_started,
+                        wait_event=ask_hold,
+                    ),
+                    _StreamScriptItem(
+                        chunks=(),
+                        error=EngineError("Upstream 503 during ask"),
+                    ),
+                ],
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="The Bazaar",
+                    games_directory=Path(temporary_directory),
+                    interval_seconds=60.0,
+                    enable_motion_gate=False,
+                    enable_state_updates=False,
+                ),
+            )
+
+            # Asking while IDLE fails loudly.
+            with self.assertRaises(RuntimeError):
+                await session.ask("还没开始呢")
+
+            # Start with no frame yet -> pause immediately.
+            await session.start()
+            session.pause()
+            self.assertIs(session.status, SessionStatus.PAUSED)
+
+            # Empty text or invalid tier raises ValueError.
+            with self.assertRaises(ValueError):
+                await session.ask("   ")
+            with self.assertRaises(ValueError):
+                await session.ask("看图", tier="utility")
+
+            # No frame captured yet raises CaptureError without calling engine.
+            with self.assertRaises(CaptureError):
+                await session.ask("现在能买啥？")
+            self.assertEqual(len(engine.stream_requests), 0)
+
+            # With a live frame, asking while PAUSED succeeds cleanly.
+            capture.frame = _make_captured_frame(40)
+            paused_outcome = await session.ask("现在能买啥？", tier="medium")
+            self.assertFalse(paused_outcome.cancelled)
+            self.assertIsNotNone(paused_outcome.result)
+            assert paused_outcome.result is not None
+            self.assertEqual(paused_outcome.result.text, "暂停时也能看图回答！")
+            self.assertEqual(len(session.snapshot().recent_turns), 2)
+
+            # Cancelling an in-flight ask leaves NO dangling Turn(role="user").
+            ask_task = asyncio.create_task(session.ask("会被打断的问题"))
+            await asyncio.wait_for(ask_started.wait(), timeout=2.0)
+            self.assertTrue(await session.cancel_reply())
+            cancelled_outcome = await asyncio.wait_for(ask_task, timeout=2.0)
+            self.assertTrue(cancelled_outcome.cancelled)
+            self.assertIsNone(cancelled_outcome.result)
+            self.assertEqual(
+                session.snapshot().recent_turns,
+                (
+                    Turn(role="user", text="现在能买啥？"),
+                    Turn(role="assistant", text="暂停时也能看图回答！"),
+                ),
+            )
+
+            # EngineError records recoverable SessionErrorEvent(stage="user_ask") & re-raises.
+            with self.assertRaises(EngineError):
+                await session.ask("会报错的问题")
+            self.assertEqual(session.snapshot().errors_count, 1)
+
+            await session.stop()
+
+    async def test_state_update_failure_applies_cooldown_backoff(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            clock_ref = [100.0]
+            capture = _ScriptedCaptureSource(
+                [
+                    _make_captured_frame(1),
+                    _make_captured_frame(2),
+                    _make_captured_frame(3),
+                ],
+                close_when_exhausted=True,
+            )
+            engine = _ScriptedWatchEngine(
+                decisions=[
+                    _make_decision_payload(
+                        model_route="none_silent", needs_state_update=0.95
+                    ),
+                    _make_decision_payload(
+                        model_route="none_silent", needs_state_update=0.95
+                    ),
+                    _make_decision_payload(
+                        model_route="none_silent", needs_state_update=0.95
+                    ),
+                ],
+                state_scripts=[
+                    _StreamScriptItem(
+                        chunks=(),
+                        error=EngineError(
+                            "Gemini returned no text (finish reason: FinishReason.MAX_TOKENS)."
+                        ),
+                    ),
+                    _StreamScriptItem(chunks=("- 冷却到期后成功刷新",)),
+                ],
+            )
+            # Advance synthetic clock: +5s on frame 2 (inside 35s backoff -> skip),
+            # +40s on frame 3 (past 35s backoff -> retry and succeed).
+            original_latest_frame = capture.latest_frame
+
+            def timed_latest_frame() -> CapturedFrame | None:
+                frame = original_latest_frame()
+                if frame is not None:
+                    if frame.sequence == 2:
+                        clock_ref[0] = 105.0
+                    elif frame.sequence == 3:
+                        clock_ref[0] = 145.0
+                return frame
+
+            capture.latest_frame = timed_latest_frame  # type: ignore[method-assign]
+
+            config = SessionConfig(
+                game_name="Dota 2",
+                games_directory=Path(temporary_directory),
+                interval_seconds=0.005,
+                min_state_update_interval_seconds=35.0,
+                enable_motion_gate=False,
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                config,
+                monotonic_clock=lambda: clock_ref[0],
+            )
+            consumer = asyncio.create_task(_collect_all_events(session))
+            await asyncio.sleep(0)
+
+            await session.start()
+            events = await asyncio.wait_for(consumer, timeout=2.0)
+
+            # Frame 1 failed, Frame 2 backed off (zero utility call), Frame 3 succeeded!
+            utility_calls = [
+                request
+                for request in engine.stream_requests
+                if request.tier == "utility"
+            ]
+            self.assertEqual(len(utility_calls), 2)
+            state_errors = [
+                event
+                for event in events
+                if isinstance(event, SessionErrorEvent)
+                and event.stage == "state_update"
+            ]
+            self.assertEqual(len(state_errors), 1)
+            state_updates = [
+                event for event in events if isinstance(event, StateUpdatedEvent)
+            ]
+            self.assertEqual(len(state_updates), 1)
+            self.assertEqual(state_updates[0].frame_sequence, 3)
 
 
 if __name__ == "__main__":

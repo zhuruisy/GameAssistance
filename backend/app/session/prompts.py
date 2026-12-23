@@ -11,20 +11,21 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.engines.base import EngineRequest, Turn
+from app.engines.base import EngineRequest, Tier, Turn
 from app.session.types import DecisionOutcome, ModelRoute
 from app.state import GameProfile, MatchState
 
 _MAX_DECISION_WIKI_CHARS = 1500
 # Hard token ceilings:
 # - "fast" runs on 0-thinking models and stays tightly capped at 120 tokens.
-# - "utility" defaults to gemini-4-helium (minimal) which occasionally spends
-#   ~300-600 hidden thinking tokens verifying dense MOBA HUDs before emitting
-#   ~100 visible note tokens, so 1024 prevents MAX_TOKENS empty replies while
-#   still blocking runaway 3,000-token spikes.
+# - "utility" defaults to gemini-4-helium (minimal); Gemini counts hidden
+#   thinking tokens together with visible output tokens under max_output_tokens.
+#   Live 89-min Dota 2 telemetry showed 1024 still hit FinishReason.MAX_TOKENS on
+#   dense teamfight HUDs (18 empty replies + 5 truncated notes), so 4096 gives
+#   generous headroom for hidden thinking while still capping runaway outputs.
 # - "medium" / "strong" stay uncapped so low-thinking reasoning never truncates.
 FAST_REPLY_MAX_OUTPUT_TOKENS = 120
-STATE_UPDATE_MAX_OUTPUT_TOKENS = 1024
+STATE_UPDATE_MAX_OUTPUT_TOKENS = 4096
 
 # Five cross-game closed-set questions evaluated in one forward pass by
 # gemini-decision-2 (0 output tokens), with 4 mutually exclusive output routes.
@@ -159,6 +160,18 @@ STATE_UPDATER_SYSTEM_PROMPT = (
     "2. 严禁记录高频跳动的瞬时数字：绝对不要写比赛秒表、倒计时、每秒跳动的金钱、补刀微增、精确血蓝条、三维属性面板或 FPS/Ping 网络参数。\n"
     "3. 最新实时截图是唯一真相；若旧缓存与当前截图矛盾，以截图为准直接修正；看不清或被弹窗遮挡的关键信息写“未知/被遮挡”，绝不编造。\n"
     "4. 直接输出精炼的 Markdown 列表正文，不要包裹代码块围栏，篇幅必须严格短小。"
+)
+
+USER_ASK_SYSTEM_PROMPT = (
+    "你是坐在玩家身边、反应敏捷且懂游戏的可靠陪玩搭档。玩家刚刚直接向你提了一个局内问题，"
+    "请以随附的最新实时游戏截图为第一依据，结合缓存状态参考与近期对话，直接、清楚地回答玩家。\n"
+    "严格要求：\n"
+    "1. 直接切中要害：默认用 1 到 3 句自然中文口语直接给出结论与核心理由（约 25 到 90 字），"
+    "方便实时语音朗读；仅当玩家明确要求列清单、对比多个选项或拆解多条要点时，才使用紧凑的 Markdown 列表。\n"
+    "2. 实时截图是唯一真相：缓存状态可能略旧，一律以最新实时截图为准；在 MOBA / 团队游戏中，"
+    "绿色或青色血条是玩家自己与友军，红色或橙红色血条才是敌军。绝不臆测看不清或被遮挡的图标、数值与弹窗内容，"
+    "如果所需面板或悬停说明当前画面里没显示，请坦诚告诉玩家画面里看不到。\n"
+    "3. 拒绝多余微操说教：除非玩家明确询问某个技能连招或按键操作，否则不要强行指挥实时团战按键或走位。"
 )
 
 
@@ -327,12 +340,17 @@ def _format_recent_assistant_memory(
     recent_turns: Sequence[Turn],
     last_reply_age_seconds: float | None,
 ) -> str:
-    """Summarize recent assistant lines and reply recency for the decision gate."""
-    assistant_lines = [
-        turn.text.strip()
-        for turn in recent_turns
-        if turn.role == "assistant" and turn.text.strip()
-    ]
+    """Summarize recent conversation turns and reply recency for the decision gate."""
+    formatted_turns: list[str] = []
+    for turn in recent_turns:
+        cleaned_text = turn.text.strip()
+        if not cleaned_text:
+            continue
+        if turn.role == "user":
+            formatted_turns.append(f"玩家提问：{cleaned_text}")
+        elif turn.role == "assistant":
+            formatted_turns.append(f"助手发言：{cleaned_text}")
+
     if last_reply_age_seconds is None:
         recency_text = "尚未发言"
     else:
@@ -342,11 +360,11 @@ def _format_recent_assistant_memory(
         "## Assistant Memory",
         f"- 距离上次发言：{recency_text}",
     ]
-    if not assistant_lines:
+    if not formatted_turns:
         lines.append("- 近期发言记录：无")
     else:
         lines.append("- 近期发言记录（从旧到新）：")
-        for line in assistant_lines:
+        for line in formatted_turns:
             lines.append(f"  - {line}")
     return "\n".join(lines)
 
@@ -453,6 +471,47 @@ def build_reply_request(
         images=resolved_media,
         mime_type=media_mime_type,
         tier=target_tier,
+        max_output_tokens=max_output_tokens,
+    )
+
+
+def build_user_ask_request(
+    *,
+    question_text: str,
+    tier: Tier,
+    profile: GameProfile,
+    match_state: MatchState,
+    recent_turns: Sequence[Turn],
+    jpeg_bytes: bytes,
+    now_monotonic: float | None = None,
+) -> EngineRequest:
+    """Build a stateless ``EngineRequest`` for a live screenshot-grounded user question."""
+    stripped_question = question_text.strip()
+    if not stripped_question:
+        raise ValueError("question_text must not be empty.")
+    if tier not in ("fast", "medium", "strong"):
+        raise ValueError(
+            f"User ask tier must be 'fast', 'medium', or 'strong' (got {tier!r})."
+        )
+
+    instructions = _append_optional_wiki(USER_ASK_SYSTEM_PROMPT, profile)
+    state_context = match_state.render_context_markdown(
+        now_monotonic=now_monotonic
+    ).strip()
+    user_text = (
+        f"{state_context}\n\n"
+        f"## 玩家实时提问\n{stripped_question}\n\n"
+        "请结合最新实时截图和上方状态参考，直接回答玩家的问题。"
+    )
+    max_output_tokens = FAST_REPLY_MAX_OUTPUT_TOKENS if tier == "fast" else None
+
+    return EngineRequest(
+        instructions=instructions,
+        text=user_text,
+        history=list(recent_turns),
+        images=[jpeg_bytes],
+        mime_type="image/jpeg",
+        tier=tier,
         max_output_tokens=max_output_tokens,
     )
 

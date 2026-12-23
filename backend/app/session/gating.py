@@ -359,6 +359,11 @@ def should_update_match_notes(
     """Decide whether this tick should invoke the ``utility`` visual notes updater."""
     if not config.enable_state_updates or not outcome.gameplay_active:
         return False
+    if (
+        last_state_update_age_seconds is not None
+        and last_state_update_age_seconds < config.min_state_update_interval_seconds
+    ):
+        return False
     if not has_existing_notes:
         return True
     if not outcome.needs_state_update:
@@ -366,11 +371,6 @@ def should_update_match_notes(
     if (
         outcome.used_decision_api
         and outcome.needs_state_update_confidence < config.state_update_min_confidence
-    ):
-        return False
-    if (
-        last_state_update_age_seconds is not None
-        and last_state_update_age_seconds < config.min_state_update_interval_seconds
     ):
         return False
     return True

@@ -3,9 +3,9 @@
 This module defines the pure data types shared across the Watch Loop package
 and its downstream consumers (CLI, future FastAPI UI, future TTS):
 
-- ``SessionStatus`` and ``ModelRoute`` (``StrEnum``)
-- ``SessionConfig``, ``DecisionOutcome``, and ``SessionSnapshot``
-- The 9 immutable ``SessionEvent`` dataclasses
+- ``SessionStatus``, ``ModelRoute``, and ``ReplyOrigin`` (``StrEnum``)
+- ``SessionConfig``, ``DecisionOutcome``, ``SessionSnapshot``, and ``UserAskOutcome``
+- The 10 immutable ``SessionEvent`` dataclasses
 - ``DecisionCapable`` runtime-checkable protocol for engines with ``decide()``
 """
 
@@ -54,6 +54,13 @@ class ModelRoute(StrEnum):
         if self is ModelRoute.STRONG_ADVICE:
             return "strong"
         return None
+
+
+class ReplyOrigin(StrEnum):
+    """Whether a spoken reply was triggered by a heartbeat tick or user question."""
+
+    PROACTIVE = "proactive"
+    USER_ASK = "user_ask"
 
 
 class VideoEscalationMode(StrEnum):
@@ -163,7 +170,7 @@ class SessionConfig:
     min_reply_interval_seconds: float = 15.0
     min_tactical_reply_interval_seconds: float = 38.0
     min_strong_reply_interval_seconds: float = 55.0
-    max_history_turns: int = 6
+    max_history_turns: int = 8
     max_notes_chars: int = DEFAULT_MAX_NOTES_CHARS
     jpeg_max_side: int = DEFAULT_MAX_SIDE
     jpeg_quality: int = DEFAULT_QUALITY
@@ -495,8 +502,31 @@ class StateUpdatedEvent:
 
 
 @dataclass(frozen=True)
+class UserQuestionEvent:
+    """Emitted immediately when an in-game user question is accepted."""
+
+    question_id: int
+    text: str
+    tier: Tier
+    frame_sequence: int | None
+    timestamp_epoch: float
+
+
+@dataclass(frozen=True)
+class UserAskOutcome:
+    """Outcome of one preemptive in-game user question."""
+
+    question_id: int
+    reply_id: int
+    frame_sequence: int
+    tier: Tier
+    cancelled: bool
+    result: ReplyResult | None
+
+
+@dataclass(frozen=True)
 class ReplyStartedEvent:
-    """Emitted right before streaming a companion or strategy reply."""
+    """Emitted right before streaming a companion, strategy, or user-ask reply."""
 
     reply_id: int
     route: ModelRoute
@@ -506,6 +536,8 @@ class ReplyStartedEvent:
     scene_age_at_start_seconds: float | None = None
     media_count: int = 1
     used_video_escalation: bool = False
+    origin: ReplyOrigin = ReplyOrigin.PROACTIVE
+    question_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -532,6 +564,8 @@ class ReplyCompletedEvent:
     context_notes_markdown: str = ""
     media_count: int = 1
     used_video_escalation: bool = False
+    origin: ReplyOrigin = ReplyOrigin.PROACTIVE
+    question_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -558,6 +592,7 @@ SessionEvent = (
     | TickSkippedEvent
     | DecisionEvent
     | StateUpdatedEvent
+    | UserQuestionEvent
     | ReplyStartedEvent
     | ReplyTextDeltaEvent
     | ReplyCompletedEvent

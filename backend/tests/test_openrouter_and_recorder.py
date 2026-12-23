@@ -34,8 +34,13 @@ from app.session import (
     DecisionCapable,
     ModelRoute,
     PacingMode,
+    ReplyCancelledEvent,
+    ReplyCompletedEvent,
+    ReplyOrigin,
+    ReplyStartedEvent,
     SessionConfig,
     SessionRecorder,
+    UserQuestionEvent,
     WatchSession,
     default_session_log_path,
 )
@@ -99,6 +104,22 @@ class TestOpenRouterEngineAndHybridRouting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(captured_payloads), 2)
         self.assertIn("reasoning", captured_payloads[0])
         self.assertNotIn("reasoning", captured_payloads[1])
+
+        # Second call to the exact same model skips "reasoning" upfront (no repeat 400).
+        async with httpx2.AsyncClient(transport=transport) as second_client:
+            engine._http_client = second_client
+            second_result = await collect_stream(
+                engine.stream(
+                    EngineRequest(
+                        instructions="你是朋友陪玩。",
+                        text="再看一次画面",
+                        tier="fast",
+                    )
+                )
+            )
+        self.assertEqual(len(captured_payloads), 3)
+        self.assertNotIn("reasoning", captured_payloads[2])
+        self.assertEqual(second_result.text, "刚才那波拉扯太秀啦！")
         user_message = captured_payloads[1]["messages"][-1]
         self.assertEqual(user_message["role"], "user")
         self.assertEqual(user_message["content"][0]["type"], "image_url")
@@ -493,6 +514,104 @@ class TestSessionRecorderAndSceneLatency(unittest.IsolatedAsyncioTestCase):
             self.assertIn(
                 "天辉凤凰", second_reply["state_seen_by_model"]["notes_markdown"]
             )
+            self.assertEqual(first_reply["origin"], "proactive")
+            self.assertIsNone(first_reply["question_id"])
+            self.assertEqual(saved["summary"]["questions_asked"], 0)
+            self.assertEqual(saved["questions"], [])
+
+    def test_recorder_tracks_user_questions_origin_and_cancelled_ask(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            log_path = Path(temporary_directory) / "session-ask.json"
+            recorder = SessionRecorder(
+                log_path,
+                target_label='"Dota 2"',
+                game_slug="dota-2",
+                engine_name="gemini",
+                models_metadata={"medium": "gemini-4-helium"},
+                session_config=SessionConfig(game_name="Dota 2"),
+            )
+            base_epoch = 1766431000.0
+            recorder.record_event(
+                UserQuestionEvent(
+                    question_id=1,
+                    text="先买 BKB 还是林肯？",
+                    tier="medium",
+                    frame_sequence=15,
+                    timestamp_epoch=base_epoch,
+                )
+            )
+            recorder.record_event(
+                ReplyStartedEvent(
+                    reply_id=1,
+                    route=ModelRoute.TACTICAL_ADVICE,
+                    tier="medium",
+                    frame_sequence=15,
+                    timestamp_epoch=base_epoch + 0.1,
+                    origin=ReplyOrigin.USER_ASK,
+                    question_id=1,
+                )
+            )
+            recorder.record_event(
+                ReplyCompletedEvent(
+                    reply_id=1,
+                    route=ModelRoute.TACTICAL_ADVICE,
+                    tier="medium",
+                    frame_sequence=15,
+                    result=ReplyResult(
+                        text="优先 BKB，对面团控太多。",
+                        model="gemini-4-helium",
+                        ttft_s=0.4,
+                        total_s=0.9,
+                        input_tokens=1100,
+                        output_tokens=20,
+                        reasoning_tokens=5,
+                    ),
+                    timestamp_epoch=base_epoch + 1.0,
+                    origin=ReplyOrigin.USER_ASK,
+                    question_id=1,
+                )
+            )
+            recorder.record_event(
+                UserQuestionEvent(
+                    question_id=2,
+                    text="接下来打肉山吗？",
+                    tier="strong",
+                    frame_sequence=16,
+                    timestamp_epoch=base_epoch + 2.0,
+                )
+            )
+            recorder.record_event(
+                ReplyStartedEvent(
+                    reply_id=2,
+                    route=ModelRoute.STRONG_ADVICE,
+                    tier="strong",
+                    frame_sequence=16,
+                    timestamp_epoch=base_epoch + 2.1,
+                    origin=ReplyOrigin.USER_ASK,
+                    question_id=2,
+                )
+            )
+            recorder.record_event(
+                ReplyCancelledEvent(
+                    reply_id=2,
+                    partial_text="先控视野",
+                    timestamp_epoch=base_epoch + 2.5,
+                )
+            )
+
+            saved = json.loads(log_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["summary"]["questions_asked"], 2)
+            self.assertEqual(len(saved["questions"]), 2)
+            self.assertEqual(saved["questions"][0]["text"], "先买 BKB 还是林肯？")
+            self.assertEqual(saved["replies"][0]["origin"], "user_ask")
+            self.assertEqual(saved["replies"][0]["question_id"], 1)
+            self.assertIsNone(saved["replies"][0]["trigger_decision"])
+            cancelled_entries = [
+                item for item in saved["timeline"] if item["type"] == "reply_cancelled"
+            ]
+            self.assertEqual(len(cancelled_entries), 1)
+            self.assertEqual(cancelled_entries[0]["origin"], "user_ask")
+            self.assertEqual(cancelled_entries[0]["question_id"], 2)
 
 
 if __name__ == "__main__":

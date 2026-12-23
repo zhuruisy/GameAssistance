@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -325,6 +327,38 @@ def _make_test_settings(
         gemini_api_key=SecretStr(gemini_key) if gemini_key else None,
         openrouter_api_key=SecretStr(openrouter_key) if openrouter_key else None,
     )
+
+
+class TestApiPackageIsolation(unittest.TestCase):
+    def test_controller_and_schemas_do_not_import_fastapi(self) -> None:
+        backend_root = Path(__file__).resolve().parents[1]
+        probe_script = (
+            "import json, sys; "
+            "from app.api import SessionController, SessionStartRequest, SessionAskRequest; "
+            "from app.api.controller import SessionConflictError; "
+            "from app.api.schemas import MuteRequest; "
+            "before = {"
+            "'fastapi': 'fastapi' in sys.modules, "
+            "'starlette': 'starlette' in sys.modules, "
+            "'uvicorn': 'uvicorn' in sys.modules"
+            "}; "
+            "from app.api import router, get_session_controller; "
+            "print(json.dumps({'before': before, 'prefix': router.prefix, 'callable': callable(get_session_controller)}))"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", probe_script],
+            cwd=backend_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(completed.stdout.strip())
+        self.assertEqual(
+            payload["before"],
+            {"fastapi": False, "starlette": False, "uvicorn": False},
+        )
+        self.assertEqual(payload["prefix"], "/api")
+        self.assertTrue(payload["callable"])
 
 
 class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
@@ -953,6 +987,356 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(created_engines[0].closed)
             self.assertTrue(created_tts[0].closed)
             self.assertGreaterEqual(len(received_chunks), 2)
+
+    async def test_ask_preempts_proactive_reply_streams_same_rail_and_hydrates_snapshot(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            first_proactive_delta = asyncio.Event()
+            proactive_hold = asyncio.Event()
+            ask_two_delta = asyncio.Event()
+            ask_two_hold = asyncio.Event()
+            created_captures: list[FakeCaptureSource] = []
+            created_tts: list[FakeSpeechConsumer] = []
+
+            class _AskCapableEngine(FakeDecisionAndStreamEngine):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.reply_call_count = 0
+
+                async def stream(
+                    self, request: EngineRequest
+                ) -> AsyncIterator[EngineEvent]:
+                    self.stream_calls.append(request.tier)
+                    if request.tier == "utility":
+                        yield TextDelta(text="- 商店阶段")
+                        yield ReplyDone(
+                            result=ReplyResult(
+                                text="- 商店阶段",
+                                model="fake-helium-utility",
+                                ttft_s=0.05,
+                                total_s=0.1,
+                                input_tokens=500,
+                                output_tokens=20,
+                                reasoning_tokens=0,
+                            )
+                        )
+                        return
+
+                    self.reply_call_count += 1
+                    call_index = self.reply_call_count
+                    if call_index == 1:
+                        # Proactive reply that gets preempted by user ask #1.
+                        yield TextDelta(text="先看看这波")
+                        first_proactive_delta.set()
+                        await proactive_hold.wait()
+                    elif call_index == 2:
+                        # User ask #1 while RUNNING.
+                        chunks = ("优先买", "蓝鸟很赚！")
+                        for chunk in chunks:
+                            yield TextDelta(text=chunk)
+                        yield ReplyDone(
+                            result=ReplyResult(
+                                text="".join(chunks),
+                                model=f"fake-{request.tier}",
+                                ttft_s=0.06,
+                                total_s=0.14,
+                                input_tokens=900,
+                                output_tokens=16,
+                                reasoning_tokens=0,
+                            )
+                        )
+                        return
+                    elif call_index == 3:
+                        # User ask #2 while PAUSED.
+                        yield TextDelta(text="暂停时也看得很清楚。")
+                        yield ReplyDone(
+                            result=ReplyResult(
+                                text="暂停时也看得很清楚。",
+                                model=f"fake-{request.tier}",
+                                ttft_s=0.05,
+                                total_s=0.11,
+                                input_tokens=920,
+                                output_tokens=18,
+                                reasoning_tokens=0,
+                            )
+                        )
+                        return
+                    else:
+                        # User ask #3 cancelled mid-stream via /api/session/cancel.
+                        yield TextDelta(text="正在思考")
+                        ask_two_delta.set()
+                        await ask_two_hold.wait()
+
+            def capture_factory(config: CaptureConfig) -> FakeCaptureSource:
+                capture = FakeCaptureSource(config)
+                created_captures.append(capture)
+                return capture
+
+            def tts_factory(
+                settings: Settings,
+                *,
+                voice: str | None = None,
+                speed: float | None = None,
+                on_error: Any = None,
+            ) -> FakeSpeechConsumer:
+                del settings, on_error
+                consumer = FakeSpeechConsumer(
+                    voice=voice,
+                    speed=speed,
+                    speaking_when_interrupted=True,
+                )
+                created_tts.append(consumer)
+                return consumer
+
+            controller = SessionController(
+                settings_loader=_make_test_settings,
+                capture_factory=capture_factory,
+                engine_factory=lambda _: _AskCapableEngine(),
+                tts_consumer_factory=tts_factory,
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            transport = httpx2.ASGITransport(app=application)
+
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                # 1. Asking while IDLE returns 409 Conflict; invalid payloads return 422.
+                idle_ask = await client.post(
+                    "/api/session/ask",
+                    json={"text": "现在买啥？"},
+                )
+                self.assertEqual(idle_ask.status_code, 409)
+
+                for bad_body in (
+                    {"text": "   "},
+                    {"text": "x" * 501},
+                    {"text": "看图", "tier": "utility"},
+                    {"text": "看图", "extra_field": True},
+                ):
+                    bad_response = await client.post("/api/session/ask", json=bad_body)
+                    self.assertEqual(
+                        bad_response.status_code, 422, msg=f"bad_body={bad_body!r}"
+                    )
+
+                # Connect persistent SSE stream before starting.
+                sse_task = asyncio.create_task(client.get("/api/events"))
+                while controller.subscribers_count < 1:
+                    await asyncio.sleep(0.01)
+
+                start_response = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "The Bazaar",
+                        "interval_seconds": 60.0,
+                        "enable_motion_gate": False,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(start_response.status_code, 200)
+
+                # Wait until proactive reply #1 is mid-stream, then preempt with ask #1.
+                await asyncio.wait_for(first_proactive_delta.wait(), timeout=2.0)
+                created_captures[0].push_frame(2)
+                ask_1 = await client.post(
+                    "/api/session/ask",
+                    json={"text": "买蓝鸟还是刷新？", "tier": "strong"},
+                )
+                self.assertEqual(ask_1.status_code, 200)
+                ask_1_json = ask_1.json()
+                self.assertEqual(ask_1_json["question_id"], 1)
+                self.assertEqual(ask_1_json["frame_sequence"], 2)
+                self.assertEqual(ask_1_json["tier"], "strong")
+                self.assertFalse(ask_1_json["cancelled"])
+                self.assertEqual(ask_1_json["text"], "优先买蓝鸟很赚！")
+                self.assertEqual(ask_1_json["model"], "fake-strong")
+                self.assertIn("user_ask", created_tts[0].interrupt_reasons)
+
+                # Pause the session and verify ask #2 succeeds while PAUSED.
+                pause_response = await client.post("/api/session/pause")
+                self.assertEqual(pause_response.status_code, 200)
+                created_captures[0].push_frame(3)
+                ask_2 = await client.post(
+                    "/api/session/ask",
+                    json={"text": "暂停下帮我看看棋盘", "tier": "medium"},
+                )
+                self.assertEqual(ask_2.status_code, 200)
+                self.assertEqual(ask_2.json()["question_id"], 2)
+                self.assertEqual(ask_2.json()["text"], "暂停时也看得很清楚。")
+
+                # Start ask #3 and cancel it mid-stream via POST /api/session/cancel.
+                ask_3_task = asyncio.create_task(
+                    client.post(
+                        "/api/session/ask",
+                        json={"text": "这个问题会被打断", "tier": "fast"},
+                    )
+                )
+                await asyncio.wait_for(ask_two_delta.wait(), timeout=2.0)
+                cancel_res = await client.post("/api/session/cancel")
+                self.assertEqual(cancel_res.status_code, 200)
+                self.assertTrue(cancel_res.json()["reply_cancelled"])
+                ask_3 = await asyncio.wait_for(ask_3_task, timeout=2.0)
+                self.assertEqual(ask_3.status_code, 200)
+                self.assertTrue(ask_3.json()["cancelled"])
+                self.assertEqual(ask_3.json()["text"], "")
+
+                # Verify GET /api/session snapshot restores full chat_history and clean recent_turns.
+                session_snapshot = (await client.get("/api/session")).json()
+                recent_turns = session_snapshot["session"]["recent_turns"]
+                self.assertEqual(
+                    recent_turns,
+                    [
+                        {"role": "user", "text": "买蓝鸟还是刷新？"},
+                        {"role": "assistant", "text": "优先买蓝鸟很赚！"},
+                        {"role": "user", "text": "暂停下帮我看看棋盘"},
+                        {"role": "assistant", "text": "暂停时也看得很清楚。"},
+                    ],
+                )
+                chat_history = session_snapshot["chat_history"]
+                self.assertEqual(
+                    [(item["item_id"], item["kind"], item.get("status")) for item in chat_history],
+                    [
+                        ("r-1", "assistant", "cancelled"),
+                        ("q-1", "user", None),
+                        ("r-2", "assistant", "completed"),
+                        ("q-2", "user", None),
+                        ("r-3", "assistant", "completed"),
+                        ("q-3", "user", None),
+                        ("r-4", "assistant", "cancelled"),
+                    ],
+                )
+                self.assertEqual(chat_history[0]["text"], "先看看这波")
+                self.assertEqual(chat_history[2]["origin"], "user_ask")
+                self.assertEqual(chat_history[2]["question_id"], 1)
+                self.assertEqual(chat_history[6]["text"], "正在思考")
+
+                # Reconnecting SSE client receives chat_history inside its initial snapshot frame.
+                reconnect_stream = controller.subscribe_sse()
+                first_reconnect_frame = await asyncio.wait_for(
+                    reconnect_stream.__anext__(), timeout=1.0
+                )
+                await reconnect_stream.aclose()
+                reconnect_events, _ = _parse_sse_stream(first_reconnect_frame)
+                self.assertEqual(reconnect_events[0]["event"], "snapshot")
+                self.assertEqual(
+                    len(reconnect_events[0]["data"]["payload"]["chat_history"]),
+                    len(chat_history),
+                )
+
+                await controller.shutdown()
+                sse_response = await asyncio.wait_for(sse_task, timeout=3.0)
+
+            events, _ = _parse_sse_stream(sse_response.text)
+            relevant = [
+                (item["event"], item["data"]["payload"])
+                for item in events
+                if item["event"]
+                in (
+                    "reply_cancelled",
+                    "user_message",
+                    "reply_started",
+                    "reply_delta",
+                    "reply_completed",
+                )
+            ]
+            # First proactive reply cancelled -> user_message #1 -> reply_started (user_ask) -> deltas -> completed.
+            event_names = [name for name, _ in relevant]
+            cancel_index = event_names.index("reply_cancelled")
+            first_user_msg_index = event_names.index("user_message")
+            self.assertLess(cancel_index, first_user_msg_index)
+            self.assertEqual(
+                relevant[first_user_msg_index][1]["text"], "买蓝鸟还是刷新？"
+            )
+            ask_started_payload = next(
+                payload
+                for name, payload in relevant
+                if name == "reply_started" and payload["origin"] == "user_ask"
+            )
+            self.assertEqual(ask_started_payload["question_id"], 1)
+            ask_completed_payload = next(
+                payload
+                for name, payload in relevant
+                if name == "reply_completed" and payload["origin"] == "user_ask"
+            )
+            self.assertEqual(ask_completed_payload["question_id"], 1)
+            self.assertEqual(ask_completed_payload["text"], "优先买蓝鸟很赚！")
+
+    async def test_ask_no_frame_400_and_engine_error_502_redacts_secrets(self) -> None:
+        gemini_secret = "gem-ask-secret-12345"
+        created_captures: list[FakeCaptureSource] = []
+
+        class _FailingAskEngine(FakeDecisionAndStreamEngine):
+            async def stream(
+                self, request: EngineRequest
+            ) -> AsyncIterator[EngineEvent]:
+                del request
+                raise EngineError(f"Ask failed with key {gemini_secret}")
+                yield  # pragma: no cover
+
+        def capture_factory(config: CaptureConfig) -> FakeCaptureSource:
+            capture = FakeCaptureSource(config)
+            created_captures.append(capture)
+            return capture
+
+        controller = SessionController(
+            settings_loader=lambda: _make_test_settings(gemini_key=gemini_secret),
+            capture_factory=capture_factory,
+            engine_factory=lambda _: _FailingAskEngine(),
+        )
+        application = create_app(controller=controller)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=application),
+            base_url="http://testserver",
+        ) as client:
+            sse_task = asyncio.create_task(client.get("/api/events"))
+            while controller.subscribers_count < 1:
+                await asyncio.sleep(0.01)
+
+            start_res = await client.post(
+                "/api/session/start",
+                json={
+                    "window_name": "Dota 2",
+                    "interval_seconds": 60.0,
+                    "dry_run": True,
+                    "enable_tts": False,
+                    "enable_session_log": False,
+                },
+            )
+            self.assertEqual(start_res.status_code, 200)
+            await client.post("/api/session/pause")
+
+            # Frame unavailable -> 400 Bad Request.
+            created_captures[0]._frame = None
+            no_frame_res = await client.post(
+                "/api/session/ask",
+                json={"text": "现在能看图吗？"},
+            )
+            self.assertEqual(no_frame_res.status_code, 400)
+            self.assertIn("frame", no_frame_res.json()["detail"].lower())
+
+            # EngineError during ask -> 502 Bad Gateway with secrets redacted in HTTP & SSE.
+            created_captures[0].push_frame(9)
+            engine_err_res = await client.post(
+                "/api/session/ask",
+                json={"text": "触发上游错误"},
+            )
+            self.assertEqual(engine_err_res.status_code, 502)
+            detail_502 = engine_err_res.json()["detail"]
+            self.assertNotIn(gemini_secret, detail_502)
+            self.assertIn("[REDACTED]", detail_502)
+
+            await controller.shutdown()
+            sse_response = await asyncio.wait_for(sse_task, timeout=2.0)
+
+        self.assertNotIn(gemini_secret, sse_response.text)
+        events, _ = _parse_sse_stream(sse_response.text)
+        error_events = [item for item in events if item["event"] == "session_error"]
+        self.assertEqual(len(error_events), 1)
+        self.assertEqual(error_events[0]["data"]["payload"]["stage"], "user_ask")
+        self.assertIn("[REDACTED]", error_events[0]["data"]["payload"]["message"])
 
 
 if __name__ == "__main__":

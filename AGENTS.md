@@ -138,11 +138,35 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
-Still open, to be decided with the user when first needed: the frontend UI
-component libraries. Candidates found in research so far, none of them decided:
+Decided on 2026-12-22 for the frontend UI stack, web platform guidance
+boundaries, and browser support policy (Task 011):
 
-- UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
-  markdown, Motion for animation.
+- **Frontend UI stack:** `Vite` + `React 19` + `TypeScript` (managed with `npm`
+  in `frontend/`), `Tailwind CSS v4` (`@tailwindcss/vite`), `shadcn/ui`
+  (Radix UI primitives such as `@radix-ui/react-collapsible` + `lucide-react`
+  icons, with thin purpose-built chat components over our native JSON SSE
+  stream rather than `@ai-sdk/react` / `AI Elements` wrappers), `Streamdown`
+  (`streamdown/core` + `streamdown/styles.css`) for flicker-free streaming
+  Markdown, and `Motion` (`motion/react` using `LazyMotion` with
+  `domAnimation` + `AnimatePresence`) for mount/unmount and micro-animations.
+- **Library vs. `modern-web-guidance` boundaries (do not reinvent the wheel):**
+  - Stateful interactive primitives (collapsibles, overlays, menus, focus
+    management) and React component mount/unmount or layout animations belong to
+    `shadcn/ui` (Radix) and `Motion` (`LazyMotion` + `AnimatePresence`);
+    streaming Markdown belongs to `Streamdown`. Never replace mature React
+    libraries with experimental raw DOM APIs or hand-rolled DOM lifecycle /
+    unmount-delay glue code merely to reduce dependencies.
+  - Use `modern-web-guidance` strictly for React-lifecycle-orthogonal CSS
+    layout and theming properties (`field-sizing: content`, `color-scheme`,
+    `@container`, `scrollbar-color`), form & IME ergonomics (`<form>` +
+    `requestSubmit()`, IME-safe `Enter` handling, `:user-invalid`, disabling
+    spellcheck/autocorrect on identifier fields, flat Radio Pills for 2–5
+    mutually exclusive options), and accessibility (`role="toolbar"`,
+    `aria-pressed`, keeping `aria-live` off high-frequency status text).
+- **Browser Support Policy:** target modern desktop browsers on Windows 10/11
+  and Tauri v2 (`Edge WebView2`, evergreen Chromium). Rely on native graceful
+  degradation when adopting progressive-enhancement CSS features, without
+  bundling heavy legacy-browser JavaScript polyfills.
 
 Decided on 2026-12-22 for the frontend-to-backend protocol and FastAPI layer
 (Task 010):
@@ -193,11 +217,14 @@ pipeline:
   4-way `ChoiceAnswer.probabilities` consumed by cumulative L1 gating.
 - **4-tier generation models (`Tier = Literal["utility", "fast", "medium", "strong"]`):**
   - `utility` (match notes): `gemini-4-helium` (`minimal` thinking,
-    `max_output_tokens=1024`) — deliberately decoupled from `fast` (`--fast-model`)
-    so fast/open-source companion overrides never poison `current_state.md`.
+    `max_output_tokens=4096` raised from `1024` on 2026-12-23 after live 89-min
+    Dota 2 telemetry showed hidden thinking + output hitting 1024 on dense
+    teamfights, plus cooldown backoff on failure) — deliberately decoupled from
+    `fast` (`--fast-model`) so fast/open-source companion overrides never poison
+    `current_state.md`.
   - `fast` (`fast_companion`): pure emotional-value companion persona (0%
     instructions, 100% hype/comfort/teammate banter, 14–32 chars); defaults to
-    `gemini-3.5-flash` (`minimal`, `max_output_tokens=120`) and supports
+    `gemini-3.6-flash` (`minimal`, `max_output_tokens=120`) and supports
     swapping to OpenRouter VLMs (e.g. `qwen/qwen3-vl-235b-a22b-instruct`,
     `deepseek/deepseek-v4.1-flash`) via `--engine openrouter` or hybrid
     `--fast-model <vendor/model>` without editing `.env`.
@@ -253,28 +280,74 @@ the backend.
 
 ## Current status
 
-The FastAPI backend server runs with:
+The React + TypeScript narrow companion chat interface and FastAPI backend run
+together in development with:
 
     uv --directory backend run uvicorn app.main:app --reload
+    npm --prefix frontend run dev
 
-and exposes REST session lifecycle controls plus a persistent native JSON SSE
-event stream for external UI clients (Task 010):
+with frontend verification commands:
+
+    npm --prefix frontend test
+    npm --prefix frontend run build
+
+and backend full test suite:
+
+    uv --directory backend run python -m unittest discover -s tests
+
+`frontend/` (Task 011, `Vite 8` + `React 19` + `TypeScript` + `Tailwind CSS v4`
++ `@radix-ui/react-collapsible` + `Streamdown` + `Motion` `LazyMotion`):
+
+- `vite.config.ts`, `index.html`, `src/index.css`: dev proxy `/api -> http://127.0.0.1:8000`,
+  dark-first `<meta name="color-scheme">` + OKLCH tokens, Tailwind v4 +
+  `streamdown/styles.css` + `@source "../node_modules/streamdown/dist/*.js"`,
+  native `field-sizing: content`, `:user-invalid`, `@container`, and accessible
+  `scrollbar-color`.
+- `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/sessionReducer.ts`,
+  `src/hooks/useWatchSession.ts`: 1:1 TypeScript wire contracts for all 12 named
+  SSE events (`ALL_SSE_EVENT_TYPES`), typed `fetch` client (`VITE_API_BASE_URL`
+  ready for Task 013 Tauri, FastAPI string + 422 array `ApiClientError`), pure
+  deterministic reducer (`snapshot.chat_history` F5 hydration, `window_closed ->
+  started` cross-session reset, `activityPulse` separation), and persistent
+  `EventSource` hook with exponential backoff (`1s -> 10s`).
+- `src/components/` & `src/App.tsx`: `<LazyMotion features={domAnimation}>`
+  `max-w-xl @container` Claude Code-style narrow panel with `SessionHeader`
+  (`role="toolbar"`, `aria-pressed` Telemetry/Mute toggles), `MatchStateDrawer`
+  (Radix collapsible + `Streamdown`), `ConnectWindowCard` (privacy-safe explicit
+  `window_name`, `localStorage` recent 5 targets, flat Pacing `RadioPills`),
+  `ChatFeed` / `ChatMessageRow` (left-accent bubble-free `Streamdown` stream,
+  sticky auto-scroll), and `QuestionComposer` (flat Ask Tier pills, triple-guarded
+  Chinese IME `Enter`, persistent `■ 闭嘴` button, and window-level `Esc`).
+
+The FastAPI backend exposes REST session lifecycle controls, preemptive
+screenshot-grounded Q&A (`POST /api/session/ask`), and a persistent native JSON
+SSE event stream (Tasks 010 & 011):
 
 - `backend/app/events.py` (zero FastAPI imports): `OutboundSSEEvent` frozen
-  envelope, 1:1 serializers for all 9 `WatchSession` events (`serialize_session_event`
-  / `build_outbound_event_from_session_event`), uniform `build_controller_snapshot_payload`
-  (shared between `GET /api/session` and initial `snapshot` SSE frames across
-  idle and active states), `build_tts_status_payload`, and RFC/WHATWG-compliant
-  `format_sse_event` / `format_sse_keepalive`.
-- `backend/app/api.py`: Pydantic v2 `SessionStartRequest` (`extra="forbid"`,
-  exclusive `window_name` vs `window_hwnd`) and `MuteRequest`; server-lifetime
-  `SessionController` (injectable factories for offline tests, `asyncio.Lock`
-  lifecycle guard, cross-session persistent `asyncio.Queue` SSE fan-out across
-  `window_closed` and restarts, default-on `SpeechConsumer` with text-only
-  fallback and `SessionRecorder`, secret redaction on error mapping); and
-  `router = APIRouter(prefix="/api")` serving `GET /api/health`,
-  `GET /api/session`, `POST /api/session/{start,stop,pause,resume,cancel,mute}`,
-  and `GET /api/events`.
+  envelope, 1:1 serializers for all 10 `WatchSession` events (including
+  `UserQuestionEvent -> "user_message"` and `origin`/`question_id` on replies),
+  uniform `build_controller_snapshot_payload` (including structured
+  `chat_history` shared between `GET /api/session` and initial `snapshot` SSE
+  frames across idle and active states), `build_tts_status_payload`, and
+  RFC/WHATWG-compliant `format_sse_event` / `format_sse_keepalive`.
+- `backend/app/api/` package (split from monolithic `api.py` in Task 011 with
+  PEP 562 lazy route exports so importing `schemas` / `controller` never loads
+  FastAPI):
+  - `schemas.py` (zero FastAPI imports): Pydantic v2 `SessionStartRequest`
+    (`extra="forbid"`, exclusive `window_name` vs `window_hwnd`), `MuteRequest`,
+    and `SessionAskRequest` (`1..500` chars, `fast`/`medium`/`strong`).
+  - `controller.py` (zero FastAPI imports): server-lifetime `SessionController`
+    (injectable factories, `asyncio.Lock` lifecycle guard, bounded per-session
+    `chat_history` maxlen=100, cross-session persistent SSE fan-out across
+    `window_closed` and restarts, preemptive `ask()` interrupting trailing TTS
+    before calling `WatchSession.ask()`, default-on `SpeechConsumer` with
+    text-only fallback and `SessionRecorder`, secret redaction on both HTTP
+    errors and `session_error` SSE events).
+  - `routes.py` (only FastAPI submodule in `app/api/`): thin
+    `router = APIRouter(prefix="/api")` serving `GET /api/health`,
+    `GET /api/session`,
+    `POST /api/session/{start,stop,pause,resume,cancel,ask,mute}`, and
+    `GET /api/events`.
 - `backend/app/main.py`: `create_app(controller=None)` with FastAPI `lifespan`
   teardown (`await controller.shutdown()`), localhost-only `CORSMiddleware`, and
   default `app = create_app()`.
@@ -314,14 +387,15 @@ capture, run:
 repository root. `GEMINI_API_KEY`, `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`
 are all optional, so each provider runs without the others' keys (the module
 that needs a key checks for it when instantiated). Defaults match the
-2026-12-22 Task 009 decisions: `ENGINE=gemini` (also supports `openrouter` and
-`openai`), `GEMINI_MODEL=gemini-3.5-flash` (`fast` tier),
+2026-12-23 updates: `ENGINE=gemini` (also supports `openrouter` and
+`openai`), `GEMINI_MODEL=gemini-3.6-flash` (`fast` tier),
 `GEMINI_UTILITY_MODEL=gemini-4-helium` (`utility` notes tier),
 `GEMINI_MEDIUM_MODEL=gemini-4-helium` (`medium` tactical tier),
 `GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` macro coach tier),
 `GEMINI_DECISION_MODEL=gemini-decision-2`, `high` media resolution, OpenRouter
 VLM defaults (`qwen/qwen3-vl-30b-a3b-instruct` / `qwen/qwen3-vl-235b-a22b-instruct`,
-`OPENROUTER_REASONING_ENABLED=false`), and TTS defaults
+`OPENROUTER_REASONING_ENABLED=false`, caching models that reject `reasoning` so
+400 fallback never repeats), and TTS defaults
 (`bytedance-seed/seed-tts-3-0`, `multi_female_kailangjiejie_v3_uranus_bigtts`,
 `pcm`, speed `1.12`, no instructions).
 
@@ -503,15 +577,19 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   The Bazaar, and Non-Game Cute Dogs.
 
 Tasks 006 (2026-12-18), 007 (2026-12-21), 008 (2026-12-21), 009 (2026-12-22),
-and **Task 010** (pure-Python `events.py` outbound JSON event contracts & SSE
-wire framing, `SessionController` server-lifetime lifecycle manager with
-persistent cross-session `GET /api/events` SSE fan-out, default-on backend
-`SpeechConsumer` with text-only fallback & `SessionRecorder`, minimal REST
-control surface `/api/health`, `/api/session`, `/api/session/{start,stop,pause,resume,cancel,mute}`,
-FastAPI `lifespan` teardown & localhost-only CORS in `main.py`,
-`experiments/check_api_stream.py`, **197 automated unit/stress/smoke/ASGI tests
-passing** via `uv --directory backend run python -m unittest discover -s tests`,
-and live loopback `uvicorn` HTTP+SSE verification) are complete (2026-12-22).
-Next up is **Task 011** (React + TypeScript chat interface + interrupt & ask).
+010 (2026-12-22), and **Task 011** (preemptive `WatchSession.ask()` with
+`ReplyOrigin` / `UserQuestionEvent` / turn-level `_reply_turn_lock`,
+`backend/app/api/` package split with PEP 562 lazy FastAPI route loading,
+`POST /api/session/ask` + `"user_message"` SSE + `snapshot.chat_history` F5
+hydration, full `frontend/` React 19 + TypeScript + Tailwind v4 + Radix +
+Streamdown + Motion narrow chat panel, post-playtest fixes raising
+`STATE_UPDATE_MAX_OUTPUT_TOKENS` to `4096` with failure cooldown backoff,
+`gemini-3.6-flash` default, and OpenRouter reasoning-rejection cache, **205
+backend tests + 11 frontend Vitest tests + clean `tsc -b && vite build`**, and
+an 89.1-minute live Dota 2 browser + speaker playtest with 4/4 live Q&A turns
+and 195 zero-error TTS sentences) are complete (2026-12-23).
+Next up is **Task 012** (outer Interactive Agent + Match Bootstrap / on-demand
+OCR) or **Task 013** (Tauri v2 standalone desktop window + global hotkeys, if
+prioritized earlier).
 The remaining steps are in `tasks/roadmap.md`. Record further decisions here as
 they are made.

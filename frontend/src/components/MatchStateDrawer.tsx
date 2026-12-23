@@ -1,0 +1,129 @@
+import { BrainCircuit, ChevronDown } from "lucide-react";
+import { useState } from "react";
+import { Streamdown } from "streamdown/core";
+import { cn } from "../lib/cn";
+import type { MatchStatePayload } from "../types/events";
+import { Badge } from "./ui/badge";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "./ui/collapsible";
+
+export interface MatchStateDrawerProps {
+  matchState: MatchStatePayload | null;
+  notesMarkdown: string;
+  lastStateUpdateFrame: number | null;
+}
+
+function formatFieldValue(value: unknown): string {
+  if (typeof value === "boolean") {
+    return value ? "是" : "否";
+  }
+  if (value === null || value === undefined) {
+    return "未知";
+  }
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+export function MatchStateDrawer({
+  matchState,
+  notesMarkdown,
+  lastStateUpdateFrame,
+}: MatchStateDrawerProps) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const structuredEntries = matchState
+    ? Object.entries(matchState.structured_fields)
+    : [];
+  const hasNotes = notesMarkdown.trim().length > 0;
+  const statusSummary =
+    lastStateUpdateFrame !== null
+      ? `更新于 #${lastStateUpdateFrame}`
+      : hasNotes
+        ? "已载入记忆"
+        : "等待首轮提取";
+
+  return (
+    <Collapsible
+      open={isOpen}
+      onOpenChange={setIsOpen}
+      className="shrink-0 border-b border-border bg-card/45"
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <BrainCircuit
+              className="h-3.5 w-3.5 shrink-0 text-primary/85"
+              aria-hidden="true"
+            />
+            <span className="font-medium text-foreground/90">局势记忆</span>
+            <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              · {statusSummary}
+            </span>
+          </span>
+
+          <span className="flex shrink-0 items-center gap-1.5">
+            {structuredEntries.length > 0 ? (
+              <Badge variant="muted" className="font-mono text-[10px]">
+                {structuredEntries.length} 字段
+              </Badge>
+            ) : null}
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 transition-transform duration-150",
+                isOpen && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+      </CollapsibleTrigger>
+
+      <CollapsibleContent className="border-t border-border/70 bg-background/70 px-3 py-2.5">
+        {structuredEntries.length > 0 ? (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {structuredEntries.map(([fieldName, fieldRecord]) => (
+              <Badge
+                key={fieldName}
+                variant="default"
+                className="font-mono text-[11px] font-normal"
+                title={`来源: ${fieldRecord.source} | 帧 #${fieldRecord.frame_sequence}`}
+              >
+                <span className="text-muted-foreground">
+                  {fieldRecord.label}:
+                </span>
+                <span className="font-medium text-foreground">
+                  {formatFieldValue(fieldRecord.value)}
+                </span>
+                <span className="text-[10px] text-muted-foreground">
+                  [{fieldRecord.source}]
+                </span>
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+
+        {hasNotes ? (
+          <div className="prose-chat text-xs text-foreground/90">
+            <Streamdown>{notesMarkdown}</Streamdown>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            尚未生成低频局势笔记，进入对局后会自动刷新。
+          </p>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}

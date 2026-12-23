@@ -30,6 +30,7 @@ from app.session.types import (
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyOrigin,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -39,6 +40,7 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    UserQuestionEvent,
 )
 from app.state import atomic_write_text
 
@@ -181,6 +183,7 @@ class SessionRecorder:
 
         self._decisions_by_frame: dict[int, dict[str, Any]] = {}
         self._active_reply_starts: dict[int, dict[str, Any]] = {}
+        self._questions: list[dict[str, Any]] = []
         self._replies: list[dict[str, Any]] = []
         self._cancelled_replies: list[dict[str, Any]] = []
         self._state_updates: list[dict[str, Any]] = []
@@ -290,11 +293,29 @@ class SessionRecorder:
             if self._decisions_since_flush >= self._periodic_decision_flush:
                 should_flush = True
 
+        elif isinstance(event, UserQuestionEvent):
+            question_entry: dict[str, Any] = {
+                "type": "user_question",
+                "question_id": event.question_id,
+                "timestamp_iso": _iso_from_epoch(event.timestamp_epoch),
+                "elapsed_seconds": self._elapsed_session_seconds(
+                    event.timestamp_epoch
+                ),
+                "text": event.text,
+                "tier": event.tier,
+                "frame_sequence": event.frame_sequence,
+            }
+            self._questions.append(question_entry)
+            self._timeline.append(question_entry)
+            should_flush = True
+
         elif isinstance(event, ReplyStartedEvent):
             self._active_reply_starts[event.reply_id] = {
                 "started_at_epoch": event.timestamp_epoch,
                 "started_at_iso": _iso_from_epoch(event.timestamp_epoch),
                 "frame_sequence": event.frame_sequence,
+                "origin": event.origin.value,
+                "question_id": event.question_id,
                 "route": event.route.value,
                 "tier": event.tier,
                 "scene_age_at_start_seconds": event.scene_age_at_start_seconds,
@@ -304,7 +325,11 @@ class SessionRecorder:
 
         elif isinstance(event, ReplyCompletedEvent):
             start_info = self._active_reply_starts.pop(event.reply_id, {})
-            trigger_decision = self._decisions_by_frame.get(event.frame_sequence)
+            trigger_decision = (
+                self._decisions_by_frame.get(event.frame_sequence)
+                if event.origin is ReplyOrigin.PROACTIVE
+                else None
+            )
             result = event.result
             self._spoken_routes[event.route.value] += 1
             if event.context_notes_markdown:
@@ -317,6 +342,8 @@ class SessionRecorder:
             )
             reply_entry: dict[str, Any] = {
                 "reply_id": event.reply_id,
+                "origin": event.origin.value,
+                "question_id": event.question_id,
                 "timestamp_iso": _iso_from_epoch(event.timestamp_epoch),
                 "elapsed_seconds": self._elapsed_session_seconds(
                     event.timestamp_epoch
@@ -387,6 +414,8 @@ class SessionRecorder:
             cancelled_entry = {
                 "type": "reply_cancelled",
                 "reply_id": event.reply_id,
+                "origin": start_info.get("origin"),
+                "question_id": start_info.get("question_id"),
                 "timestamp_iso": _iso_from_epoch(event.timestamp_epoch),
                 "elapsed_seconds": self._elapsed_session_seconds(
                     event.timestamp_epoch
@@ -520,6 +549,7 @@ class SessionRecorder:
             "raw_decision_routes": dict(self._raw_routes),
             "effective_post_l1_routes": dict(self._effective_routes),
             "l1_route_reasons": dict(self._route_reasons),
+            "questions_asked": len(self._questions),
             "replies_completed": len(self._replies),
             "replies_by_route": dict(self._spoken_routes),
             "replies_cancelled": len(self._cancelled_replies),
@@ -574,6 +604,7 @@ class SessionRecorder:
                 "notes_markdown": self._latest_notes_markdown,
                 "match_state": self._latest_match_state,
             },
+            "questions": list(self._questions),
             "replies": list(self._replies),
             "state_updates": list(self._state_updates),
             "errors": list(self._errors),

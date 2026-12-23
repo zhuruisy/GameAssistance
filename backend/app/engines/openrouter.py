@@ -143,6 +143,7 @@ class OpenRouterEngine:
         self.medium_model = medium_model
         self.strong_model = strong_model
         self.reasoning_enabled = reasoning_enabled
+        self._models_without_reasoning: set[str] = set()
         self._endpoint_url = endpoint_url
         self._owns_client = http_client is None
         self._http_client = (
@@ -190,7 +191,7 @@ class OpenRouterEngine:
             "Accept": "text/event-stream",
         }
 
-        include_reasoning_field = True
+        include_reasoning_field = model not in self._models_without_reasoning
         for attempt in range(2):
             payload: dict[str, Any] = {
                 "model": model,
@@ -233,6 +234,7 @@ class OpenRouterEngine:
                             and include_reasoning_field
                             and "reasoning" in detail.lower()
                         ):
+                            self._models_without_reasoning.add(model)
                             include_reasoning_field = False
                             continue
                         raise EngineError(

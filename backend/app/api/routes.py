@@ -1,0 +1,171 @@
+"""Thin FastAPI router adapting HTTP/SSE requests onto ``SessionController``.
+
+Together with ``app.main``, this is the only module in the backend that imports
+FastAPI. Request validation schemas live in ``app.api.schemas`` and session
+orchestration lives in ``app.api.controller``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+
+from app.api.controller import SessionConflictError, SessionController
+from app.api.schemas import MuteRequest, SessionAskRequest, SessionStartRequest
+from app.capture import CaptureError
+from app.engines import EngineError
+
+
+def get_session_controller(request: Request) -> SessionController:
+    """FastAPI dependency returning the app's ``SessionController`` instance."""
+    controller = getattr(request.app.state, "session_controller", None)
+    if not isinstance(controller, SessionController):
+        raise RuntimeError("SessionController is not attached to app.state.")
+    return controller
+
+
+router = APIRouter(prefix="/api")
+
+
+@router.get("/health")
+async def get_health(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Lightweight server liveness and current session state summary."""
+    return controller.health_payload()
+
+
+@router.get("/session")
+async def get_session(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Return the current uniform session, match-state, and TTS snapshot."""
+    return controller.snapshot_payload()
+
+
+@router.post("/session/start")
+async def start_session(
+    request_body: SessionStartRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Start watching the requested game window."""
+    try:
+        return await controller.start(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except (CaptureError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+    except EngineError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/session/stop")
+async def stop_session(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Stop the active session if any (idempotent)."""
+    return await controller.stop(reason="user_stop")
+
+
+@router.post("/session/pause")
+async def pause_session(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Pause Watch Loop ticks and interrupt trailing TTS audio."""
+    try:
+        return await controller.pause()
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/session/resume")
+async def resume_session(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Resume a paused Watch Loop session."""
+    try:
+        return await controller.resume()
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/session/cancel")
+async def cancel_reply(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, bool]:
+    """Cancel any in-flight model reply and interrupt trailing TTS playback."""
+    return await controller.cancel()
+
+
+@router.post("/session/ask")
+async def ask_question(
+    request_body: SessionAskRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Interrupt any ongoing speech and answer a user question with the live frame."""
+    try:
+        return await controller.ask(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except (CaptureError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+    except (EngineError, TimeoutError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/session/mute")
+async def mute_tts(
+    request_body: MuteRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Toggle or set TTS mute state and broadcast ``tts_status`` to SSE clients."""
+    requested_muted = request_body.muted if request_body is not None else None
+    return await controller.mute(muted=requested_muted)
+
+
+@router.get("/events")
+async def stream_events(
+    controller: SessionController = Depends(get_session_controller),
+) -> StreamingResponse:
+    """Persistent native JSON Server-Sent Events (SSE) stream."""
+    return StreamingResponse(
+        controller.subscribe_sse(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+__all__ = [
+    "get_session_controller",
+    "router",
+]

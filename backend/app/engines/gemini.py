@@ -10,7 +10,7 @@ Two surfaces are exposed on ``GeminiEngine``:
 - ``stream(request)`` implements the provider-agnostic async ``Engine``
   protocol over ``generate_content_stream`` (``v1``), routing across 4 tiers:
   ``"utility"`` -> ``gemini-4-helium`` (``minimal`` thinking for accurate,
-  non-hallucinating match notes), ``"fast"`` -> ``gemini-3.5-flash``
+  non-hallucinating match notes), ``"fast"`` -> ``gemini-3.6-flash``
   (``minimal`` / 0 thinking for fast emotional companion reactions),
   ``"medium"`` -> ``gemini-4-helium`` (``low`` thinking for in-game tactical
   suggestions), and ``"strong"`` -> ``gemini-4-neon`` (``low`` thinking for
@@ -197,7 +197,7 @@ class GeminiEngine:
         self,
         api_key: str,
         *,
-        fast_model: str = "gemini-3.5-flash",
+        fast_model: str = "gemini-3.6-flash",
         utility_model: str | None = "gemini-4-helium",
         medium_model: str = "gemini-4-helium",
         strong_model: str = "gemini-4-neon",

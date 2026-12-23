@@ -1,0 +1,234 @@
+import type {
+  CancelResponsePayload,
+  ControllerSnapshotPayload,
+  HealthResponsePayload,
+  MuteRequestPayload,
+  SessionAskRequestPayload,
+  SessionAskResponsePayload,
+  SessionStartRequestPayload,
+  TTSStatusPayload,
+} from "../types/events";
+
+export interface ApiRequestOptions {
+  apiBaseUrl?: string;
+  signal?: AbortSignal;
+  fetchImplementation?: typeof fetch;
+}
+
+export class ApiClientError extends Error {
+  readonly statusCode: number;
+  readonly detail: string;
+  readonly responsePayload: unknown;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    detail: string,
+    responsePayload: unknown = null,
+  ) {
+    super(message);
+    this.name = "ApiClientError";
+    this.statusCode = statusCode;
+    this.detail = detail;
+    this.responsePayload = responsePayload;
+  }
+}
+
+export function getConfiguredApiBaseUrl(overrideBaseUrl?: string): string {
+  const rawBaseUrl =
+    overrideBaseUrl !== undefined
+      ? overrideBaseUrl
+      : (import.meta.env.VITE_API_BASE_URL ?? "");
+  return rawBaseUrl.trim().replace(/\/+$/, "");
+}
+
+export function resolveApiUrl(path: string, apiBaseUrl?: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const resolvedBaseUrl = getConfiguredApiBaseUrl(apiBaseUrl);
+  return resolvedBaseUrl ? `${resolvedBaseUrl}${normalizedPath}` : normalizedPath;
+}
+
+function extractFastApiErrorDetail(payload: unknown, fallbackMessage: string): string {
+  if (payload && typeof payload === "object" && "detail" in payload) {
+    const detail = (payload as { detail?: unknown }).detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail.trim();
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const formattedItems = detail
+        .map((entry) => {
+          if (typeof entry === "string") {
+            return entry;
+          }
+          if (entry && typeof entry === "object") {
+            const record = entry as { loc?: unknown; msg?: unknown };
+            const fieldPath = Array.isArray(record.loc)
+              ? record.loc.filter((part) => part !== "body").join(".")
+              : "";
+            const message = typeof record.msg === "string" ? record.msg : "";
+            if (fieldPath && message) {
+              return `${fieldPath}: ${message}`;
+            }
+            if (message) {
+              return message;
+            }
+          }
+          return null;
+        })
+        .filter((item): item is string => Boolean(item));
+      if (formattedItems.length > 0) {
+        return formattedItems.join("；");
+      }
+    }
+  }
+  return fallbackMessage;
+}
+
+async function requestJson<TResponse>(
+  path: string,
+  method: "GET" | "POST",
+  body?: unknown,
+  options: ApiRequestOptions = {},
+): Promise<TResponse> {
+  const fetchFunction = options.fetchImplementation ?? globalThis.fetch;
+  const targetUrl = resolveApiUrl(path, options.apiBaseUrl);
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    serializedBody = JSON.stringify(body);
+  }
+
+  let response: Response;
+  try {
+    response = await fetchFunction(targetUrl, {
+      method,
+      headers,
+      body: serializedBody,
+      signal: options.signal,
+    });
+  } catch (networkError) {
+    const fallbackMessage =
+      networkError instanceof Error && networkError.message
+        ? networkError.message
+        : "无法连接到后端服务";
+    throw new ApiClientError(fallbackMessage, 0, fallbackMessage, null);
+  }
+
+  const rawText = await response.text();
+  let parsedPayload: unknown = null;
+  if (rawText.trim()) {
+    try {
+      parsedPayload = JSON.parse(rawText);
+    } catch {
+      parsedPayload = rawText;
+    }
+  }
+
+  if (!response.ok) {
+    const fallbackMessage = `请求失败 (HTTP ${response.status})`;
+    const detail = extractFastApiErrorDetail(parsedPayload, fallbackMessage);
+    throw new ApiClientError(detail, response.status, detail, parsedPayload);
+  }
+
+  return parsedPayload as TResponse;
+}
+
+export function fetchHealth(
+  options?: ApiRequestOptions,
+): Promise<HealthResponsePayload> {
+  return requestJson<HealthResponsePayload>("/api/health", "GET", undefined, options);
+}
+
+export function fetchSessionSnapshot(
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session",
+    "GET",
+    undefined,
+    options,
+  );
+}
+
+export function startSession(
+  requestBody: SessionStartRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session/start",
+    "POST",
+    requestBody,
+    options,
+  );
+}
+
+export function stopSession(
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session/stop",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function pauseSession(
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session/pause",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function resumeSession(
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session/resume",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function cancelReply(
+  options?: ApiRequestOptions,
+): Promise<CancelResponsePayload> {
+  return requestJson<CancelResponsePayload>(
+    "/api/session/cancel",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function setMute(
+  requestBody?: MuteRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<TTSStatusPayload> {
+  return requestJson<TTSStatusPayload>(
+    "/api/session/mute",
+    "POST",
+    requestBody,
+    options,
+  );
+}
+
+export function askQuestion(
+  requestBody: SessionAskRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<SessionAskResponsePayload> {
+  return requestJson<SessionAskResponsePayload>(
+    "/api/session/ask",
+    "POST",
+    requestBody,
+    options,
+  );
+}

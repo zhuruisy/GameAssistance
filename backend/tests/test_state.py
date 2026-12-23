@@ -645,7 +645,7 @@ class TestEngineFourTierMapping(unittest.TestCase):
         )
         self.assertEqual(
             engine._config_for_tier("fast"),
-            ("gemini-3.5-flash", "high", "minimal"),
+            ("gemini-3.6-flash", "high", "minimal"),
         )
         self.assertEqual(
             engine._config_for_tier("medium"),
@@ -657,7 +657,7 @@ class TestEngineFourTierMapping(unittest.TestCase):
         )
 
         # Thinking defaults and fallbacks stay accurate across families.
-        self.assertEqual(default_thinking_for("gemini-3.5-flash"), "minimal")
+        self.assertEqual(default_thinking_for("gemini-3.6-flash"), "minimal")
         self.assertEqual(default_thinking_for("gemini-4-helium"), "low")
         self.assertEqual(minimal_thinking_for("gemini-4-helium"), "minimal")
         self.assertEqual(minimal_thinking_for("gemini-3.5-flash-lite"), "minimal")

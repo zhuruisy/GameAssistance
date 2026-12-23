@@ -27,6 +27,7 @@ from app.session.types import (
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyOrigin,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionErrorEvent,
@@ -35,6 +36,7 @@ from app.session.types import (
     SessionStatusEvent,
     StateUpdatedEvent,
     TickSkippedEvent,
+    UserQuestionEvent,
 )
 from app.state import MatchState, PacingMode, StateSource
 from app.tts.base import TTSConfig, TTSStats
@@ -238,7 +240,7 @@ class TestSessionEventSerialization(unittest.TestCase):
         self.assertEqual(payload["input_tokens"], 1120)
         self.assertEqual(payload["output_tokens"], 95)
 
-        # 5. ReplyStartedEvent
+        # 5. ReplyStartedEvent (proactive default and user_ask override)
         event_type, timestamp_epoch, payload = serialize_session_event(
             ReplyStartedEvent(
                 reply_id=4,
@@ -256,6 +258,8 @@ class TestSessionEventSerialization(unittest.TestCase):
             payload,
             {
                 "reply_id": 4,
+                "origin": "proactive",
+                "question_id": None,
                 "route": "strong_advice",
                 "tier": "strong",
                 "frame_sequence": 21,
@@ -264,6 +268,43 @@ class TestSessionEventSerialization(unittest.TestCase):
                 "used_video_escalation": True,
             },
         )
+
+        # 5b. UserQuestionEvent -> user_message
+        event_type, timestamp_epoch, payload = serialize_session_event(
+            UserQuestionEvent(
+                question_id=7,
+                text="先出 BKB 还是分身？",
+                tier="strong",
+                frame_sequence=21,
+                timestamp_epoch=base_epoch + 4.2,
+            )
+        )
+        self.assertEqual(event_type, "user_message")
+        self.assertIn(event_type, KNOWN_SSE_EVENT_TYPES)
+        self.assertEqual(
+            payload,
+            {
+                "question_id": 7,
+                "text": "先出 BKB 还是分身？",
+                "tier": "strong",
+                "frame_sequence": 21,
+            },
+        )
+
+        # User-ask ReplyStartedEvent carries origin & question_id
+        _, _, ask_started_payload = serialize_session_event(
+            ReplyStartedEvent(
+                reply_id=6,
+                route=ModelRoute.STRONG_ADVICE,
+                tier="strong",
+                frame_sequence=21,
+                timestamp_epoch=base_epoch + 4.3,
+                origin=ReplyOrigin.USER_ASK,
+                question_id=7,
+            )
+        )
+        self.assertEqual(ask_started_payload["origin"], "user_ask")
+        self.assertEqual(ask_started_payload["question_id"], 7)
 
         # 6. ReplyTextDeltaEvent (explicit and default now_epoch)
         event_type, timestamp_epoch, payload = serialize_session_event(
@@ -299,6 +340,8 @@ class TestSessionEventSerialization(unittest.TestCase):
         )
         self.assertEqual(event_type, "reply_completed")
         self.assertEqual(payload["reply_id"], 4)
+        self.assertEqual(payload["origin"], "proactive")
+        self.assertIsNone(payload["question_id"])
         self.assertEqual(payload["route"], "tactical_advice")
         self.assertEqual(payload["tier"], "medium")
         self.assertEqual(payload["model"], "gemini-4-helium")
@@ -479,6 +522,7 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
         self.assertEqual(idle_payload["last_event_id"], 7)
         self.assertFalse(idle_payload["tts"]["enabled"])
         self.assertEqual(idle_payload["tts"]["status_reason"], "idle")
+        self.assertEqual(idle_payload["chat_history"], [])
 
         match_state = MatchState(game_slug="The Bazaar")
         match_state.set_field(
@@ -536,10 +580,22 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
             ),
             subscribers_count=1,
             last_event_id=42,
+            chat_history=(
+                {
+                    "item_id": "q-1",
+                    "kind": "user",
+                    "question_id": 1,
+                    "text": "蓝鸟值得拿吗？",
+                    "tier": "medium",
+                    "frame_sequence": 10,
+                },
+            ),
         )
 
         # Identical top-level contract keys across idle and active states.
         self.assertEqual(set(idle_payload.keys()), set(active_payload.keys()))
+        self.assertEqual(len(active_payload["chat_history"]), 1)
+        self.assertEqual(active_payload["chat_history"][0]["item_id"], "q-1")
         self.assertTrue(active_payload["active"])
         self.assertEqual(active_payload["status"], "paused")
         self.assertEqual(active_payload["session_id"], 3)
