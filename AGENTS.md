@@ -138,14 +138,31 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
-Still open, to be decided with the user when each is first needed: the UI
-component libraries, and the protocol between frontend and backend. Candidates
-found in research so far, none of them decided:
+Still open, to be decided with the user when first needed: the frontend UI
+component libraries. Candidates found in research so far, none of them decided:
 
 - UI: Tailwind CSS with shadcn/ui and AI Elements, Streamdown for streaming
   markdown, Motion for animation.
-- Frontend-to-backend streaming: the Vercel AI SDK stream protocol over SSE,
-  or AG-UI.
+
+Decided on 2026-12-22 for the frontend-to-backend protocol and FastAPI layer
+(Task 010):
+
+- **Native JSON SSE (`text/event-stream`):** external UI clients subscribe to a
+  single persistent `GET /api/events` endpoint (no Vercel AI SDK wire adapter or
+  AG-UI wrapper; React UI in Task 011 can still freely use `shadcn/ui`,
+  `AI Elements`, `Streamdown`, and `Motion`). Outbound events share one envelope
+  (`event_id`, `event_type`, `timestamp_epoch`, `timestamp_iso`, `payload`)
+  framed as single-line UTF-8 JSON with `allow_nan=False` and 15 s
+  `: keepalive\n\n` comments.
+- **Backend-owned local TTS by default:** FastAPI sessions reuse Task 008's
+  `SpeechConsumer` + Windows WASAPI Shared local playback by default, degrading
+  cleanly to text-only if `OPENROUTER_API_KEY` or audio hardware is absent, and
+  exposing remote `POST /api/session/mute` (broadcasting `tts_status` SSE to
+  all connected clients) and unified `POST /api/session/cancel`.
+- **Privacy & local-only surface:** no open-window enumeration endpoint (callers
+  supply `window_name` or `window_hwnd` explicitly); CORS restricted via regex
+  to `http://localhost:*`, `http://127.0.0.1:*`, and `tauri://localhost`; API
+  keys are scrubbed from error responses before returning HTTP 400/502.
 
 Decided on 2026-11-28 for the first version:
 
@@ -165,26 +182,39 @@ Decided on 2026-11-28 for the first version:
   looks at the game on a timer and comments on its own. Answering the user's
   questions comes after that.
 
-Decided on 2026-12-02 and updated on 2026-12-18 for the Gemini pipeline (exact
-state schema and decision questions are still open):
+Decided on 2026-12-02 and updated on 2026-12-18 / 2026-12-22 for the 4-tier
+pipeline:
 
 - **Decision / routing model:** `gemini-decision-2` (upgraded from
   `gemini-decision-1` on 2026-12-18: same $0.10/1M input & 0 output tokens,
   ~8% fewer input tokens, faster average latency ~537 ms, sharper calibration
   on A/B state switches and desktop-overlay suppression) via the Gemini
-  Decisions API (`v1beta`, `client.decisions.create`).
-- **Main generation models:** `gemini-4-helium` for everyday / companion tasks
-  (upgraded from `gemini-4-hydrogen` on 2026-12-18: same $1.50/$7.50 pricing,
-  2–5× lower latency, supports `minimal`..`xhigh`, defaults to `low` with
-  `media_resolution="high"` for Neon-grade visual detail in ~1.9–4.8 s), and
-  `gemini-4-neon` for complex analysis / advice (`media_resolution="high"` or
-  `"ultra_high"`).
+  Decisions API (`v1beta`, `client.decisions.create`), returning calibrated
+  4-way `ChoiceAnswer.probabilities` consumed by cumulative L1 gating.
+- **4-tier generation models (`Tier = Literal["utility", "fast", "medium", "strong"]`):**
+  - `utility` (match notes): `gemini-4-helium` (`minimal` thinking,
+    `max_output_tokens=1024`) — deliberately decoupled from `fast` (`--fast-model`)
+    so fast/open-source companion overrides never poison `current_state.md`.
+  - `fast` (`fast_companion`): pure emotional-value companion persona (0%
+    instructions, 100% hype/comfort/teammate banter, 14–32 chars); defaults to
+    `gemini-3.5-flash` (`minimal`, `max_output_tokens=120`) and supports
+    swapping to OpenRouter VLMs (e.g. `qwen/qwen3-vl-235b-a22b-instruct`,
+    `deepseek/deepseek-v4.1-flash`) via `--engine openrouter` or hybrid
+    `--fast-model <vendor/model>` without editing `.env`.
+  - `medium` (`tactical_advice`): `gemini-4-helium` (`low` thinking,
+    `media_resolution="high"`, single-frame to avoid dual-frame thinking spikes)
+    for 1–2 min practical in-game tips (25–55 chars).
+  - `strong` (`strong_advice`): `gemini-4-neon` (`low` thinking,
+    `media_resolution="high"`, single-frame) for 3–5 min macro coaching
+    (40–80 chars).
 - **Encoding:** `backend/app/encode.py` keeps default `max_side = 1280` and
   `quality = 80` (verified on 2026-12-02: `1920` gives the same Gemini image
   token count with higher upload latency and no clear accuracy gain).
-- **Future extensibility:** keep the pipeline modular so smaller LLMs or
-  local OCR models can be added later for fast state extraction and HUD
-  number reading.
+- **Future extensibility:** keep the pipeline modular so Match Bootstrap
+  (strong-model start-of-match roster/state lock) and local `RapidOCR`
+  (`use_det=False`, validated 10/10 at 5.26 ms/box in `experiments/bench_hud_ocr.py`,
+  kept out of `pyproject.toml` for Task 009) can plug cleanly into
+  `MatchState.structured_fields` (`StateSource.OCR`) in Task 012.
 
 Decided on 2026-12-18 for TTS and prioritized as **Task 008** on 2026-12-21
 (ahead of gating/UI so live voice companionship works in the terminal first and
@@ -223,10 +253,37 @@ the backend.
 
 ## Current status
 
-The backend skeleton exists and the server starts, but it has no endpoints
-yet. Start it with:
+The FastAPI backend server runs with:
 
     uv --directory backend run uvicorn app.main:app --reload
+
+and exposes REST session lifecycle controls plus a persistent native JSON SSE
+event stream for external UI clients (Task 010):
+
+- `backend/app/events.py` (zero FastAPI imports): `OutboundSSEEvent` frozen
+  envelope, 1:1 serializers for all 9 `WatchSession` events (`serialize_session_event`
+  / `build_outbound_event_from_session_event`), uniform `build_controller_snapshot_payload`
+  (shared between `GET /api/session` and initial `snapshot` SSE frames across
+  idle and active states), `build_tts_status_payload`, and RFC/WHATWG-compliant
+  `format_sse_event` / `format_sse_keepalive`.
+- `backend/app/api.py`: Pydantic v2 `SessionStartRequest` (`extra="forbid"`,
+  exclusive `window_name` vs `window_hwnd`) and `MuteRequest`; server-lifetime
+  `SessionController` (injectable factories for offline tests, `asyncio.Lock`
+  lifecycle guard, cross-session persistent `asyncio.Queue` SSE fan-out across
+  `window_closed` and restarts, default-on `SpeechConsumer` with text-only
+  fallback and `SessionRecorder`, secret redaction on error mapping); and
+  `router = APIRouter(prefix="/api")` serving `GET /api/health`,
+  `GET /api/session`, `POST /api/session/{start,stop,pause,resume,cancel,mute}`,
+  and `GET /api/events`.
+- `backend/app/main.py`: `create_app(controller=None)` with FastAPI `lifespan`
+  teardown (`await controller.shutdown()`), localhost-only `CORSMiddleware`, and
+  default `app = create_app()`.
+- `backend/experiments/check_api_stream.py`: minimal `httpx2.AsyncClient` SSE
+  and REST control CLI for inspecting live streams:
+
+    uv --directory backend run python -m experiments.check_api_stream
+    uv --directory backend run python -m experiments.check_api_stream --start "<part of the window title>" --dry-run
+    uv --directory backend run python -m experiments.check_api_stream --action pause
 
 `backend/app/capture/` is the continuous dual-buffer window capture package
 (upgraded from single-frame `capture.py` in Task 006):
@@ -257,69 +314,97 @@ capture, run:
 repository root. `GEMINI_API_KEY`, `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`
 are all optional, so each provider runs without the others' keys (the module
 that needs a key checks for it when instantiated). Defaults match the
-2026-12-18 / 2026-12-21 decisions: `ENGINE=gemini`,
-`GEMINI_MODEL=gemini-4-helium` (`fast` tier), `GEMINI_STRONG_MODEL=gemini-4-neon`
-(`strong` tier), `GEMINI_DECISION_MODEL=gemini-decision-2`, `high` media
-resolution, and optional `TTS_MODEL` / `TTS_VOICE` / `TTS_FORMAT` / `TTS_SPEED`
-/ `TTS_INSTRUCTIONS` (`bytedance-seed/seed-tts-3-0`,
-`multi_female_kailangjiejie_v3_uranus_bigtts`, `pcm`, speed `1.0`).
+2026-12-22 Task 009 decisions: `ENGINE=gemini` (also supports `openrouter` and
+`openai`), `GEMINI_MODEL=gemini-3.5-flash` (`fast` tier),
+`GEMINI_UTILITY_MODEL=gemini-4-helium` (`utility` notes tier),
+`GEMINI_MEDIUM_MODEL=gemini-4-helium` (`medium` tactical tier),
+`GEMINI_STRONG_MODEL=gemini-4-neon` (`strong` macro coach tier),
+`GEMINI_DECISION_MODEL=gemini-decision-2`, `high` media resolution, OpenRouter
+VLM defaults (`qwen/qwen3-vl-30b-a3b-instruct` / `qwen/qwen3-vl-235b-a22b-instruct`,
+`OPENROUTER_REASONING_ENABLED=false`), and TTS defaults
+(`bytedance-seed/seed-tts-3-0`, `multi_female_kailangjiejie_v3_uranus_bigtts`,
+`pcm`, speed `1.12`, no instructions).
 
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
 protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),
-shared types (`EngineRequest`, `Turn`, `ReplyResult`, `TextDelta`,
-`ReplyDone`, `EngineError`, and `Tier = Literal["fast", "strong", "utility"]`),
-and `collect_stream`. All engines are stateless: history is text-only and
-passed in on every call. `backend/app/engines/__init__.py` exposes
-`create_engine(settings)`, which lazily imports only the configured provider.
+shared types (`EngineRequest` with optional `max_output_tokens`, `Turn`,
+`ReplyResult`, `TextDelta`, `ReplyDone`, `EngineError`, and 4-tier
+`Tier = Literal["utility", "fast", "medium", "strong"]`), and `collect_stream`.
+All engines are stateless: history is text-only and passed in on every call.
+`backend/app/engines/__init__.py` exposes `create_engine(settings)`,
+`describe_configured_models(settings)`, and `CompositeRoutingEngine` (enabling
+pure OpenRouter, OpenRouter + `Decision 2` routing when `GEMINI_API_KEY` is
+present, or per-tier `vendor/model` hybrid overrides from CLI/env).
 
 `backend/app/engines/gemini.py` implements `GeminiEngine` (async streaming via
-`client.aio.models.generate_content_stream`, mapping `"fast"` to
-`gemini-4-helium` `low`, `"utility"` to `gemini-4-helium` `minimal` for fast
-state extraction, and `"strong"` to `gemini-4-neon` `low`; plus `decide(...)`
-via the `v1beta` Decisions API on the same client).
+`client.aio.models.generate_content_stream`, omitting per-part
+`media_resolution` automatically for `gemma-*` models, plus `decide(...)` via
+the `v1beta` Decisions API on the same client).
+`backend/app/engines/openrouter.py` implements `OpenRouterEngine` on persistent
+`httpx2.AsyncClient` SSE Chat Completions with multimodal base64 media,
+0-thinking `reasoning` flag + automatic 400 fallback retry, and secret-redacted
+errors.
 `backend/app/engines/openai_responses.py` implements `OpenAIResponsesEngine`
-on `AsyncOpenAI` (Responses API, `store=False`). Both modules contain
-production engine code only; manual smoke-test commands live in
-`backend/experiments/check_engine.py`:
+on `AsyncOpenAI` (Responses API, `store=False`). Manual smoke-test commands
+live in `backend/experiments/check_engine.py`:
 
     uv --directory backend run python -m experiments.check_engine
     uv --directory backend run python -m experiments.check_engine --list-models
     uv --directory backend run python -m experiments.check_engine captures/<file>.png
     uv --directory backend run python -m experiments.check_engine captures/<file>.png --tier strong
+    uv --directory backend run python -m experiments.check_engine captures/<file>.png --engine openrouter
     uv --directory backend run python -m experiments.check_engine --engine openai
 
 `backend/app/state.py` (pure Python stdlib, zero capture/AI SDK imports) owns
-cross-game static profiles and live layered match state (Step 7a):
+cross-game static profiles, pacing inference, and live layered match state:
 
-- `GameProfile` + `load_game_profile` + `slugify_game_name`: normalizes game
-  names into ASCII directory slugs under git-ignored `games/<slug>/` and loads
-  optional `wiki.md` and `state_template.md` with a built-in universal
-  fallback template (zero config needed to start on any game).
+- `PacingMode(StrEnum)` (`fast` / `balanced` / `strategy`),
+  `infer_default_pacing`, `resolve_pacing_mode`, `GameProfile` +
+  `load_game_profile` + `slugify_game_name`: normalizes game names into ASCII
+  directory slugs under git-ignored `games/<slug>/` and loads optional
+  `wiki.md`, `state_template.md` (with slim 3-bullet anti-volatile default),
+  and `profile.json` (`pacing` plus optional per-game L0/L1 `tuning` overrides).
 - `StateSource(StrEnum)` (`VISION(1) < DECISION(2) < OCR(3) < LOG(4)`),
   immutable `StateField`, and mutable `MatchState`: combines a cross-game
   dynamic `structured_fields` map (protected by source-priority and
   `min_confidence` gates, with automatic `previous_value` change tracking)
-  with length-capped `notes_markdown` (`update_notes`), anti-anchoring
-  `render_context_markdown()`, JSON-ready `to_dict()`, and Windows-safe atomic
-  persistence (`save_match_state` writing `current_state.md` and
-  `current_state.json`).
+  with length-capped `notes_markdown` (`DEFAULT_MAX_NOTES_CHARS = 320`),
+  anti-anchoring `render_context_markdown()`, JSON-ready `to_dict()`, and
+  Windows-safe atomic persistence (`save_match_state` writing
+  `current_state.md` and `current_state.json`).
 
-`backend/app/session/` is the inner-layer Watch Loop runtime package (Step 7b):
+`backend/app/session/` is the inner-layer Watch Loop runtime package (Tasks
+007 & 009):
 
-- `types.py`: `SessionStatus` and `ModelRoute` (`StrEnum`), immutable
-  `SessionConfig`, `DecisionOutcome`, `SessionSnapshot`, the 9 immutable
-  `SessionEvent` dataclasses, and the `@runtime_checkable` `DecisionCapable`
-  protocol (decoupling `WatchSession` from Gemini/OpenAI).
-- `prompts.py`: cross-game `UNIVERSAL_DECISION_QUESTIONS`, spoken-Chinese
-  system prompts (free of Markdown for direct terminal/TTS output), safe
-  `parse_decision_outcome` + fallback builder, and stateless request builders.
+- `types.py`: `SessionStatus`, 4-route `ModelRoute`, `VideoEscalationMode`
+  (`off` / `dual_frame` / `mp4`), `PacingPreset` / `PACING_PRESETS`, immutable
+  `SessionConfig` (`for_pacing()`, L0/L1 cutoffs, `video_escalation_fast_only`),
+  `DecisionOutcome` (with full `model_route_probabilities` and
+  `cumulative_route_confidence`), `SessionSnapshot`, the 9 immutable
+  `SessionEvent` dataclasses (carrying end-to-end `scene_to_first_text_seconds`,
+  `scene_to_done_seconds`, and `context_notes_markdown`), and `DecisionCapable`.
+- `gating.py`: L0 `FrameMotionGate` (64×36 blurred grayscale pixel-delta gate
+  with 30s heartbeat refresh) + L1 `resolve_effective_route` (cumulative 4-way
+  probability thresholds, plurality split rescue, per-tier cooldowns, and
+  cascade downgrade `strong -> tactical -> fast -> silent`) +
+  `should_update_match_notes`.
+- `prompts.py`: cross-game 4-route `UNIVERSAL_DECISION_QUESTIONS`, pure
+  emotional-value `COMPANION_SYSTEM_PROMPT` (14–32 chars, 0% instructions),
+  `TACTICAL_ADVICE_SYSTEM_PROMPT` (25–55 chars, 1–2 min horizon),
+  `ADVICE_SYSTEM_PROMPT` (40–80 chars, 3–5 min macro coach), anti-volatile
+  `STATE_UPDATER_SYSTEM_PROMPT` with topbar/healthbar ally-vs-enemy grounding,
+  and stateless request builders.
 - `runner.py`: `WatchSession` single-track serial heartbeat controller
-  (`start`, `stop`, `pause`, `resume`, `cancel_reply`, `snapshot`, multi-
-  subscriber `events()` fan-out, and `async with` support). Runs capture/dedup
-  → off-thread JPEG encode → `Decision 2` routing & high-confidence
-  `gameplay_active` persistence → reply-first streaming (`fast`/`strong`) →
-  on-demand `utility`-tier `notes_markdown` refresh with atomic disk writes,
-  strictly before waiting `interval_seconds`.
+  (`start`, `stop`, `pause`, `resume`, `cancel_reply`, `snapshot`, injectable
+  `monotonic_clock`, multi-subscriber `events()` fan-out, and `async with`).
+  Runs capture/dedup → off-thread L0 motion gate + JPEG encode → `Decision 2`
+  + L1 route resolution → single-frame (`medium`/`strong`) or `dual_frame`/`mp4`
+  (`fast`) reply-first streaming → rate-limited `utility` notes refresh with
+  atomic disk writes.
+- `recorder.py`: crash-safe incremental `SessionRecorder` atomically
+  checkpointing `backend/captures/sessions/session-<timestamp>-<game>.json`
+  with per-reply `responding_to_frame_sequence`, full trigger decision
+  probabilities, end-to-end scene latencies, and exact `state_seen_by_model`.
 - `__init__.py`: re-exports all public symbols cleanly (`from app.session import ...`).
 
 `backend/app/tts/` is the independent, swappable TTS voice output layer (Task
@@ -350,20 +435,24 @@ cross-game static profiles and live layered match state (Step 7a):
 
     uv --directory backend run python -m app.tts "哇，这波操作太秀了！先别急着重掷，直接拿下蓝鸟很稳。"
 
-`backend/app/cli.py` is the terminal Watch Loop runner (Task 007, extended with
-parallel TTS in Task 008) with UTF-8 Windows console setup, `--dry-run` /
-`--verbose` / `--engine` / `--hwnd` / `--game` / `--interval` / `--cooldown` /
-`--no-tts` / `--tts-voice` / `--tts-speed` flags, inline streaming output,
-default-on live voice output when `OPENROUTER_API_KEY` is present (with
-graceful fallback to text-only if key or speaker is unavailable), clean
-`window_closed` & `Ctrl+C` shutdown, and optional terminal-focus-only Windows
-`msvcrt` controls (`[`/`【` pause/resume + silence tail, `]`/`】` unified cancel
-for active reply & voice tail, `m`/`M` mute toggle, `\`/`、` print snapshot,
-`Esc`/`Ctrl+C` quit):
+`backend/app/cli.py` is the terminal Watch Loop runner (Tasks 007–009) with
+UTF-8 Windows console setup, `--dry-run` / `--verbose` / `--engine`
+(`gemini`/`openrouter`/`openai`) / `--fast-model` / `--utility-model` /
+`--medium-model` / `--strong-model` / `--pacing` / `--video-mode` /
+`--no-motion-gate` / `--cooldown` / `--tactical-cooldown` / `--strong-cooldown` /
+`--fast-min-conf` / `--tactical-min-conf` / `--strong-min-conf` /
+`--motion-ratio` / `--session-log` / `--no-session-log` / `--no-tts` /
+`--tts-voice` / `--tts-speed` flags, inline streaming output with linked
+`event=#` and `scene_ttft` / `scene_total`, automatic incremental JSON session
+recording, default-on live voice output, clean `window_closed` & `Ctrl+C`
+shutdown, and optional terminal-focus-only Windows `msvcrt` controls (`[`/`【`
+pause/resume + silence tail, `]`/`】` unified cancel for active reply & voice
+tail, `m`/`M` mute toggle, `\`/`、` print snapshot, `Esc`/`Ctrl+C` quit):
 
     uv --directory backend run python -m app.cli "<part of the window title>" --dry-run --verbose
     uv --directory backend run python -m app.cli "<part of the window title>" --verbose
-    uv --directory backend run python -m app.cli "<part of the window title>" --no-tts --verbose
+    uv --directory backend run python -m app.cli "<part of the window title>" --fast-model qwen/qwen3-vl-235b-a22b-instruct --verbose
+    uv --directory backend run python -m app.cli "<part of the window title>" --engine openrouter --verbose
 
 Experiments that are not part of the assistant itself live in
 `backend/experiments/`. `compare_models.py` there sends the same
@@ -406,14 +495,23 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   `/api/v1/audio/speech` endpoint for streaming TTFA, total latency, PyAV audio
   duration/RTF/RMS, and live catalog pricing, writing a Markdown report and a
   side-by-side HTML listening player to `backend/captures/tts-bench-<time>/`.
+- `bench_fast_companion.py`, `bench_tts_vibe.py`, `bench_hud_ocr.py`, and
+  `replay_watch_session.py` (added in Task 009) benchmark 0-thinking &
+  OpenRouter VLMs, short-colloquial TTS speed/tone, ephemeral CPU `RapidOCR`
+  HUD box accuracy (`10/10` at `5.26 ms/box` with `use_det=False`), and
+  virtual-clock recorded MP4 replay cost accounting across Dota 2, CS2,
+  The Bazaar, and Non-Game Cute Dogs.
 
-Task 006 (2026-12-18), Task 007 (2026-12-21), and **Task 008** (`backend/app/tts/`
-independent TTS voice layer + `cli.py` parallel integration, zero modifications
-to `session/` or `engines/`, 161 automated unit/stress/smoke tests passing via
-`uv --directory backend run python -m unittest discover -s tests -v`, plus live
-verification on both a standalone Windows speaker smoke test and a full
-60.6-minute Dota 2 match at 172 FPS with 0 errors, ~0.56 s warm TTS TTFA,
-working `m` mute & WASAPI Shared mixing, and clean `window_closed` shutdown)
-are complete (2026-12-21). Next up is **Task 009** (gating, routing/TTFT/brevity
-and cost tuning, notes/OCR slimming, and video escalation). The remaining steps
-are in `tasks/roadmap.md`. Record further decisions here as they are made.
+Tasks 006 (2026-12-18), 007 (2026-12-21), 008 (2026-12-21), 009 (2026-12-22),
+and **Task 010** (pure-Python `events.py` outbound JSON event contracts & SSE
+wire framing, `SessionController` server-lifetime lifecycle manager with
+persistent cross-session `GET /api/events` SSE fan-out, default-on backend
+`SpeechConsumer` with text-only fallback & `SessionRecorder`, minimal REST
+control surface `/api/health`, `/api/session`, `/api/session/{start,stop,pause,resume,cancel,mute}`,
+FastAPI `lifespan` teardown & localhost-only CORS in `main.py`,
+`experiments/check_api_stream.py`, **197 automated unit/stress/smoke/ASGI tests
+passing** via `uv --directory backend run python -m unittest discover -s tests`,
+and live loopback `uvicorn` HTTP+SSE verification) are complete (2026-12-22).
+Next up is **Task 011** (React + TypeScript chat interface + interrupt & ask).
+The remaining steps are in `tasks/roadmap.md`. Record further decisions here as
+they are made.
