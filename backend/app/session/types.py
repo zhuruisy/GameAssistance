@@ -20,7 +20,7 @@ from typing import Any, Protocol, get_args, runtime_checkable
 
 from app.config import GeminiResolution
 from app.encode import DEFAULT_MAX_SIDE, DEFAULT_QUALITY
-from app.engines.base import ReplyResult, Tier, Turn
+from app.engines.base import ReplyResult, StructuredJsonCapable, Tier, Turn
 from app.state import DEFAULT_GAME_SLUG, DEFAULT_MAX_NOTES_CHARS, GAMES_DIR, PacingMode
 
 _VALID_MEDIA_RESOLUTIONS = frozenset(get_args(GeminiResolution))
@@ -197,6 +197,12 @@ class SessionConfig:
     enable_state_updates: bool = True
     state_update_timeout_seconds: float = 15.0
     event_queue_maxsize: int = 256
+    enable_match_bootstrap: bool = True
+    bootstrap_min_gameplay_confidence: float = 0.80
+    bootstrap_min_field_confidence: float = 0.75
+    bootstrap_retry_cooldown_seconds: float = 60.0
+    bootstrap_timeout_seconds: float = 25.0
+    enable_hud_ocr: bool = True
 
     @classmethod
     def for_pacing(
@@ -317,6 +323,22 @@ class SessionConfig:
         )
         _validate_int_bounds(
             self.event_queue_maxsize, parameter_name="event_queue_maxsize", minimum=1
+        )
+        _validate_unit_interval(
+            self.bootstrap_min_gameplay_confidence,
+            parameter_name="bootstrap_min_gameplay_confidence",
+        )
+        _validate_unit_interval(
+            self.bootstrap_min_field_confidence,
+            parameter_name="bootstrap_min_field_confidence",
+        )
+        _validate_non_negative_finite(
+            self.bootstrap_retry_cooldown_seconds,
+            parameter_name="bootstrap_retry_cooldown_seconds",
+        )
+        _validate_positive_finite(
+            self.bootstrap_timeout_seconds,
+            parameter_name="bootstrap_timeout_seconds",
         )
 
 
@@ -449,6 +471,7 @@ class SessionSnapshot:
     routes_downgraded: int = 0
     video_escalations: int = 0
     pacing_mode: PacingMode = PacingMode.BALANCED
+    bootstrap_completed: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +513,7 @@ class DecisionEvent:
 
 @dataclass(frozen=True)
 class StateUpdatedEvent:
-    """Emitted after ``notes_markdown`` is refreshed and persisted atomically."""
+    """Emitted after match state notes or structured anchors are updated and persisted."""
 
     frame_sequence: int
     notes_markdown: str
@@ -499,6 +522,7 @@ class StateUpdatedEvent:
     input_tokens: int
     output_tokens: int
     timestamp_epoch: float
+    match_state: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

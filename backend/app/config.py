@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     openrouter_medium_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
     openrouter_strong_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
     openrouter_reasoning_enabled: bool = False
+    agent_model: str | None = None
     tts_model: str = "bytedance-seed/seed-tts-3-0"
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
     tts_format: TTSAudioFormat = "pcm"

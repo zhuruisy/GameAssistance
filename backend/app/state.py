@@ -19,6 +19,7 @@ import re
 import tempfile
 import time
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -149,6 +150,10 @@ _PROFILE_FLOAT_TUNING_KEYS = frozenset(
         "motion_min_changed_pixel_ratio",
         "max_motion_skip_seconds",
         "notable_event_override_confidence",
+        "bootstrap_min_gameplay_confidence",
+        "bootstrap_min_field_confidence",
+        "bootstrap_retry_cooldown_seconds",
+        "bootstrap_timeout_seconds",
     }
 )
 _PROFILE_INT_TUNING_KEYS = frozenset(
@@ -161,6 +166,8 @@ _PROFILE_BOOL_TUNING_KEYS = frozenset(
     {
         "enable_motion_gate",
         "require_notable_event",
+        "enable_match_bootstrap",
+        "enable_hud_ocr",
     }
 )
 
@@ -226,6 +233,177 @@ def _read_optional_markdown(path: Path) -> str | None:
     return text or None
 
 
+HudValueType = Literal["str", "int", "float"]
+_VALID_HUD_VALUE_TYPES = frozenset({"str", "int", "float"})
+
+
+def _validate_unit_interval(value: float, *, parameter_name: str) -> None:
+    """Ensure ``value`` is a finite probability/confidence in ``[0.0, 1.0]``."""
+    if isinstance(value, bool) or not math.isfinite(value) or not (0.0 <= value <= 1.0):
+        raise ValueError(
+            f"{parameter_name} must be a finite number between 0.0 and 1.0 (got {value!r})."
+        )
+
+
+@dataclass(frozen=True)
+class HudRegionSpec:
+    """Validated specification for one normalized HUD OCR bounding box."""
+
+    field_name: str
+    label: str
+    normalized_box: tuple[float, float, float, float]
+    extraction_regex: str
+    value_type: HudValueType = "str"
+    upscale_factor: int = 2
+    min_confidence: float = 0.65
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.field_name, str) or not self.field_name.strip():
+            raise ValueError("field_name must be a non-empty string.")
+        if not isinstance(self.label, str) or not self.label.strip():
+            raise ValueError("label must be a non-empty string.")
+        object.__setattr__(self, "field_name", self.field_name.strip())
+        object.__setattr__(self, "label", self.label.strip())
+
+        if not isinstance(self.normalized_box, (tuple, list)) or len(self.normalized_box) != 4:
+            raise ValueError(
+                "normalized_box must be a 4-tuple of floats (x0, y0, x1, y1)."
+            )
+        coordinates: list[float] = []
+        for coordinate in self.normalized_box:
+            if (
+                isinstance(coordinate, bool)
+                or not isinstance(coordinate, (int, float))
+                or not math.isfinite(float(coordinate))
+            ):
+                raise ValueError(
+                    f"normalized_box coordinates must be finite numbers (got {self.normalized_box!r})."
+                )
+            coordinates.append(float(coordinate))
+        x0, y0, x1, y1 = coordinates
+        if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            raise ValueError(
+                f"normalized_box must satisfy 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1 (got {self.normalized_box!r})."
+            )
+        object.__setattr__(self, "normalized_box", (x0, y0, x1, y1))
+
+        if not isinstance(self.extraction_regex, str) or not self.extraction_regex.strip():
+            raise ValueError("extraction_regex must be a non-empty string.")
+        try:
+            re.compile(self.extraction_regex)
+        except re.error as error:
+            raise ValueError(
+                f"extraction_regex is not a valid regex ({self.extraction_regex!r}): {error}"
+            ) from None
+
+        if self.value_type not in _VALID_HUD_VALUE_TYPES:
+            raise ValueError(
+                f"value_type must be one of {sorted(_VALID_HUD_VALUE_TYPES)} (got {self.value_type!r})."
+            )
+        if (
+            isinstance(self.upscale_factor, bool)
+            or not isinstance(self.upscale_factor, int)
+            or not (1 <= self.upscale_factor <= 4)
+        ):
+            raise ValueError(
+                f"upscale_factor must be an integer between 1 and 4 (got {self.upscale_factor!r})."
+            )
+        _validate_unit_interval(self.min_confidence, parameter_name="min_confidence")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this HUD region specification into JSON-compatible fields."""
+        return {
+            "field_name": self.field_name,
+            "label": self.label,
+            "normalized_box": [round(value, 5) for value in self.normalized_box],
+            "extraction_regex": self.extraction_regex,
+            "value_type": self.value_type,
+            "upscale_factor": self.upscale_factor,
+            "min_confidence": round(self.min_confidence, 4),
+        }
+
+    @classmethod
+    def from_mapping(cls, mapping: Mapping[str, Any]) -> HudRegionSpec:
+        """Parse one ``HudRegionSpec`` from a JSON mapping."""
+        raw_box = mapping.get("normalized_box")
+        if raw_box is None:
+            raw_box = mapping.get("bbox_norm")
+        raw_regex = mapping.get("extraction_regex")
+        if raw_regex is None:
+            raw_regex = mapping.get("pattern")
+        raw_field_name = mapping.get("field_name", "")
+        raw_label = mapping.get("label") or raw_field_name
+        raw_value_type = mapping.get("value_type", "str")
+        raw_upscale_factor = mapping.get("upscale_factor", 2)
+        raw_min_confidence = mapping.get("min_confidence", 0.65)
+        if isinstance(raw_box, list):
+            box_tuple: Any = tuple(raw_box)
+        else:
+            box_tuple = raw_box
+        return cls(
+            field_name=raw_field_name,
+            label=raw_label,
+            normalized_box=box_tuple,
+            extraction_regex=raw_regex,
+            value_type=raw_value_type,
+            upscale_factor=raw_upscale_factor,
+            min_confidence=raw_min_confidence,
+        )
+
+
+def parse_hud_regions_json(path: Path) -> tuple[HudRegionSpec, ...]:
+    """Read optional ``hud_regions.json``, safely skipping malformed entries."""
+    if not path.is_file():
+        return ()
+    try:
+        raw_payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return ()
+
+    raw_regions: Any
+    if isinstance(raw_payload, dict):
+        raw_regions = raw_payload.get("regions")
+    elif isinstance(raw_payload, list):
+        raw_regions = raw_payload
+    else:
+        return ()
+
+    if not isinstance(raw_regions, list):
+        return ()
+
+    parsed_regions: list[HudRegionSpec] = []
+    seen_field_names: set[str] = set()
+    for entry in raw_regions:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            region = HudRegionSpec.from_mapping(entry)
+        except (TypeError, ValueError):
+            continue
+        if region.field_name in seen_field_names:
+            continue
+        seen_field_names.add(region.field_name)
+        parsed_regions.append(region)
+    return tuple(parsed_regions)
+
+
+def save_hud_regions_json(
+    path: Path,
+    *,
+    game_slug: str,
+    regions: Sequence[HudRegionSpec],
+) -> Path:
+    """Atomically save normalized HUD OCR region definitions to ``path``."""
+    payload = {
+        "schema_version": 1,
+        "game_slug": slugify_game_name(game_slug),
+        "regions": [region.to_dict() for region in regions],
+    }
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    atomic_write_text(path, serialized)
+    return path
+
+
 @dataclass(frozen=True)
 class GameProfile:
     """Static per-game knowledge, templates, and live state file paths.
@@ -246,6 +424,9 @@ class GameProfile:
     pacing: PacingMode | None = None
     has_custom_profile: bool = False
     tuning_overrides: tuple[tuple[str, Any], ...] = ()
+    hud_regions_json_path: Path | None = None
+    has_hud_regions: bool = False
+    hud_regions: tuple[HudRegionSpec, ...] = ()
 
     @property
     def tuning_overrides_dict(self) -> dict[str, Any]:
@@ -283,6 +464,8 @@ def load_game_profile(
     custom_pacing, tuning_overrides, has_custom_profile = _read_optional_profile_json(
         directory / "profile.json"
     )
+    hud_regions_json_path = directory / "hud_regions.json"
+    hud_regions = parse_hud_regions_json(hud_regions_json_path)
 
     return GameProfile(
         game_slug=game_slug,
@@ -300,6 +483,9 @@ def load_game_profile(
         pacing=custom_pacing,
         has_custom_profile=has_custom_profile,
         tuning_overrides=tuning_overrides,
+        hud_regions_json_path=hud_regions_json_path,
+        has_hud_regions=bool(hud_regions),
+        hud_regions=hud_regions,
     )
 
 
@@ -307,8 +493,9 @@ class StateSource(StrEnum):
     """Authority-ordered sources that can write into ``MatchState``.
 
     Each member is both a plain ``str`` (serializes directly to JSON and
-    Markdown as ``"vision"``, ``"decision"``, ``"ocr"``, ``"log"``) and
-    carries an integer ``priority`` (higher authority wins on conflict).
+    Markdown as ``"vision"``, ``"decision"``, ``"ocr"``, ``"bootstrap"``,
+    ``"log"``) and carries an integer ``priority`` (higher authority wins on
+    conflict).
     """
 
     priority: int
@@ -322,15 +509,8 @@ class StateSource(StrEnum):
     VISION = ("vision", 1)
     DECISION = ("decision", 2)
     OCR = ("ocr", 3)
-    LOG = ("log", 4)
-
-
-def _validate_unit_interval(value: float, *, parameter_name: str) -> None:
-    """Ensure ``value`` is a finite probability/confidence in ``[0.0, 1.0]``."""
-    if isinstance(value, bool) or not math.isfinite(value) or not (0.0 <= value <= 1.0):
-        raise ValueError(
-            f"{parameter_name} must be a finite number between 0.0 and 1.0 (got {value!r})."
-        )
+    BOOTSTRAP = ("bootstrap", 4)
+    LOG = ("log", 5)
 
 
 def _values_equal(first_value: Any, second_value: Any) -> bool:

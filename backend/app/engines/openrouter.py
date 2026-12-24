@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx2
@@ -30,6 +30,7 @@ from app.engines.base import (
     TextDelta,
     Tier,
     Turn,
+    collect_stream,
 )
 
 OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -328,6 +329,16 @@ class OpenRouterEngine:
                 )
             )
             return
+
+    async def generate_json(
+        self,
+        request: EngineRequest,
+        *,
+        response_json_schema: Mapping[str, Any] | None = None,
+    ) -> ReplyResult:
+        """Collect one JSON response over the standard stateless OpenRouter stream."""
+        del response_json_schema
+        return await collect_stream(self.stream(request))
 
     async def aclose(self) -> None:
         """Close the owned async HTTP client."""

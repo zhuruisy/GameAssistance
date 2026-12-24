@@ -10,6 +10,15 @@ Package layout:
   control surface, and single-track serial heartbeat loop.
 """
 
+from app.session.bootstrap import (
+    MATCH_BOOTSTRAP_JSON_SCHEMA,
+    MATCH_BOOTSTRAP_SYSTEM_PROMPT,
+    BootstrapAnchorField,
+    MatchBootstrapResult,
+    extract_json_object,
+    parse_bootstrap_payload,
+    run_match_bootstrap,
+)
 from app.session.gating import (
     FrameMotionGate,
     MotionGateResult,
@@ -59,6 +68,7 @@ from app.session.types import (
     SessionStatus,
     SessionStatusEvent,
     StateUpdatedEvent,
+    StructuredJsonCapable,
     TickSkippedEvent,
     UserAskOutcome,
     UserQuestionEvent,
@@ -67,12 +77,16 @@ from app.session.types import (
 
 __all__ = [
     "ADVICE_SYSTEM_PROMPT",
+    "BootstrapAnchorField",
     "COMPANION_SYSTEM_PROMPT",
     "DecisionCapable",
     "DecisionEvent",
     "DecisionOutcome",
     "FAST_REPLY_MAX_OUTPUT_TOKENS",
     "FrameMotionGate",
+    "MATCH_BOOTSTRAP_JSON_SCHEMA",
+    "MATCH_BOOTSTRAP_SYSTEM_PROMPT",
+    "MatchBootstrapResult",
     "ModelRoute",
     "MotionGateResult",
     "PACING_PRESETS",
@@ -95,6 +109,7 @@ __all__ = [
     "SessionStatus",
     "SessionStatusEvent",
     "StateUpdatedEvent",
+    "StructuredJsonCapable",
     "TACTICAL_ADVICE_SYSTEM_PROMPT",
     "TickSkippedEvent",
     "UNIVERSAL_DECISION_QUESTIONS",
@@ -109,7 +124,10 @@ __all__ = [
     "build_state_update_request",
     "build_user_ask_request",
     "default_session_log_path",
+    "extract_json_object",
+    "parse_bootstrap_payload",
     "parse_decision_outcome",
     "resolve_effective_route",
+    "run_match_bootstrap",
     "should_update_match_notes",
 ]

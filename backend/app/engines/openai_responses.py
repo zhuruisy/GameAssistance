@@ -2,7 +2,7 @@
 
 import base64
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Literal
 
 import openai
@@ -18,6 +18,7 @@ from app.engines.base import (
     TextDelta,
     Tier,
     Turn,
+    collect_stream,
 )
 
 ImageDetail = Literal["low", "high", "auto", "original"]
@@ -239,6 +240,16 @@ class OpenAIResponsesEngine:
             total_s=time.perf_counter() - started,
         )
         yield ReplyDone(result=result)
+
+    async def generate_json(
+        self,
+        request: EngineRequest,
+        *,
+        response_json_schema: Mapping[str, Any] | None = None,
+    ) -> ReplyResult:
+        """Collect one JSON response over the stateless OpenAI Responses stream."""
+        del response_json_schema
+        return await collect_stream(self.stream(request))
 
     async def aclose(self) -> None:
         """Close the underlying async HTTP client."""

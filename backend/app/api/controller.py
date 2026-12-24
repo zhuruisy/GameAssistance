@@ -622,6 +622,7 @@ class SessionController:
                     "enable_motion_gate": request_body.enable_motion_gate,
                     "enable_reply": not request_body.dry_run,
                     "enable_state_updates": not request_body.dry_run,
+                    "enable_match_bootstrap": not request_body.dry_run,
                 }
             )
             if request_body.interval_seconds is not None:

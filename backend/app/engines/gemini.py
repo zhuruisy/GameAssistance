@@ -336,6 +336,72 @@ class GeminiEngine:
         )
         yield ReplyDone(result=result)
 
+    async def generate_json(
+        self,
+        request: EngineRequest,
+        *,
+        response_json_schema: Mapping[str, Any] | None = None,
+    ) -> ReplyResult:
+        """Execute one non-streaming structured JSON call via ``generate_content``."""
+        model, resolution, thinking = self._config_for_tier(request.tier)
+        effective_resolution = (
+            None
+            if not request.images or model.startswith("gemma-")
+            else resolution
+        )
+        contents = build_contents(
+            request.text,
+            images=request.images,
+            history=request.history,
+            mime_type=request.mime_type,
+            media_resolution=effective_resolution,
+        )
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": request.instructions,
+            "thinking_config": types.ThinkingConfig(thinking_level=thinking),
+            "response_mime_type": "application/json",
+        }
+        if response_json_schema is not None:
+            config_kwargs["response_json_schema"] = dict(response_json_schema)
+        if request.max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = request.max_output_tokens
+        config = types.GenerateContentConfig(**config_kwargs)
+
+        started = time.perf_counter()
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except EngineError:
+            raise
+        except errors.APIError as err:
+            raise EngineError(_describe_api_error(err)) from err
+        except Exception as err:
+            raise EngineError(_describe_unexpected_error(err)) from err
+
+        if response.prompt_feedback and response.prompt_feedback.block_reason:
+            raise EngineError(
+                f"Gemini blocked the prompt: {response.prompt_feedback.block_reason}"
+            )
+        text = response.text or ""
+        finish_reason = (
+            response.candidates[0].finish_reason
+            if response.candidates and response.candidates[0].finish_reason
+            else None
+        )
+        total_seconds = time.perf_counter() - started
+        return _reply_from_stream_state(
+            chunks=[text] if text else [],
+            model=model,
+            model_version=response.model_version,
+            ttft_s=total_seconds if text else None,
+            total_s=total_seconds,
+            usage=response.usage_metadata,
+            finish_reason=finish_reason,
+        )
+
     async def decide(
         self,
         *,

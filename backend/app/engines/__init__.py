@@ -20,6 +20,7 @@ from app.engines.base import (
     EngineRequest,
     ReplyDone,
     ReplyResult,
+    StructuredJsonCapable,
     TextDelta,
     Tier,
     Turn,
@@ -54,6 +55,20 @@ class CompositeRoutingEngine:
         target_engine = self._tier_engines[request.tier]
         async for event in target_engine.stream(request):
             yield event
+
+    async def generate_json(
+        self,
+        request: EngineRequest,
+        *,
+        response_json_schema: Mapping[str, Any] | None = None,
+    ) -> ReplyResult:
+        target_engine = self._tier_engines[request.tier]
+        if isinstance(target_engine, StructuredJsonCapable):
+            return await target_engine.generate_json(
+                request,
+                response_json_schema=response_json_schema,
+            )
+        return await collect_stream(target_engine.stream(request))
 
     async def decide(
         self,
@@ -205,6 +220,7 @@ __all__ = [
     "EngineRequest",
     "ReplyDone",
     "ReplyResult",
+    "StructuredJsonCapable",
     "TextDelta",
     "Tier",
     "Turn",

@@ -314,6 +314,9 @@ def build_configs(
             "enable_state_updates": not (
                 arguments.dry_run or arguments.no_state_update
             ),
+            "enable_match_bootstrap": not (
+                arguments.dry_run or arguments.no_state_update
+            ),
         }
     )
     if arguments.no_motion_gate:

@@ -17,9 +17,9 @@ framework) implements the narrow ``Engine`` protocol defined here:
   and finishes with one ``ReplyDone`` event carrying timings and token counts.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 Tier = Literal["utility", "fast", "medium", "strong"]
 
@@ -105,6 +105,20 @@ class Engine(Protocol):
 
     async def aclose(self) -> None:
         """Release underlying HTTP clients or background resources."""
+        ...
+
+
+@runtime_checkable
+class StructuredJsonCapable(Protocol):
+    """Optional capability for engines that support structured JSON generation."""
+
+    async def generate_json(
+        self,
+        request: EngineRequest,
+        *,
+        response_json_schema: Mapping[str, Any] | None = None,
+    ) -> ReplyResult:
+        """Execute one stateless JSON generation call and return ``ReplyResult``."""
         ...
 
 

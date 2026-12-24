@@ -23,11 +23,14 @@ from app.state import (
     DEFAULT_STATE_TEMPLATE_MARKDOWN,
     MAX_SLUG_LENGTH,
     GameProfile,
+    HudRegionSpec,
     MatchState,
     StateField,
     StateSource,
     atomic_write_text,
     load_game_profile,
+    parse_hud_regions_json,
+    save_hud_regions_json,
     save_match_state,
     slugify_game_name,
 )
@@ -794,6 +797,116 @@ class TestEngineFourTierMapping(unittest.TestCase):
         self.assertEqual(
             custom_engine._config_for_tier("medium"), ("gpt-6.1-terra", "none")
         )
+
+
+class TestBootstrapPriorityAndHudRegions(unittest.TestCase):
+    def test_bootstrap_source_precedence_ranks_between_ocr_and_log(self) -> None:
+        self.assertEqual(StateSource.VISION.priority, 1)
+        self.assertEqual(StateSource.DECISION.priority, 2)
+        self.assertEqual(StateSource.OCR.priority, 3)
+        self.assertEqual(StateSource.BOOTSTRAP.priority, 4)
+        self.assertEqual(StateSource.LOG.priority, 5)
+        self.assertEqual(StateSource.BOOTSTRAP, "bootstrap")
+
+        state = MatchState(game_slug="dota-2")
+        self.assertTrue(
+            state.set_field(
+                "player_identity",
+                "幽鬼（天辉）",
+                label="玩家英雄",
+                source=StateSource.BOOTSTRAP,
+                frame_sequence=5,
+                confidence=0.96,
+            )
+        )
+        # VISION / DECISION / OCR cannot overwrite BOOTSTRAP.
+        for lower_source in (StateSource.VISION, StateSource.DECISION, StateSource.OCR):
+            self.assertFalse(
+                state.set_field(
+                    "player_identity",
+                    "误判英雄",
+                    source=lower_source,
+                    frame_sequence=6,
+                    confidence=0.99,
+                )
+            )
+        # Same-authority BOOTSTRAP or LOG can update cleanly.
+        self.assertTrue(
+            state.set_field(
+                "player_identity",
+                "幽鬼（天辉，满级）",
+                source=StateSource.BOOTSTRAP,
+                frame_sequence=7,
+                confidence=0.98,
+            )
+        )
+        self.assertEqual(
+            state.get_field("player_identity").value,  # type: ignore[union-attr]
+            "幽鬼（天辉，满级）",
+        )
+
+    def test_hud_region_spec_validation_and_json_round_trip(self) -> None:
+        region = HudRegionSpec(
+            field_name="gold",
+            label="金币",
+            normalized_box=(0.84, 0.94, 0.90, 0.98),
+            extraction_regex=r"\d+",
+            value_type="int",
+            upscale_factor=2,
+            min_confidence=0.70,
+        )
+        self.assertEqual(
+            HudRegionSpec.from_mapping(
+                {
+                    "field_name": "hp",
+                    "label": "血量",
+                    "bbox_norm": [0.43, 0.93, 0.52, 0.96],
+                    "pattern": r"\d+/\d+",
+                }
+            ).field_name,
+            "hp",
+        )
+
+        with self.assertRaises(ValueError):
+            HudRegionSpec(
+                field_name="bad",
+                label="Bad",
+                normalized_box=(0.5, 0.1, 0.4, 0.2),
+                extraction_regex=r"\d+",
+            )
+        with self.assertRaises(ValueError):
+            HudRegionSpec(
+                field_name="bad_regex",
+                label="Bad",
+                normalized_box=(0.1, 0.1, 0.2, 0.2),
+                extraction_regex="[invalid",
+            )
+        with self.assertRaises(ValueError):
+            HudRegionSpec(
+                field_name="bad_upscale",
+                label="Bad",
+                normalized_box=(0.1, 0.1, 0.2, 0.2),
+                extraction_regex=r"\d+",
+                upscale_factor=True,  # type: ignore[arg-type]
+            )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            games_root = Path(temporary_directory)
+            hud_path = games_root / "dota-2" / "hud_regions.json"
+            save_hud_regions_json(hud_path, game_slug="Dota 2", regions=[region])
+
+            profile = load_game_profile("Dota 2", games_directory=games_root)
+            self.assertTrue(profile.has_hud_regions)
+            self.assertEqual(profile.hud_regions_json_path, hud_path)
+            self.assertEqual(len(profile.hud_regions), 1)
+            self.assertEqual(profile.hud_regions[0].field_name, "gold")
+
+            # Corrupt JSON degrades gracefully to empty tuple.
+            hud_path.write_text("{not-valid-json", encoding="utf-8")
+            self.assertEqual(parse_hud_regions_json(hud_path), ())
+            corrupt_profile = load_game_profile("Dota 2", games_directory=games_root)
+            self.assertFalse(corrupt_profile.has_hud_regions)
+            self.assertEqual(corrupt_profile.hud_regions, ())
 
 
 if __name__ == "__main__":

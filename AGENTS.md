@@ -138,6 +138,36 @@ Capture, voice and text-to-speech use whichever Python libraries or model
 providers fit best. The text-to-speech provider may differ from the provider
 of the main model, to get a more fitting voice.
 
+Decided on 2026-12-23 for Task 012 (Outer Interactive Agent, Match Bootstrap &
+On-Demand Local RapidOCR — Steps 12a & 12b complete; Steps 12c–12d next):
+
+- **Outer agent layer standardized on LangChain v1 (`backend/app/agent/`, Step 12b):**
+  narrow stateless `AgentBackend` / `AgentRuntimePort` protocols backed by
+  **`LangChainAgentBackend`** (`langchain` 1.x `create_agent` driving Gemini
+  `ChatGoogleGenerativeAI`, OpenRouter `ChatOpenAI`, and OpenAI
+  `ChatOpenAI(store=False)` behind one `BaseChatModel` abstraction, zero
+  `checkpointer`, zero LangSmith tracing upload), equipped with 8 idiomatic
+  `@tool` + Pydantic v2 `args_schema` tools (zero-extra-key live web search
+  via Gemini `google_search` grounding, automated `games/<slug>/wiki.md`
+  creation, post-match review, live media inspection, Match Bootstrap, HUD OCR
+  calibration, and privacy-safe `WatchSession` control without OS window
+  enumeration). No secondary ADK or native loop backend is built since
+  LangChain already unifies provider APIs cleanly.
+- **Match Bootstrap & On-Demand Local `RapidOCR` (`Step 12a`, implemented):**
+  lock durable match anchors (e.g. 5v5 allied/enemy rosters & player identity)
+  once at match start via strong-tier structured JSON into `StateSource.BOOTSTRAP`
+  (priority `4`, protected from lower sources), and run local CPU
+  `rapidocr-onnxruntime` (`HudOcrRuntime` per-box pixel-delta skipping +
+  `use_det=False` + regex anti-dirty-read) from `games/<slug>/hud_regions.json`
+  calibrated by `calibrate_hud_regions()`. Leave `decision_questions.json`
+  dynamic decision-prompt rewriting out of scope so L1 4-route calibration
+  remains stable.
+- **Always-on narrow chat UI (`Steps 12c–12d`):** keep `QuestionComposer`
+  always enabled when connected (`IDLE` shows collapsible `ConnectWindowCard`;
+  in-game keeps direct low-latency `fast`/`medium`/`strong` alongside
+  tool-equipped `agent` mode), streaming live `tool_activity` pills over the
+  same persistent `GET /api/events` SSE stream (`13` event types total).
+
 Decided on 2026-12-23 for the Tauri v2 standalone desktop shell (Task 013,
 prioritized ahead of Task 012; global hotkeys intentionally deferred):
 
@@ -470,19 +500,24 @@ VLM defaults (`qwen/qwen3-vl-30b-a3b-instruct` / `qwen/qwen3-vl-235b-a22b-instru
 
 `backend/app/engines/base.py` defines the provider-agnostic async `Engine`
 protocol (`stream(request) -> AsyncIterator[EngineEvent]` and `aclose()`),
-shared types (`EngineRequest` with optional `max_output_tokens`, `Turn`,
-`ReplyResult`, `TextDelta`, `ReplyDone`, `EngineError`, and 4-tier
-`Tier = Literal["utility", "fast", "medium", "strong"]`), and `collect_stream`.
+optional `StructuredJsonCapable` (`generate_json(request, *,
+response_json_schema=None)`), shared types (`EngineRequest` with optional
+`max_output_tokens`, `Turn`, `ReplyResult`, `TextDelta`, `ReplyDone`,
+`EngineError`, and 4-tier `Tier = Literal["utility", "fast", "medium",
+"strong"]`), and `collect_stream`.
 All engines are stateless: history is text-only and passed in on every call.
 `backend/app/engines/__init__.py` exposes `create_engine(settings)`,
 `describe_configured_models(settings)`, and `CompositeRoutingEngine` (enabling
 pure OpenRouter, OpenRouter + `Decision 2` routing when `GEMINI_API_KEY` is
-present, or per-tier `vendor/model` hybrid overrides from CLI/env).
+present, or per-tier `vendor/model` hybrid overrides from CLI/env, delegating
+both `stream()` and `generate_json()`).
 
 `backend/app/engines/gemini.py` implements `GeminiEngine` (async streaming via
-`client.aio.models.generate_content_stream`, omitting per-part
-`media_resolution` automatically for `gemma-*` models, plus `decide(...)` via
-the `v1beta` Decisions API on the same client).
+`client.aio.models.generate_content_stream`, structured JSON output via
+`generate_json()` with `response_mime_type="application/json"` +
+`response_json_schema`, omitting per-part `media_resolution` automatically for
+`gemma-*` models, plus `decide(...)` via the `v1beta` Decisions API on the same
+client).
 `backend/app/engines/openrouter.py` implements `OpenRouterEngine` on persistent
 `httpx2.AsyncClient` SSE Chat Completions with multimodal base64 media,
 0-thinking `reasoning` flag + automatic 400 fallback retry, and secret-redacted
@@ -502,30 +537,51 @@ live in `backend/experiments/check_engine.py`:
 cross-game static profiles, pacing inference, and live layered match state:
 
 - `PacingMode(StrEnum)` (`fast` / `balanced` / `strategy`),
-  `infer_default_pacing`, `resolve_pacing_mode`, `GameProfile` +
+  `infer_default_pacing`, `resolve_pacing_mode`, `HudRegionSpec`,
+  `parse_hud_regions_json`, `save_hud_regions_json`, `GameProfile` +
   `load_game_profile` + `slugify_game_name`: normalizes game names into ASCII
   directory slugs under git-ignored `games/<slug>/` and loads optional
   `wiki.md`, `state_template.md` (with slim 3-bullet anti-volatile default),
-  and `profile.json` (`pacing` plus optional per-game L0/L1 `tuning` overrides).
-- `StateSource(StrEnum)` (`VISION(1) < DECISION(2) < OCR(3) < LOG(4)`),
-  immutable `StateField`, and mutable `MatchState`: combines a cross-game
-  dynamic `structured_fields` map (protected by source-priority and
+  `profile.json` (`pacing` plus optional per-game L0/L1/bootstrap/OCR `tuning`
+  overrides), and `hud_regions.json` (gracefully degrading on corrupt JSON).
+- `StateSource(StrEnum)` (`VISION(1) < DECISION(2) < OCR(3) < BOOTSTRAP(4) <
+  LOG(5)`), immutable `StateField`, and mutable `MatchState`: combines a
+  cross-game dynamic `structured_fields` map (protected by source-priority and
   `min_confidence` gates, with automatic `previous_value` change tracking)
   with length-capped `notes_markdown` (`DEFAULT_MAX_NOTES_CHARS = 320`),
   anti-anchoring `render_context_markdown()`, JSON-ready `to_dict()`, and
   Windows-safe atomic persistence (`save_match_state` writing
   `current_state.md` and `current_state.json`).
 
+`backend/app/ocr/` is the PEP 562 lazy-loaded local CPU HUD OCR package (Task
+012 Step 12a; `import app.ocr` loads zero OpenCV/ONNX modules eagerly):
+
+- `types.py` (pure Python stdlib): `OcrCallable`, `DetectedTextBox`,
+  `HudOcrReading`, and `HudCalibrationResult`.
+- `runtime.py`: `HudOcrRuntime` (`read_changed_regions` with `<0.1 ms`
+  per-region grayscale pixel-delta skipping, `RapidOCR(use_det=False)` ~5 ms
+  recognition, regex extraction & `str`/`int`/`float` coercion, and
+  anti-dirty-read rejection when tooltips occlude HUD boxes).
+- `calibrator.py`: `detect_full_frame_text_boxes` (`use_det=True` numbered red
+  box overlay) and `calibrate_hud_regions` (strong-tier structured JSON box
+  claiming with horizontal padding, live regex self-check, and atomic
+  `games/<slug>/hud_regions.json` persistence).
+
 `backend/app/session/` is the inner-layer Watch Loop runtime package (Tasks
-007 & 009):
+007, 009 & 012 Step 12a):
 
 - `types.py`: `SessionStatus`, 4-route `ModelRoute`, `VideoEscalationMode`
   (`off` / `dual_frame` / `mp4`), `PacingPreset` / `PACING_PRESETS`, immutable
-  `SessionConfig` (`for_pacing()`, L0/L1 cutoffs, `video_escalation_fast_only`),
-  `DecisionOutcome` (with full `model_route_probabilities` and
-  `cumulative_route_confidence`), `SessionSnapshot`, the 9 immutable
-  `SessionEvent` dataclasses (carrying end-to-end `scene_to_first_text_seconds`,
-  `scene_to_done_seconds`, and `context_notes_markdown`), and `DecisionCapable`.
+  `SessionConfig` (`for_pacing()`, L0/L1 cutoffs, `video_escalation_fast_only`,
+  `enable_match_bootstrap`, `enable_hud_ocr`), `DecisionOutcome` (with full
+  `model_route_probabilities` and `cumulative_route_confidence`),
+  `SessionSnapshot` (including `bootstrap_completed`), the 10 immutable
+  `SessionEvent` dataclasses (`StateUpdatedEvent` now carrying optional
+  `match_state` dict for live UI structured-field updates), `DecisionCapable`,
+  and `StructuredJsonCapable`.
+- `bootstrap.py`: cross-game strong-tier `run_match_bootstrap()` locking 1–6
+  durable match anchors (e.g. 5v5 `player_identity`, `allied_roster`,
+  `enemy_roster`) via structured JSON into `StateSource.BOOTSTRAP`.
 - `gating.py`: L0 `FrameMotionGate` (64×36 blurred grayscale pixel-delta gate
   with 30s heartbeat refresh) + L1 `resolve_effective_route` (cumulative 4-way
   probability thresholds, plurality split rescue, per-tier cooldowns, and
@@ -538,12 +594,14 @@ cross-game static profiles, pacing inference, and live layered match state:
   `STATE_UPDATER_SYSTEM_PROMPT` with topbar/healthbar ally-vs-enemy grounding,
   and stateless request builders.
 - `runner.py`: `WatchSession` single-track serial heartbeat controller
-  (`start`, `stop`, `pause`, `resume`, `cancel_reply`, `snapshot`, injectable
-  `monotonic_clock`, multi-subscriber `events()` fan-out, and `async with`).
-  Runs capture/dedup → off-thread L0 motion gate + JPEG encode → `Decision 2`
-  + L1 route resolution → single-frame (`medium`/`strong`) or `dual_frame`/`mp4`
-  (`fast`) reply-first streaming → rate-limited `utility` notes refresh with
-  atomic disk writes.
+  (`start`, `stop`, `pause`, `resume`, `cancel_reply`, `ask`,
+  `bootstrap_match`, `reload_profile`, `snapshot`, injectable `monotonic_clock`
+  and `ocr_callable`, multi-subscriber `events()` fan-out, and `async with`).
+  Runs capture/dedup → off-thread L0 motion gate + JPEG encode + optional
+  `HudOcrRuntime` → `Decision 2` + L1 route resolution → single-frame
+  (`medium`/`strong`) or `dual_frame`/`mp4` (`fast`) reply-first streaming →
+  automatic one-shot `bootstrap_match()` on first high-confidence gameplay tick
+  → rate-limited `utility` notes refresh with atomic disk writes.
 - `recorder.py`: crash-safe incremental `SessionRecorder` atomically
   checkpointing `backend/captures/sessions/session-<timestamp>-<game>.json`
   with per-reply `responding_to_frame_sequence`, full trigger decision
@@ -646,17 +704,17 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
   The Bazaar, and Non-Game Cute Dogs.
 
 Tasks 006 (2026-12-18), 007 (2026-12-21), 008 (2026-12-21), 009 (2026-12-22),
-010 (2026-12-22), 011 (2026-12-23), and **Task 013** (Tauri v2 standalone dark
-`420×780` desktop shell in `frontend/src-tauri/`, Windows WebView2 CORS
-`https?://tauri\.localhost`, automatic Tauri API base URL routing, smart
-`BackendSupervisor` with Reuse vs `CREATE_NO_WINDOW` Managed spawn + Win32 Job
-Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + graceful `POST /api/session/stop`
-zero-orphan teardown, desktop-only Always-on-Top `Pin` toggle & startup status
-banners; **205 backend tests + 15 frontend Vitest tests + 4 Rust tests + clean
-`tsc -b && vite build` + `8.63 MB` Release `.exe` verified live at `1.93s`
-auto-spawn with `subscribers_count: 1` and `0.04s` zero-orphan exit**) are
+010 (2026-12-22), 011 (2026-12-23), **Task 013** (Tauri v2 standalone dark
+`420×780` desktop shell in `frontend/src-tauri/` + `8.63 MB` Release `.exe`),
+and **Task 012 Steps 12a & 12b** (Match Bootstrap strong-model 5v5 roster/anchor
+lock under `StateSource.BOOTSTRAP(4)` + PEP 562 lazy local CPU `RapidOCR`
+runtime & `calibrate_hud_regions()` auto-calibrator + PEP 562 lazy
+`backend/app/agent/` stateless `LangChain v1 create_agent` + 8 `@tool` tools;
+**230 backend tests + 15 frontend Vitest tests + 4 Rust tests** passing) are
 complete (2026-12-23).
-Next up is **Task 012** (outer Interactive Agent + Match Bootstrap / on-demand
-OCR; global hotkeys deferred to a later follow-up).
-The remaining steps are in `tasks/roadmap.md`. Record further decisions here as
-they are made.
+Next up is **Task 012 Steps 12c–12d** (unified `SessionController` always-on
+chat coordinator, `POST /api/chat`, `tool_activity` SSE, and always-on narrow
+desktop/browser UI; global hotkeys deferred to a later follow-up).
+The remaining steps are in `tasks/roadmap.md` and
+`tasks/012-interactive-agent-and-bootstrap.md`. Record further decisions here
+as they are made.

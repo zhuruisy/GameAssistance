@@ -150,6 +150,8 @@ def _serialize_session_config(config: SessionConfig) -> dict[str, Any]:
         "enable_decision": config.enable_decision,
         "enable_reply": config.enable_reply,
         "enable_state_updates": config.enable_state_updates,
+        "enable_match_bootstrap": config.enable_match_bootstrap,
+        "enable_hud_ocr": config.enable_hud_ocr,
     }
 
 

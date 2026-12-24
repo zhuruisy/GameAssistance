@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 from app.capture.base import CapturedFrame, CaptureError, CaptureSource
 from app.encode import encode_jpeg
@@ -25,11 +25,14 @@ from app.engines.base import (
     EngineRequest,
     ReplyDone,
     ReplyResult,
+    StructuredJsonCapable,
     TextDelta,
     Tier,
     Turn,
     collect_stream,
 )
+from app.ocr.types import HudOcrReading, OcrCallable
+from app.session.bootstrap import MatchBootstrapResult, run_match_bootstrap
 from app.session.gating import (
     FrameMotionGate,
     RouteResolution,
@@ -119,6 +122,7 @@ class WatchSession:
         owns_capture: bool = True,
         owns_engine: bool = False,
         monotonic_clock: Callable[[], float] = time.monotonic,
+        ocr_callable: OcrCallable | None = None,
     ) -> None:
         self._capture_source = capture_source
         self._model_engine = model_engine
@@ -126,11 +130,14 @@ class WatchSession:
         self._owns_capture = owns_capture
         self._owns_engine = owns_engine
         self._monotonic_clock = monotonic_clock
+        self._ocr_callable = ocr_callable
 
         self._profile = load_game_profile(
             self._config.game_name,
             games_directory=self._config.games_directory,
         )
+        self._hud_ocr_runtime: Any | None = None
+        self._rebuild_hud_ocr_runtime()
         self._match_state = MatchState(
             game_slug=self._profile.game_slug,
             max_notes_chars=self._config.max_notes_chars,
@@ -153,6 +160,10 @@ class WatchSession:
         self._reply_turn_lock = asyncio.Lock()
         self._cancelled_reply_ids: set[int] = set()
         self._active_state_task: asyncio.Task[ReplyResult] | None = None
+        self._active_bootstrap_task: asyncio.Task[MatchBootstrapResult] | None = None
+        self._bootstrap_completed = False
+        self._last_bootstrap_result: MatchBootstrapResult | None = None
+        self._last_bootstrap_attempt_monotonic: float | None = None
 
         self._subscribers: set[asyncio.Queue[SessionEvent | None]] = set()
         self._events_closed = False
@@ -199,6 +210,28 @@ class WatchSession:
     def status(self) -> SessionStatus:
         """Current lifecycle status of the session."""
         return self._status
+
+    def _rebuild_hud_ocr_runtime(self) -> None:
+        """Initialize or clear ``HudOcrRuntime`` according to ``_profile.hud_regions``."""
+        if self._config.enable_hud_ocr and self._profile.hud_regions:
+            from app.ocr.runtime import HudOcrRuntime
+
+            self._hud_ocr_runtime = HudOcrRuntime(
+                self._profile.hud_regions,
+                ocr_callable=self._ocr_callable,
+                max_side=self._config.jpeg_max_side,
+            )
+        else:
+            self._hud_ocr_runtime = None
+
+    def reload_profile(self) -> GameProfile:
+        """Reload ``games/<slug>/`` static files and refresh local HUD OCR regions."""
+        self._profile = load_game_profile(
+            self._config.game_name,
+            games_directory=self._config.games_directory,
+        )
+        self._rebuild_hud_ocr_runtime()
+        return self._profile
 
     def _emit(self, event: SessionEvent) -> None:
         """Broadcast ``event`` to every active subscriber without blocking."""
@@ -277,6 +310,7 @@ class WatchSession:
             routes_downgraded=self._routes_downgraded,
             video_escalations=self._video_escalations,
             pacing_mode=self._config.pacing_mode,
+            bootstrap_completed=self._bootstrap_completed,
         )
 
     async def start(self) -> None:
@@ -405,6 +439,10 @@ class WatchSession:
             if state_task is not None and not state_task.done():
                 state_task.cancel()
 
+            bootstrap_task = self._active_bootstrap_task
+            if bootstrap_task is not None and not bootstrap_task.done():
+                bootstrap_task.cancel()
+
             async with self._reply_turn_lock:
                 if (
                     self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
@@ -517,6 +555,10 @@ class WatchSession:
         state_task = self._active_state_task
         if state_task is not None and not state_task.done():
             state_task.cancel()
+
+        bootstrap_task = self._active_bootstrap_task
+        if bootstrap_task is not None and not bootstrap_task.done():
+            bootstrap_task.cancel()
 
         loop_task = self._loop_task
         if loop_task is not None and asyncio.current_task() is not loop_task:
@@ -968,21 +1010,230 @@ class WatchSession:
             return [clip.mp4_bytes], "video/mp4", temporal_note
         return [current_jpeg_bytes], "image/jpeg", None
 
-    def _prepare_frame_jpeg(
+    def _prepare_frame_and_ocr(
         self, frame: CapturedFrame, *, now_monotonic: float
-    ) -> bytes | None:
-        """Run L0 motion gate and JPEG compression off-thread; returns ``None`` if skipped."""
+    ) -> tuple[bytes | None, tuple[HudOcrReading, ...], str | None]:
+        """Run L0 motion gate, JPEG encode, and optional local HUD OCR off-thread."""
         if self._config.enable_motion_gate:
             motion_result = self._motion_gate.evaluate(
                 frame.image_bgr, now_monotonic=now_monotonic
             )
             if not motion_result.should_evaluate:
-                return None
-        return encode_jpeg(
+                return None, (), None
+
+        jpeg_bytes = encode_jpeg(
             frame.image_bgr,
             max_side=self._config.jpeg_max_side,
             quality=self._config.jpeg_quality,
         )
+        if self._hud_ocr_runtime is None:
+            return jpeg_bytes, (), None
+
+        try:
+            readings = tuple(
+                self._hud_ocr_runtime.read_changed_regions(frame.image_bgr)
+            )
+            return jpeg_bytes, readings, None
+        except Exception as error:  # noqa: BLE001
+            return jpeg_bytes, (), (str(error) or type(error).__name__)
+
+    async def _apply_ocr_readings(
+        self,
+        *,
+        frame_sequence: int,
+        readings: tuple[HudOcrReading, ...],
+    ) -> None:
+        """Apply validated local OCR readings into ``MatchState`` and persist changes."""
+        if not readings:
+            return
+        updated_monotonic = self._monotonic_clock()
+        any_changed = False
+        for reading in readings:
+            previous_field = self._match_state.get_field(reading.field_name)
+            written = self._match_state.set_field(
+                reading.field_name,
+                reading.value,
+                label=reading.label,
+                source=StateSource.OCR,
+                frame_sequence=frame_sequence,
+                confidence=reading.confidence,
+                updated_at=updated_monotonic,
+            )
+            if written:
+                current_field = self._match_state.get_field(reading.field_name)
+                if previous_field is None or (
+                    current_field is not None and current_field.has_previous_value
+                ):
+                    any_changed = True
+        if not any_changed:
+            return
+
+        persisted_paths = await self._persist_match_state(stage="ocr")
+        if persisted_paths is None:
+            return
+        markdown_path, _ = persisted_paths
+        self._emit(
+            StateUpdatedEvent(
+                frame_sequence=frame_sequence,
+                notes_markdown=self._match_state.notes_markdown,
+                markdown_path=markdown_path,
+                latency_seconds=0.0,
+                input_tokens=0,
+                output_tokens=0,
+                timestamp_epoch=time.time(),
+                match_state=self._match_state.to_dict(now_monotonic=updated_monotonic),
+            )
+        )
+
+    def _should_auto_bootstrap(
+        self, outcome: DecisionOutcome, *, now_monotonic: float
+    ) -> bool:
+        """Check whether this tick should automatically lock durable match anchors."""
+        if (
+            not self._config.enable_match_bootstrap
+            or not self._config.enable_state_updates
+            or self._bootstrap_completed
+            or self._stop_signal.is_set()
+            or not self._not_paused_signal.is_set()
+            or not isinstance(self._model_engine, StructuredJsonCapable)
+        ):
+            return False
+        if (
+            not outcome.gameplay_active
+            or outcome.gameplay_active_confidence
+            < self._config.bootstrap_min_gameplay_confidence
+        ):
+            return False
+        if self._last_bootstrap_attempt_monotonic is not None:
+            elapsed = max(0.0, now_monotonic - self._last_bootstrap_attempt_monotonic)
+            if elapsed < self._config.bootstrap_retry_cooldown_seconds:
+                return False
+        return True
+
+    async def bootstrap_match(
+        self,
+        *,
+        force: bool = False,
+        jpeg_bytes: bytes | None = None,
+        frame_sequence: int | None = None,
+    ) -> MatchBootstrapResult | None:
+        """Lock durable match-level anchors (e.g. 5v5 roster & player identity)."""
+        if self._bootstrap_completed and not force:
+            return self._last_bootstrap_result
+
+        resolved_jpeg = jpeg_bytes
+        resolved_frame_sequence = frame_sequence
+        if resolved_jpeg is None:
+            if not self._check_capture_alive():
+                raise CaptureError("Target game window is closed.")
+            frame = self._capture_source.latest_frame()
+            if not self._check_capture_alive():
+                raise CaptureError("Target game window is closed.")
+            if frame is None:
+                raise CaptureError("No captured game frame is available yet.")
+            resolved_frame_sequence = frame.sequence
+            resolved_jpeg = await asyncio.to_thread(
+                encode_jpeg,
+                frame.image_bgr,
+                max_side=self._config.jpeg_max_side,
+                quality=self._config.jpeg_quality,
+            )
+        if resolved_frame_sequence is None:
+            resolved_frame_sequence = (
+                self._last_frame_sequence if self._last_frame_sequence is not None else 0
+            )
+
+        bootstrap_task = asyncio.create_task(
+            run_match_bootstrap(
+                profile=self._profile,
+                match_state=self._match_state,
+                jpeg_bytes=resolved_jpeg,
+                model_engine=self._model_engine,
+                now_monotonic=self._monotonic_clock(),
+            ),
+            name=f"watch-match-bootstrap-{resolved_frame_sequence}",
+        )
+        self._active_bootstrap_task = bootstrap_task
+        try:
+            result = await asyncio.wait_for(
+                bootstrap_task,
+                timeout=self._config.bootstrap_timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            if not bootstrap_task.done():
+                bootstrap_task.cancel()
+            await asyncio.gather(bootstrap_task, return_exceptions=True)
+            if self._stop_signal.is_set():
+                return None
+            current_task = asyncio.current_task()
+            if current_task is not None and current_task.cancelling() > 0:
+                raise
+            return None
+        except TimeoutError:
+            self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
+            self._record_error(
+                stage="bootstrap",
+                message=(
+                    "Match bootstrap timed out after "
+                    f"{self._config.bootstrap_timeout_seconds:.1f}s."
+                ),
+                recoverable=True,
+            )
+            return None
+        except (EngineError, ValueError) as error:
+            self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
+            self._record_error(
+                stage="bootstrap",
+                message=str(error) or type(error).__name__,
+                recoverable=True,
+            )
+            return None
+        finally:
+            self._active_bootstrap_task = None
+
+        if self._stop_signal.is_set():
+            return None
+
+        updated_monotonic = self._monotonic_clock()
+        self._last_bootstrap_attempt_monotonic = updated_monotonic
+        written_count = 0
+        for anchor in result.anchored_fields:
+            written = self._match_state.set_field(
+                anchor.field_name,
+                anchor.value,
+                label=anchor.label,
+                source=StateSource.BOOTSTRAP,
+                frame_sequence=resolved_frame_sequence,
+                confidence=anchor.confidence,
+                min_confidence=self._config.bootstrap_min_field_confidence,
+                updated_at=updated_monotonic,
+                force=True,
+            )
+            if written:
+                written_count += 1
+
+        self._bootstrap_completed = True
+        self._last_bootstrap_result = result
+
+        if written_count > 0 or force:
+            persisted_paths = await self._persist_match_state(stage="bootstrap")
+            if persisted_paths is not None:
+                markdown_path, _ = persisted_paths
+                self._emit(
+                    StateUpdatedEvent(
+                        frame_sequence=resolved_frame_sequence,
+                        notes_markdown=self._match_state.notes_markdown,
+                        markdown_path=markdown_path,
+                        latency_seconds=result.latency_seconds,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        timestamp_epoch=time.time(),
+                        match_state=self._match_state.to_dict(
+                            now_monotonic=updated_monotonic
+                        ),
+                    )
+                )
+        return result
 
     async def _update_match_notes(
         self,
@@ -1079,6 +1330,7 @@ class WatchSession:
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 timestamp_epoch=time.time(),
+                match_state=self._match_state.to_dict(now_monotonic=updated_monotonic),
             )
         )
         return True
@@ -1158,8 +1410,8 @@ class WatchSession:
         self._last_frame_sequence = frame.sequence
 
         try:
-            jpeg_bytes = await asyncio.to_thread(
-                self._prepare_frame_jpeg,
+            jpeg_bytes, ocr_readings, ocr_error_message = await asyncio.to_thread(
+                self._prepare_frame_and_ocr,
                 frame,
                 now_monotonic=self._monotonic_clock(),
             )
@@ -1181,6 +1433,18 @@ class WatchSession:
                 )
             )
             return True
+
+        if ocr_error_message:
+            self._record_error(
+                stage="ocr",
+                message=f"Local HUD OCR failed: {ocr_error_message}",
+                recoverable=True,
+            )
+        elif ocr_readings:
+            await self._apply_ocr_readings(
+                frame_sequence=frame.sequence,
+                readings=ocr_readings,
+            )
 
         if self._pending_user_asks > 0:
             return self._check_capture_alive() and not self._stop_signal.is_set()
@@ -1262,6 +1526,21 @@ class WatchSession:
 
         if self._stop_signal.is_set():
             return False
+
+        if (
+            self._pending_user_asks == 0
+            and not reply_was_cancelled
+            and self._should_auto_bootstrap(
+                outcome, now_monotonic=self._monotonic_clock()
+            )
+        ):
+            await self.bootstrap_match(
+                force=False,
+                jpeg_bytes=jpeg_bytes,
+                frame_sequence=frame.sequence,
+            )
+            if self._stop_signal.is_set():
+                return False
 
         if (
             self._pending_user_asks == 0
