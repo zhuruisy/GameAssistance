@@ -1,0 +1,540 @@
+import {
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
+import type {
+  AppSettingsViewPayload,
+  AudioOutputDevicePayload,
+  SettingsUpdateRequestPayload,
+  SettingsUpdateResponsePayload,
+  TTSPreviewRequestPayload,
+  TTSPreviewResponsePayload,
+  TTSStatusPayload,
+} from "../../types/events";
+import { Button } from "../ui/button";
+
+export interface VoiceAudioSectionProps {
+  settings: AppSettingsViewPayload;
+  ttsStatus: TTSStatusPayload;
+  audioDevices: AudioOutputDevicePayload[];
+  isLoadingDevices: boolean;
+  liveVolume: number;
+  isSaving: boolean;
+  isPreviewing: boolean;
+  onLiveVolumeChange: (volume: number, options?: { commit?: boolean }) => void;
+  onToggleMute: () => Promise<void>;
+  onRefreshAudioDevices: () => Promise<AudioOutputDevicePayload[]>;
+  onSaveSettings: (
+    patch: SettingsUpdateRequestPayload,
+  ) => Promise<SettingsUpdateResponsePayload>;
+  onPreviewVoice: (
+    payload?: TTSPreviewRequestPayload,
+  ) => Promise<TTSPreviewResponsePayload>;
+}
+
+const VOICE_RESET_FIELDS = [
+  "tts_volume",
+  "tts_output_device",
+  "tts_enabled_default",
+  "tts_model",
+  "tts_voice",
+  "tts_speed",
+  "tts_instructions",
+];
+
+export function VoiceAudioSection({
+  settings,
+  ttsStatus,
+  audioDevices,
+  isLoadingDevices,
+  liveVolume,
+  isSaving,
+  isPreviewing,
+  onLiveVolumeChange,
+  onToggleMute,
+  onRefreshAudioDevices,
+  onSaveSettings,
+  onPreviewVoice,
+}: VoiceAudioSectionProps) {
+  const idPrefix = useId();
+  const volumeSliderId = `${idPrefix}-volume`;
+  const speedSliderId = `${idPrefix}-speed`;
+  const deviceSelectId = `${idPrefix}-device`;
+  const modelInputId = `${idPrefix}-model`;
+  const voiceInputId = `${idPrefix}-voice`;
+  const instructionsInputId = `${idPrefix}-instructions`;
+
+  const [selectedDevice, setSelectedDevice] = useState<string>(
+    settings.values.tts_output_device ?? "",
+  );
+  const [ttsModel, setTtsModel] = useState<string>(settings.values.tts_model);
+  const [ttsVoice, setTtsVoice] = useState<string>(settings.values.tts_voice);
+  const [ttsSpeed, setTtsSpeed] = useState<number>(settings.values.tts_speed);
+  const [ttsEnabledDefault, setTtsEnabledDefault] = useState<boolean>(
+    settings.values.tts_enabled_default,
+  );
+  const [ttsInstructions, setTtsInstructions] = useState<string>(
+    settings.values.tts_instructions ?? "",
+  );
+  const [statusMessage, setStatusMessage] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedDevice(settings.values.tts_output_device ?? "");
+    setTtsModel(settings.values.tts_model);
+    setTtsVoice(settings.values.tts_voice);
+    setTtsSpeed(settings.values.tts_speed);
+    setTtsEnabledDefault(settings.values.tts_enabled_default);
+    setTtsInstructions(settings.values.tts_instructions ?? "");
+  }, [settings]);
+
+  useEffect(() => {
+    void onRefreshAudioDevices();
+  }, [onRefreshAudioDevices]);
+
+  const volumePercent = Math.round(liveVolume * 100);
+  const volumeSliderProgress = `${Math.max(0, Math.min(100, (volumePercent / 150) * 100))}%`;
+  const clampedSpeed = Math.max(0.5, Math.min(2.0, ttsSpeed));
+  const speedSliderProgress = `${((clampedSpeed - 0.5) / 1.5) * 100}%`;
+
+  const handleSaveAudioForm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setStatusMessage(null);
+    try {
+      await onSaveSettings({
+        tts_volume: liveVolume,
+        tts_output_device: selectedDevice.trim() ? selectedDevice.trim() : null,
+        tts_enabled_default: ttsEnabledDefault,
+        tts_model: ttsModel.trim() || null,
+        tts_voice: ttsVoice.trim() || null,
+        tts_speed: Number(ttsSpeed.toFixed(2)),
+        tts_instructions: ttsInstructions.trim() ? ttsInstructions.trim() : null,
+      });
+      setStatusMessage({
+        kind: "success",
+        text: "声音与设备设置已保存并热生效（音量立即生效，音色/语速下一句生效）。",
+      });
+    } catch (error) {
+      setStatusMessage({
+        kind: "error",
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : "保存声音设置失败。",
+      });
+    }
+  };
+
+  const handleResetDefaults = async () => {
+    setStatusMessage(null);
+    try {
+      await onSaveSettings({ reset_fields: VOICE_RESET_FIELDS });
+      setStatusMessage({
+        kind: "success",
+        text: "已恢复声音与设备默认配置。",
+      });
+    } catch (error) {
+      setStatusMessage({
+        kind: "error",
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : "恢复默认设置失败。",
+      });
+    }
+  };
+
+  const handlePreview = async () => {
+    setStatusMessage(null);
+    try {
+      const response = await onPreviewVoice({
+        model: ttsModel.trim() || null,
+        voice: ttsVoice.trim() || null,
+        speed: Number(ttsSpeed.toFixed(2)),
+        volume: liveVolume,
+        output_device: selectedDevice.trim() ? selectedDevice.trim() : null,
+        instructions: ttsInstructions.trim() ? ttsInstructions.trim() : null,
+      });
+      setStatusMessage({
+        kind: "success",
+        text: `正在试听（首包 ${Math.round(response.ttfa_seconds * 1000)} ms · 设备：${response.output_device ?? "系统默认"}）。`,
+      });
+    } catch (error) {
+      setStatusMessage({
+        kind: "error",
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : "试听语音失败，请确认已配置 OpenRouter API Key。",
+      });
+    }
+  };
+
+  const deviceNames = new Set(audioDevices.map((device) => device.name));
+  const hasSavedMissingDevice =
+    Boolean(selectedDevice) && !deviceNames.has(selectedDevice);
+
+  return (
+    <form
+      aria-labelledby={`${idPrefix}-heading`}
+      onSubmit={(event) => void handleSaveAudioForm(event)}
+      className="space-y-4"
+    >
+      <div>
+        <h2
+          id={`${idPrefix}-heading`}
+          className="text-base font-semibold text-foreground"
+        >
+          语音与声音
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          音量调节通过音频回调平滑增益在 20 ms 内实时生效；音色、语速和输出设备保存后无需重连游戏即可生效。
+        </p>
+      </div>
+
+      {/* Real-time Volume Card */}
+      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor={volumeSliderId}
+            className="text-sm font-medium text-foreground"
+          >
+            实时语音音量
+          </label>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs tabular-nums text-primary">
+              {volumePercent}%
+            </span>
+            <Button
+              type="button"
+              variant={ttsStatus.muted ? "dangerSoft" : "secondary"}
+              size="sm"
+              aria-pressed={ttsStatus.muted}
+              onClick={() => void onToggleMute()}
+              className="h-7 px-2"
+            >
+              {ttsStatus.muted ? (
+                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {ttsStatus.muted ? "已静音" : "静音"}
+            </Button>
+          </div>
+        </div>
+
+        <input
+          id={volumeSliderId}
+          name="tts_volume"
+          type="range"
+          min={0}
+          max={150}
+          step={5}
+          value={volumePercent}
+          aria-valuetext={`${volumePercent}%`}
+          onChange={(changeEvent) =>
+            onLiveVolumeChange(Number(changeEvent.target.value) / 100, {
+              commit: false,
+            })
+          }
+          onPointerUp={(pointerEvent) =>
+            onLiveVolumeChange(
+              Number((pointerEvent.currentTarget as HTMLInputElement).value) /
+                100,
+              { commit: true },
+            )
+          }
+          onKeyUp={(keyEvent) =>
+            onLiveVolumeChange(
+              Number((keyEvent.currentTarget as HTMLInputElement).value) / 100,
+              { commit: true },
+            )
+          }
+          onBlur={(blurEvent) =>
+            onLiveVolumeChange(Number(blurEvent.currentTarget.value) / 100, {
+              commit: true,
+            })
+          }
+          style={
+            {
+              "--slider-progress": volumeSliderProgress,
+            } as CSSProperties
+          }
+          className="range-slider"
+        />
+
+        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>0%（无声）</span>
+          <span>100%（原声）</span>
+          <span className={volumePercent > 100 ? "text-warning" : ""}>
+            150%（软件增益·防破音限幅）
+          </span>
+        </div>
+      </div>
+
+      {/* Output Device & Voice Synthesis Config */}
+      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={deviceSelectId}
+              className="text-xs font-medium text-foreground"
+            >
+              音频输出设备（Windows WASAPI Shared）
+            </label>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isLoadingDevices}
+              onClick={() => void onRefreshAudioDevices()}
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <RefreshCw
+                className={
+                  isLoadingDevices ? "h-3 w-3 animate-spin" : "h-3 w-3"
+                }
+                aria-hidden="true"
+              />
+              刷新设备
+            </Button>
+          </div>
+          <select
+            id={deviceSelectId}
+            name="tts_output_device"
+            value={selectedDevice}
+            onChange={(changeEvent) => setSelectedDevice(changeEvent.target.value)}
+            className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          >
+            <option value="">跟随系统默认输出设备（推荐）</option>
+            {hasSavedMissingDevice ? (
+              <option value={selectedDevice}>
+                {selectedDevice}（当前未连接，播音时将自动回退系统默认）
+              </option>
+            ) : null}
+            {audioDevices.map((device) => (
+              <option key={device.name} value={device.name}>
+                {device.name}
+                {device.is_default ? " [系统默认]" : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Speed Slider */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor={speedSliderId}
+              className="text-xs font-medium text-foreground"
+            >
+              说话语速
+            </label>
+            <span className="font-mono text-xs tabular-nums text-foreground">
+              {ttsSpeed.toFixed(2)}×
+            </span>
+          </div>
+          <input
+            id={speedSliderId}
+            name="tts_speed"
+            type="range"
+            min={0.5}
+            max={2.0}
+            step={0.02}
+            value={clampedSpeed}
+            aria-valuetext={`${ttsSpeed.toFixed(2)} 倍速`}
+            onChange={(changeEvent) => setTtsSpeed(Number(changeEvent.target.value))}
+            style={
+              {
+                "--slider-progress": speedSliderProgress,
+              } as CSSProperties
+            }
+            className="range-slider"
+          />
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>0.50× 慢速</span>
+            <span>1.12× 推荐</span>
+            <span>2.00× 极速</span>
+          </div>
+        </div>
+
+        {/* TTS Model */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor={modelInputId}
+            className="block text-xs font-medium text-foreground"
+          >
+            TTS 语音模型（OpenRouter）
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {settings.presets.tts_models.map((preset) => {
+              const isSelected = ttsModel === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setTtsModel(preset.id);
+                    setTtsVoice(preset.default_voice);
+                  }}
+                  className={
+                    isSelected
+                      ? "rounded-md border border-primary/70 bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary cursor-pointer"
+                      : "rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            id={modelInputId}
+            name="tts_model"
+            type="text"
+            value={ttsModel}
+            onChange={(changeEvent) => setTtsModel(changeEvent.target.value)}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="bytedance-seed/seed-tts-3-0"
+            className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          />
+        </div>
+
+        {/* TTS Voice */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor={voiceInputId}
+            className="block text-xs font-medium text-foreground"
+          >
+            音色 ID（Voice）
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {settings.presets.tts_voices.map((voicePreset) => {
+              const isSelected = ttsVoice === voicePreset.id;
+              return (
+                <button
+                  key={voicePreset.id}
+                  type="button"
+                  onClick={() => {
+                    setTtsModel(voicePreset.model);
+                    setTtsVoice(voicePreset.id);
+                  }}
+                  className={
+                    isSelected
+                      ? "rounded-md border border-primary/70 bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary cursor-pointer"
+                      : "rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                  }
+                >
+                  {voicePreset.label}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            id={voiceInputId}
+            name="tts_voice"
+            type="text"
+            value={ttsVoice}
+            onChange={(changeEvent) => setTtsVoice(changeEvent.target.value)}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="multi_female_kailangjiejie_v3_uranus_bigtts"
+            className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          />
+        </div>
+
+        {/* Optional Voice Instructions */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor={instructionsInputId}
+            className="block text-xs font-medium text-foreground"
+          >
+            语气提示词（可选，留空保持最自然原生口吻）
+          </label>
+          <input
+            id={instructionsInputId}
+            name="tts_instructions"
+            type="text"
+            value={ttsInstructions}
+            onChange={(changeEvent) =>
+              setTtsInstructions(changeEvent.target.value)
+            }
+            placeholder="留空推荐；部分支持指令的模型可填如「轻快自然」"
+            className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          />
+        </div>
+
+        <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ttsEnabledDefault}
+            onChange={(changeEvent) =>
+              setTtsEnabledDefault(changeEvent.target.checked)
+            }
+            className="h-3.5 w-3.5 rounded border-border"
+          />
+          连接游戏开始观战时默认开启语音播报
+        </label>
+      </div>
+
+      {statusMessage ? (
+        <div
+          role={statusMessage.kind === "error" ? "alert" : "status"}
+          className={
+            statusMessage.kind === "error"
+              ? "rounded-md border border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+              : "rounded-md border border-success/40 bg-success/10 px-3 py-2 text-xs text-success"
+          }
+        >
+          {statusMessage.text}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="md"
+          disabled={isPreviewing}
+          onClick={() => void handlePreview()}
+        >
+          {isPreviewing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          试听当前声音
+        </Button>
+
+        <Button type="submit" variant="primary" size="md" disabled={isSaving}>
+          {isSaving ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          保存声音设置
+        </Button>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          disabled={isSaving}
+          onClick={() => void handleResetDefaults()}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          恢复默认
+        </Button>
+      </div>
+    </form>
+  );
+}

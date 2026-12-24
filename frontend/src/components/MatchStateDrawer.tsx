@@ -14,6 +14,7 @@ export interface MatchStateDrawerProps {
   matchState: MatchStatePayload | null;
   notesMarkdown: string;
   lastStateUpdateFrame: number | null;
+  variant?: "drawer" | "panel";
 }
 
 function formatFieldValue(value: unknown): string {
@@ -71,6 +72,7 @@ export function MatchStateDrawer({
   matchState,
   notesMarkdown,
   lastStateUpdateFrame,
+  variant = "drawer",
 }: MatchStateDrawerProps) {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -84,6 +86,71 @@ export function MatchStateDrawer({
       : structuredEntries.length > 0 || hasNotes
         ? "已载入记忆"
         : "等待首轮提取";
+
+  const contentBody = (
+    <>
+      {structuredEntries.length > 0 ? (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {structuredEntries.map(([fieldName, fieldRecord]) => (
+            <Badge
+              key={fieldName}
+              variant={getFieldBadgeVariant(fieldRecord.source)}
+              className="max-w-full whitespace-normal break-words font-mono text-[11px] font-normal"
+              title={`来源: ${fieldRecord.source} | 帧 #${fieldRecord.frame_sequence}`}
+            >
+              <span className="opacity-80">{fieldRecord.label}:</span>
+              <span className="font-medium">
+                {formatFieldValue(fieldRecord.value)}
+              </span>
+              <span className="text-[10px] opacity-75">
+                [{formatSourceLabel(fieldRecord.source)}]
+              </span>
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
+      {hasNotes ? (
+        <div className="prose-chat text-xs text-foreground/90">
+          <Streamdown>{notesMarkdown}</Streamdown>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          尚未生成低频局势笔记，进入对局后会自动刷新。
+        </p>
+      )}
+    </>
+  );
+
+  if (variant === "panel") {
+    return (
+      <section
+        aria-label="常驻局势记忆"
+        className="flex min-h-0 flex-1 flex-col bg-card/30"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-2 text-xs">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <BrainCircuit
+              className="h-3.5 w-3.5 shrink-0 text-primary/85"
+              aria-hidden="true"
+            />
+            <span className="font-medium text-foreground/90">局势记忆</span>
+            <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+              · {statusSummary}
+            </span>
+          </span>
+          {structuredEntries.length > 0 ? (
+            <Badge variant="muted" className="shrink-0 font-mono text-[10px]">
+              {structuredEntries.length} 字段
+            </Badge>
+          ) : null}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
+          {contentBody}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <Collapsible
@@ -125,36 +192,7 @@ export function MatchStateDrawer({
       </CollapsibleTrigger>
 
       <CollapsibleContent className="border-t border-border/70 bg-background/70 px-3 py-2.5">
-        {structuredEntries.length > 0 ? (
-          <div className="mb-2 flex flex-wrap gap-1.5">
-            {structuredEntries.map(([fieldName, fieldRecord]) => (
-              <Badge
-                key={fieldName}
-                variant={getFieldBadgeVariant(fieldRecord.source)}
-                className="max-w-full whitespace-normal break-words font-mono text-[11px] font-normal"
-                title={`来源: ${fieldRecord.source} | 帧 #${fieldRecord.frame_sequence}`}
-              >
-                <span className="opacity-80">{fieldRecord.label}:</span>
-                <span className="font-medium">
-                  {formatFieldValue(fieldRecord.value)}
-                </span>
-                <span className="text-[10px] opacity-75">
-                  [{formatSourceLabel(fieldRecord.source)}]
-                </span>
-              </Badge>
-            ))}
-          </div>
-        ) : null}
-
-        {hasNotes ? (
-          <div className="prose-chat text-xs text-foreground/90">
-            <Streamdown>{notesMarkdown}</Streamdown>
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            尚未生成低频局势笔记，进入对局后会自动刷新。
-          </p>
-        )}
+        {contentBody}
       </CollapsibleContent>
     </Collapsible>
   );

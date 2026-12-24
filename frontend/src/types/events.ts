@@ -41,6 +41,7 @@ export type SSEEventType =
   | "reply_cancelled"
   | "state_updated"
   | "tts_status"
+  | "settings_updated"
   | "session_error";
 
 export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
@@ -56,6 +57,7 @@ export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
   "reply_cancelled",
   "state_updated",
   "tts_status",
+  "settings_updated",
   "session_error",
 ] as const;
 
@@ -184,7 +186,169 @@ export interface TTSStatusPayload {
   model: string | null;
   voice: string | null;
   speed: number | null;
+  volume?: number | null;
+  output_device?: string | null;
   stats: TTSStatsPayload | null;
+}
+
+export type ApiKeyProvider = "gemini" | "openrouter" | "openai";
+export type SecretFieldName =
+  | "gemini_api_key"
+  | "openrouter_api_key"
+  | "openai_api_key";
+export type KeySource = "user_settings" | "env" | "none";
+export type StorageProtection = "dpapi" | "plain" | null;
+
+export interface ApiKeyStatusPayload {
+  configured: boolean;
+  source: KeySource;
+  masked_preview: string | null;
+  storage_protection: StorageProtection;
+  has_env_fallback: boolean;
+}
+
+export interface AppSettingsValuesPayload {
+  tts_volume: number;
+  tts_output_device: string | null;
+  tts_enabled_default: boolean;
+  tts_model: string;
+  tts_voice: string;
+  tts_speed: number;
+  tts_instructions: string | null;
+  engine: EngineName;
+  gemini_model: string;
+  gemini_utility_model: string;
+  gemini_medium_model: string;
+  gemini_strong_model: string;
+  gemini_decision_model: string;
+  openrouter_model: string;
+  openrouter_utility_model: string | null;
+  openrouter_medium_model: string;
+  openrouter_strong_model: string;
+  openrouter_reasoning_enabled: boolean;
+  openai_model: string;
+  openai_medium_model: string | null;
+  openai_strong_model: string;
+  agent_model: string | null;
+  default_pacing: PacingRequestOption;
+  default_video_mode: VideoEscalationMode;
+  enable_session_log_default: boolean;
+}
+
+export interface TTSModelPresetPayload {
+  id: string;
+  label: string;
+  default_voice: string;
+}
+
+export interface TTSVoicePresetPayload {
+  id: string;
+  label: string;
+  model: string;
+}
+
+export interface SettingsPresetsPayload {
+  tts_models: TTSModelPresetPayload[];
+  tts_voices: TTSVoicePresetPayload[];
+  llm_models: Record<EngineName, Record<string, string[]>>;
+}
+
+export interface AppSettingsViewPayload {
+  settings_path: string;
+  dpapi_supported: boolean;
+  has_any_llm_key: boolean;
+  api_keys: Record<SecretFieldName, ApiKeyStatusPayload>;
+  values: AppSettingsValuesPayload;
+  overridden_fields: string[];
+  presets: SettingsPresetsPayload;
+  active_session_running?: boolean;
+}
+
+export interface SettingsUpdateRequestPayload {
+  gemini_api_key?: string | null;
+  openrouter_api_key?: string | null;
+  openai_api_key?: string | null;
+  tts_volume?: number | null;
+  tts_output_device?: string | null;
+  tts_enabled_default?: boolean | null;
+  tts_model?: string | null;
+  tts_voice?: string | null;
+  tts_speed?: number | null;
+  tts_instructions?: string | null;
+  engine?: EngineName | null;
+  gemini_model?: string | null;
+  gemini_utility_model?: string | null;
+  gemini_medium_model?: string | null;
+  gemini_strong_model?: string | null;
+  gemini_decision_model?: string | null;
+  openrouter_model?: string | null;
+  openrouter_utility_model?: string | null;
+  openrouter_medium_model?: string | null;
+  openrouter_strong_model?: string | null;
+  openrouter_reasoning_enabled?: boolean | null;
+  openai_model?: string | null;
+  openai_medium_model?: string | null;
+  openai_strong_model?: string | null;
+  agent_model?: string | null;
+  default_pacing?: PacingRequestOption | null;
+  default_video_mode?: VideoEscalationMode | null;
+  enable_session_log_default?: boolean | null;
+  reset_fields?: string[];
+}
+
+export interface SettingsHotReloadSummaryPayload {
+  volume_applied_live: boolean;
+  tts_config_applied: boolean;
+  requires_session_restart_for_models: boolean;
+}
+
+export interface SettingsUpdateResponsePayload {
+  settings: AppSettingsViewPayload;
+  hot_reload: SettingsHotReloadSummaryPayload;
+}
+
+export interface AudioOutputDevicePayload {
+  name: string;
+  host_api: string;
+  is_default: boolean;
+  is_wasapi: boolean;
+}
+
+export interface AudioDevicesResponsePayload {
+  selected_device: string | null;
+  devices: AudioOutputDevicePayload[];
+}
+
+export interface TTSPreviewRequestPayload {
+  text?: string;
+  model?: string | null;
+  voice?: string | null;
+  speed?: number | null;
+  volume?: number | null;
+  output_device?: string | null;
+  instructions?: string | null;
+}
+
+export interface TTSPreviewResponsePayload {
+  ok: boolean;
+  model: string;
+  voice: string;
+  speed: number;
+  volume: number;
+  output_device: string | null;
+  ttfa_seconds: number;
+}
+
+export interface TestApiKeyRequestPayload {
+  provider: ApiKeyProvider;
+  api_key?: string | null;
+}
+
+export interface TestApiKeyResponsePayload {
+  provider: ApiKeyProvider;
+  ok: boolean;
+  latency_seconds: number;
+  detail: string;
 }
 
 export interface UserChatHistoryItem {
@@ -365,6 +529,9 @@ export type TypedSSEEnvelope =
       event_type: "state_updated";
     })
   | (OutboundSSEEnvelope<TTSStatusPayload> & { event_type: "tts_status" })
+  | (OutboundSSEEnvelope<AppSettingsViewPayload> & {
+      event_type: "settings_updated";
+    })
   | (OutboundSSEEnvelope<SessionErrorEventPayload> & {
       event_type: "session_error";
     });

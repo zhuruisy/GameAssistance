@@ -52,6 +52,7 @@ SSEEventType = Literal[
     "reply_cancelled",
     "state_updated",
     "tts_status",
+    "settings_updated",
     "session_error",
 ]
 
@@ -318,6 +319,8 @@ def build_tts_status_payload(
     model: str | None = None,
     voice: str | None = None,
     speed: float | None = None,
+    volume: float | None = None,
+    output_device: str | None = None,
 ) -> dict[str, Any]:
     """Build the normalized payload for ``tts_status`` events and controller snapshots."""
     resolved_model = (
@@ -328,6 +331,16 @@ def build_tts_status_payload(
     )
     resolved_speed = (
         speed if speed is not None else (config.speed if config is not None else None)
+    )
+    resolved_volume = (
+        volume
+        if volume is not None
+        else (config.volume if config is not None else 1.0)
+    )
+    resolved_output_device = (
+        output_device
+        if output_device is not None
+        else (config.output_device if config is not None else None)
     )
     if muted is not None:
         resolved_muted = bool(muted)
@@ -343,6 +356,8 @@ def build_tts_status_payload(
         "model": resolved_model,
         "voice": resolved_voice,
         "speed": _round_optional(resolved_speed, 3, parameter_name="speed"),
+        "volume": _round_optional(resolved_volume, 3, parameter_name="volume"),
+        "output_device": resolved_output_device,
         "stats": serialize_tts_stats(stats) if stats is not None else None,
     }
 

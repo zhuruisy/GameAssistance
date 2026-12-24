@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -33,7 +33,15 @@ from app.agent import (
     ToolActivityEvent,
     create_agent_backend,
 )
-from app.api.schemas import ChatRequest, SessionAskRequest, SessionStartRequest
+from app.api.schemas import (
+    ApiKeyProvider,
+    ChatRequest,
+    SessionAskRequest,
+    SessionStartRequest,
+    SettingsUpdateRequest,
+    TTSPreviewRequest,
+    TestApiKeyRequest,
+)
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
 from app.config import EngineName, Settings, load_settings
 from app.encode import encode_jpeg
@@ -74,6 +82,12 @@ from app.session import (
     WatchSession,
     default_session_log_path,
 )
+from app.settings_store import (
+    MODEL_FIELD_NAMES,
+    SECRET_FIELD_NAMES,
+    USER_EDITABLE_FIELDS,
+    UserSettingsStore,
+)
 from app.state import (
     DEFAULT_GAME_SLUG,
     GAMES_DIR,
@@ -81,13 +95,113 @@ from app.state import (
     resolve_pacing_mode,
     slugify_game_name,
 )
-from app.tts import TTSError, create_tts_consumer
+from app.tts import (
+    AudioOutputDevice,
+    AudioPlayer,
+    SpeechProvider,
+    TTSError,
+    create_audio_player,
+    create_speech_provider,
+    create_tts_config,
+    create_tts_consumer,
+    list_audio_output_devices,
+)
 
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
 DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE = 256
 DEFAULT_CHAT_HISTORY_MAX_ITEMS = 100
 DEFAULT_CONVERSATION_TURNS_MAX = 16
 _TTS_TASK_SHUTDOWN_TIMEOUT_SECONDS = 2.0
+_API_KEY_PROBE_TIMEOUT_SECONDS = 10.0
+
+_PROVIDER_SECRET_FIELD: dict[ApiKeyProvider, str] = {
+    "gemini": "gemini_api_key",
+    "openrouter": "openrouter_api_key",
+    "openai": "openai_api_key",
+}
+_PROVIDER_DISPLAY_NAMES: dict[ApiKeyProvider, str] = {
+    "gemini": "Google Gemini",
+    "openrouter": "OpenRouter",
+    "openai": "OpenAI",
+}
+
+
+async def _probe_provider_api_key(
+    provider: ApiKeyProvider,
+    api_key: str,
+) -> tuple[bool, float, str]:
+    """Run a lightweight zero-token read-only connectivity check for ``provider``.
+
+    API keys are always transmitted via HTTP headers (never URL query strings)
+    and redacted from every returned message.
+    """
+    import httpx2
+
+    started_at = time.perf_counter()
+    if provider == "gemini":
+        url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+        headers = {"x-goog-api-key": api_key}
+    elif provider == "openrouter":
+        url = "https://openrouter.ai/api/v1/auth/key"
+        headers = {"Authorization": f"Bearer {api_key}"}
+    elif provider == "openai":
+        url = "https://api.openai.com/v1/models"
+        headers = {"Authorization": f"Bearer {api_key}"}
+    else:
+        raise ValueError(f"Unsupported provider: {provider!r}.")
+
+    display_name = _PROVIDER_DISPLAY_NAMES[provider]
+    timeout = httpx2.Timeout(_API_KEY_PROBE_TIMEOUT_SECONDS)
+
+    try:
+        async with httpx2.AsyncClient(timeout=timeout) as http_client:
+            response = await http_client.get(url, headers=headers)
+    except httpx2.TimeoutException:
+        elapsed = max(0.0, time.perf_counter() - started_at)
+        return False, elapsed, f"{display_name} 连接超时，请检查本机网络或代理设置。"
+    except Exception as error:
+        elapsed = max(0.0, time.perf_counter() - started_at)
+        safe_detail = str(error).replace(api_key, "[REDACTED]")
+        return False, elapsed, f"{display_name} 连接失败：{safe_detail}"
+
+    elapsed = max(0.0, time.perf_counter() - started_at)
+    if response.status_code == 200:
+        detail = f"{display_name} 连接成功，密钥验证通过。"
+        if provider == "openrouter":
+            try:
+                body = response.json()
+                key_data = body.get("data") if isinstance(body, dict) else None
+                if isinstance(key_data, dict):
+                    label = str(key_data.get("label") or "").strip()
+                    if label:
+                        detail = f"{display_name} 连接成功（{label}）。"
+            except Exception:
+                pass
+        return True, elapsed, detail
+
+    if response.status_code in (401, 403):
+        return (
+            False,
+            elapsed,
+            f"{display_name} 拒绝了该 API Key（HTTP {response.status_code}），请检查是否复制完整或已失效。",
+        )
+
+    if response.status_code == 429:
+        return (
+            True,
+            elapsed,
+            f"{display_name} 密钥有效，但当前触发了限流（HTTP 429）。",
+        )
+
+    raw_snippet = response.text.strip().replace(api_key, "[REDACTED]")
+    if len(raw_snippet) > 160:
+        raw_snippet = raw_snippet[:157] + "..."
+    return (
+        False,
+        elapsed,
+        f"{display_name} 返回异常状态 HTTP {response.status_code}"
+        + (f"：{raw_snippet}" if raw_snippet else "。"),
+    )
 
 
 class SessionConflictError(Exception):
@@ -538,9 +652,14 @@ class SessionController:
         self,
         *,
         settings_loader: Callable[[], Settings] = load_settings,
+        settings_store: UserSettingsStore | None = None,
         capture_factory: Callable[[CaptureConfig], CaptureSource] = ProcessCapture,
         engine_factory: Callable[[Settings], Engine] = create_engine,
         tts_consumer_factory: Callable[..., Any] = create_tts_consumer,
+        speech_provider_factory: Callable[[Settings], SpeechProvider] = create_speech_provider,
+        audio_player_factory: Callable[..., AudioPlayer] = create_audio_player,
+        audio_devices_lister: Callable[[], list[AudioOutputDevice]] = list_audio_output_devices,
+        api_key_tester: Callable[[ApiKeyProvider, str], Awaitable[tuple[bool, float, str]]] | None = None,
         agent_backend_factory: Callable[..., AgentBackend] = create_agent_backend,
         web_searcher_factory: Callable[[Settings], Any] | None = None,
         ocr_callable: OcrCallable | None = None,
@@ -560,10 +679,27 @@ class SessionController:
                 f"(got {subscriber_queue_maxsize!r})."
             )
 
-        self._settings_loader = settings_loader
+        if settings_store is not None:
+            self._settings_store: UserSettingsStore | None = settings_store
+            self._settings_loader = (
+                settings_store.load_effective_settings
+                if settings_loader is load_settings
+                else settings_loader
+            )
+        elif settings_loader is load_settings:
+            self._settings_store = UserSettingsStore()
+            self._settings_loader = self._settings_store.load_effective_settings
+        else:
+            self._settings_store = None
+            self._settings_loader = settings_loader
+
         self._capture_factory = capture_factory
         self._engine_factory = engine_factory
         self._tts_consumer_factory = tts_consumer_factory
+        self._speech_provider_factory = speech_provider_factory
+        self._audio_player_factory = audio_player_factory
+        self._audio_devices_lister = audio_devices_lister
+        self._api_key_tester = api_key_tester
         self._agent_backend_factory = agent_backend_factory
         self._web_searcher_factory = web_searcher_factory
         self._ocr_callable = ocr_callable
@@ -605,6 +741,10 @@ class SessionController:
         self._idle_tts_task: asyncio.Task[None] | None = None
         self._idle_tts_enabled = False
         self._idle_tts_status_reason = "idle"
+
+        # Dedicated short-lived TTS preview playback tracking.
+        self._active_preview_task: asyncio.Task[None] | None = None
+        self._active_preview_player: AudioPlayer | None = None
 
     def _resolved_games_directory(self) -> Path:
         return (
@@ -689,7 +829,33 @@ class SessionController:
         )
         return self._broadcast_outbound(outbound)
 
+    def _load_settings_safely(self) -> Settings | None:
+        try:
+            return self._settings_loader()
+        except Exception:
+            return None
+
+    def _redact_all_secrets(
+        self,
+        message: str,
+        settings: Settings | None = None,
+    ) -> str:
+        sanitized = _redact_secrets(message, settings)
+        latest = self._load_settings_safely()
+        if latest is not None and latest is not settings:
+            sanitized = _redact_secrets(sanitized, latest)
+        return sanitized
+
     def _build_run_tts_status(self, run: _SessionRun | None) -> dict[str, Any]:
+        current_settings = self._load_settings_safely()
+        configured_volume = (
+            current_settings.tts_volume if current_settings is not None else 1.0
+        )
+        configured_device = (
+            current_settings.tts_output_device
+            if current_settings is not None
+            else None
+        )
         if run is None:
             if self._idle_tts_enabled and self._idle_speech_consumer is not None:
                 consumer = self._idle_speech_consumer
@@ -704,12 +870,16 @@ class SessionController:
                 enabled=False,
                 status_reason=self._idle_tts_status_reason,
                 muted=self._preferred_muted,
+                volume=configured_volume,
+                output_device=configured_device,
             )
         if not run.tts_enabled or run.speech_consumer is None:
             return build_tts_status_payload(
                 enabled=False,
                 status_reason=run.tts_status_reason,
                 muted=self._preferred_muted,
+                volume=configured_volume,
+                output_device=configured_device,
             )
         consumer = run.speech_consumer
         return build_tts_status_payload(
@@ -935,9 +1105,29 @@ class SessionController:
             with contextlib.suppress(Exception):
                 await consumer.aclose()
 
+    async def _cancel_active_preview(self) -> bool:
+        """Stop any in-flight voice preview immediately and release its audio stream."""
+        preview_task = self._active_preview_task
+        preview_player = self._active_preview_player
+        had_preview = (
+            (preview_task is not None and not preview_task.done())
+            or (preview_player is not None and preview_player.is_playing())
+        )
+        if preview_player is not None:
+            with contextlib.suppress(Exception):
+                preview_player.clear(new_generation_id=1)
+        if preview_task is not None and not preview_task.done():
+            preview_task.cancel()
+            await asyncio.gather(preview_task, return_exceptions=True)
+        self._active_preview_task = None
+        self._active_preview_player = None
+        return had_preview
+
     async def _interrupt_all_tts(self, *, reason: str) -> bool:
-        """Interrupt active-session TTS and/or idle TTS playback."""
+        """Interrupt active-session TTS, idle TTS, and any voice preview playback."""
         interrupted = False
+        if await self._cancel_active_preview():
+            interrupted = True
         run = self._active_run
         if run is not None and run.speech_consumer is not None:
             if await run.speech_consumer.interrupt(reason=reason):
@@ -1939,6 +2129,328 @@ class SessionController:
             self._broadcast_event("tts_status", tts_payload)
             return tts_payload
 
+    def get_settings_payload(self) -> dict[str, Any]:
+        """Return the safe, secret-free App Settings Center payload."""
+        if self._settings_store is not None:
+            public_view = self._settings_store.build_public_view()
+        else:
+            # Read-only fallback for tests that inject a custom settings_loader only.
+            transient_store = UserSettingsStore(
+                settings_path=Path(f"__nonexistent_settings_{id(self)}__.json"),
+                base_settings_factory=self._settings_loader,
+            )
+            public_view = transient_store.build_public_view()
+        return {
+            **public_view,
+            "active_session_running": self.is_active,
+        }
+
+    async def update_settings(
+        self,
+        request_body: SettingsUpdateRequest,
+    ) -> dict[str, Any]:
+        """Persist sparse settings updates, hot-reload live TTS, and broadcast SSE."""
+        if self._shutdown_called:
+            raise SessionConflictError("Server is shutting down.")
+        if self._settings_store is None:
+            raise SessionConflictError(
+                "User settings persistence is disabled for this controller instance."
+            )
+
+        patch = request_body.to_patch_dict()
+        reset_fields = list(request_body.reset_fields)
+
+        async with self._lifecycle_lock:
+            previous_settings = self._settings_loader()
+            new_settings = self._settings_store.update(
+                patch,
+                reset_fields=reset_fields,
+            )
+
+            previous_openrouter_key = (
+                previous_settings.openrouter_api_key.get_secret_value()
+                if previous_settings.openrouter_api_key is not None
+                else ""
+            )
+            new_openrouter_key = (
+                new_settings.openrouter_api_key.get_secret_value()
+                if new_settings.openrouter_api_key is not None
+                else ""
+            )
+            openrouter_key_changed = previous_openrouter_key != new_openrouter_key
+
+            volume_changed = new_settings.tts_volume != previous_settings.tts_volume
+            tts_config_changed = any(
+                getattr(new_settings, field_name) != getattr(previous_settings, field_name)
+                for field_name in (
+                    "tts_model",
+                    "tts_voice",
+                    "tts_speed",
+                    "tts_volume",
+                    "tts_output_device",
+                    "tts_instructions",
+                )
+            )
+            model_settings_changed = any(
+                field_name in patch or field_name in reset_fields
+                for field_name in (*MODEL_FIELD_NAMES, *SECRET_FIELD_NAMES)
+            )
+
+            volume_applied_live = False
+            tts_config_applied = False
+            updated_tts_config = create_tts_config(new_settings)
+
+            run = self._active_run
+            if run is not None and run.speech_consumer is not None:
+                if tts_config_changed:
+                    update_method = getattr(run.speech_consumer, "update_config", None)
+                    if callable(update_method):
+                        update_method(updated_tts_config)
+                        tts_config_applied = True
+                        volume_applied_live = volume_changed
+                    elif volume_changed:
+                        set_vol = getattr(run.speech_consumer, "set_volume", None)
+                        if callable(set_vol):
+                            set_vol(new_settings.tts_volume)
+                            volume_applied_live = True
+
+            if self._idle_speech_consumer is not None:
+                if openrouter_key_changed:
+                    await self._teardown_idle_tts_consumer()
+                    if new_settings.openrouter_api_key is None:
+                        self._idle_tts_status_reason = "missing_api_key"
+                elif tts_config_changed:
+                    update_method = getattr(
+                        self._idle_speech_consumer, "update_config", None
+                    )
+                    if callable(update_method):
+                        update_method(updated_tts_config)
+                        tts_config_applied = True
+                        volume_applied_live = volume_applied_live or volume_changed
+                    elif volume_changed:
+                        set_vol = getattr(
+                            self._idle_speech_consumer, "set_volume", None
+                        )
+                        if callable(set_vol):
+                            set_vol(new_settings.tts_volume)
+                            volume_applied_live = True
+            elif run is None and openrouter_key_changed:
+                if new_settings.openrouter_api_key is not None:
+                    if self._idle_tts_status_reason == "missing_api_key":
+                        self._idle_tts_status_reason = "idle"
+                else:
+                    self._idle_tts_status_reason = "missing_api_key"
+
+            # Also update an active voice preview player's volume immediately if playing.
+            if volume_changed and self._active_preview_player is not None:
+                set_preview_volume = getattr(
+                    self._active_preview_player, "set_volume", None
+                )
+                if callable(set_preview_volume):
+                    set_preview_volume(new_settings.tts_volume)
+                    volume_applied_live = True
+
+            if tts_config_changed or openrouter_key_changed:
+                self._broadcast_event(
+                    "tts_status",
+                    self._build_run_tts_status(run),
+                )
+
+            settings_payload = self.get_settings_payload()
+            self._broadcast_event("settings_updated", settings_payload)
+
+            return {
+                "settings": settings_payload,
+                "hot_reload": {
+                    "volume_applied_live": volume_applied_live,
+                    "tts_config_applied": tts_config_applied,
+                    "requires_session_restart_for_models": bool(
+                        self.is_active and model_settings_changed
+                    ),
+                },
+            }
+
+    async def list_audio_devices(self) -> dict[str, Any]:
+        """Enumerate host audio output devices off-thread without blocking asyncio."""
+        devices = await asyncio.to_thread(self._audio_devices_lister)
+        current_settings = self._load_settings_safely()
+        selected_device = (
+            current_settings.tts_output_device
+            if current_settings is not None
+            else None
+        )
+        return {
+            "selected_device": selected_device,
+            "devices": [
+                {
+                    "name": device.name,
+                    "host_api": device.host_api,
+                    "is_default": device.is_default,
+                    "is_wasapi": device.is_wasapi,
+                }
+                for device in devices
+            ],
+        }
+
+    async def preview_tts(self, request_body: TTSPreviewRequest) -> dict[str, Any]:
+        """Synthesize and play one short voice sample using current or unsaved overrides."""
+        if self._shutdown_called:
+            raise SessionConflictError("Server is shutting down.")
+
+        settings = self._settings_loader()
+        if (
+            self._speech_provider_factory is create_speech_provider
+            and settings.openrouter_api_key is None
+        ):
+            raise TTSError("请先在「API 密钥」中配置 OpenRouter Key，再试听语音。")
+
+        preview_output_device = (
+            request_body.output_device
+            if "output_device" in request_body.model_fields_set
+            else settings.tts_output_device
+        )
+        preview_instructions = (
+            request_body.instructions
+            if "instructions" in request_body.model_fields_set
+            else settings.tts_instructions
+        )
+        preview_config = create_tts_config(
+            settings,
+            model=request_body.model,
+            voice=request_body.voice,
+            speed=request_body.speed,
+            volume=request_body.volume,
+            output_device=preview_output_device,
+            instructions=preview_instructions,
+        )
+
+        await self._interrupt_all_tts(reason="tts_preview")
+
+        started_at = time.perf_counter()
+        speech_provider = self._speech_provider_factory(settings)
+        audio_player = self._audio_player_factory(
+            initial_volume=preview_config.volume,
+            output_device_name=preview_config.output_device,
+        )
+        pcm_stream = None
+        handed_off_to_task = False
+
+        try:
+            pcm_stream = await speech_provider.synthesize_stream(
+                request_body.text,
+                preview_config,
+            )
+            audio_player.start(pcm_stream.audio_spec)
+
+            first_chunk: bytes | None = None
+            async for chunk_bytes in pcm_stream.chunks:
+                if chunk_bytes:
+                    first_chunk = chunk_bytes
+                    break
+
+            ttfa_seconds = max(0.0, time.perf_counter() - started_at)
+            if first_chunk is not None:
+                audio_player.enqueue(first_chunk, generation_id=0)
+            else:
+                raise TTSError("语音试听未返回任何音频数据，请检查模型或音色 ID。")
+
+            async def _drain_preview_playback() -> None:
+                try:
+                    async with contextlib.aclosing(pcm_stream.chunks):
+                        async for remaining_chunk in pcm_stream.chunks:
+                            if remaining_chunk:
+                                accepted = audio_player.enqueue(
+                                    remaining_chunk, generation_id=0
+                                )
+                                if not accepted:
+                                    return
+                    mark_complete = getattr(
+                        audio_player, "mark_utterance_complete", None
+                    )
+                    if callable(mark_complete):
+                        mark_complete(generation_id=0)
+                    while audio_player.is_playing():
+                        await asyncio.sleep(0.04)
+                except asyncio.CancelledError:
+                    with contextlib.suppress(Exception):
+                        audio_player.clear(new_generation_id=1)
+                    raise
+                except Exception:
+                    pass
+                finally:
+                    with contextlib.suppress(Exception):
+                        audio_player.close()
+                    with contextlib.suppress(Exception):
+                        await speech_provider.aclose()
+                    if self._active_preview_player is audio_player:
+                        self._active_preview_player = None
+                    if self._active_preview_task is asyncio.current_task():
+                        self._active_preview_task = None
+
+            self._active_preview_player = audio_player
+            self._active_preview_task = asyncio.create_task(
+                _drain_preview_playback(),
+                name="api-tts-preview",
+            )
+            handed_off_to_task = True
+            return {
+                "ok": True,
+                "model": preview_config.model,
+                "voice": preview_config.voice,
+                "speed": round(preview_config.speed, 3),
+                "volume": round(preview_config.volume, 3),
+                "output_device": getattr(audio_player, "device_name", None)
+                or preview_config.output_device,
+                "ttfa_seconds": round(ttfa_seconds, 3),
+            }
+        except TTSError as error:
+            raise TTSError(self._redact_all_secrets(str(error), settings)) from None
+        finally:
+            if not handed_off_to_task:
+                if pcm_stream is not None:
+                    aclose_chunks = getattr(pcm_stream.chunks, "aclose", None)
+                    if callable(aclose_chunks):
+                        with contextlib.suppress(Exception):
+                            await aclose_chunks()
+                with contextlib.suppress(Exception):
+                    audio_player.close()
+                with contextlib.suppress(Exception):
+                    await speech_provider.aclose()
+
+    async def test_api_key(self, request_body: TestApiKeyRequest) -> dict[str, Any]:
+        """Validate a draft or saved API key using a lightweight zero-token probe."""
+        provider = request_body.provider
+        api_key = request_body.api_key
+        if not api_key:
+            effective_settings = self._settings_loader()
+            secret_field = _PROVIDER_SECRET_FIELD[provider]
+            secret_holder = getattr(effective_settings, secret_field)
+            api_key = (
+                secret_holder.get_secret_value().strip()
+                if secret_holder is not None
+                else ""
+            )
+
+        if not api_key:
+            return {
+                "provider": provider,
+                "ok": False,
+                "latency_seconds": 0.0,
+                "detail": f"尚未配置 {_PROVIDER_DISPLAY_NAMES[provider]} 的 API Key。",
+            }
+
+        tester = self._api_key_tester or _probe_provider_api_key
+        ok, latency_seconds, detail = await tester(provider, api_key)
+        safe_detail = self._redact_all_secrets(
+            detail.replace(api_key, "[REDACTED]")
+        )
+        return {
+            "provider": provider,
+            "ok": bool(ok),
+            "latency_seconds": round(max(0.0, float(latency_seconds)), 3),
+            "detail": safe_detail,
+        }
+
     async def subscribe_sse(
         self,
         *,
@@ -1992,6 +2504,7 @@ class SessionController:
 
     async def shutdown(self) -> None:
         """Cancel active outer agent turns, stop any session, close TTS, and close SSE."""
+        await self._cancel_active_preview()
         await self._cancel_active_agent_turn()
         await self.stop(reason="server_shutdown")
         await self._teardown_idle_tts_consumer()

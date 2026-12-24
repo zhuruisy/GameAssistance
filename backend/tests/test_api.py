@@ -266,6 +266,8 @@ class FakeSpeechConsumer:
         *,
         voice: str | None = None,
         speed: float | None = None,
+        volume: float | None = None,
+        output_device: str | None = None,
         fail_warmup: bool = False,
         speaking_when_interrupted: bool = False,
     ) -> None:
@@ -273,14 +275,34 @@ class FakeSpeechConsumer:
             model="bytedance-seed/seed-tts-3-0",
             voice=voice or "multi_female_kailangjiejie_v3_uranus_bigtts",
             speed=speed if speed is not None else 1.12,
+            volume=volume if volume is not None else 1.0,
+            output_device=output_device,
         )
         self._fail_warmup = fail_warmup
         self._is_muted = False
         self._speaking = speaking_when_interrupted
         self.interrupt_reasons: list[str] = []
+        self.updated_configs: list[TTSConfig] = []
+        self.updated_volumes: list[float] = []
         self.closed = False
         self.events_seen = 0
         self._interrupts_count = 0
+
+    def set_volume(self, volume: float) -> float:
+        self.updated_volumes.append(volume)
+        self.config = TTSConfig(
+            model=self.config.model,
+            voice=self.config.voice,
+            speed=self.config.speed,
+            volume=volume,
+            output_device=self.config.output_device,
+        )
+        return volume
+
+    def update_config(self, new_config: TTSConfig) -> TTSConfig:
+        self.updated_configs.append(new_config)
+        self.config = new_config
+        return new_config
 
     @property
     def is_muted(self) -> bool:
@@ -1793,6 +1815,293 @@ class TestAlwaysOnChatCoordinator(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(direct_json["mode"], "medium")
                 self.assertEqual(direct_json["frame_sequence"], 8)
                 self.assertEqual(direct_json["text"], "直连快答：直接开雾打肉山！")
+
+                await controller.shutdown()
+
+
+class TestSettingsAudioAndPreviewApi(unittest.IsolatedAsyncioTestCase):
+    """Offline ASGI tests for Task 015 Step 15b settings, hot-reload, devices, preview & test-key."""
+
+    async def test_settings_crud_hot_reload_sse_and_zero_key_leakage(self) -> None:
+        from app.settings_store import UserSettingsStore
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            settings_file = temp_root / "settings.json"
+            store = UserSettingsStore(
+                settings_path=settings_file,
+                base_settings_factory=lambda: _make_test_settings(
+                    gemini_key="AIzaEnvGeminiBase1111"
+                ),
+            )
+            created_tts: list[FakeSpeechConsumer] = []
+
+            def tts_factory(settings: Settings, **kwargs: Any) -> FakeSpeechConsumer:
+                consumer = FakeSpeechConsumer(
+                    voice=kwargs.get("voice") or settings.tts_voice,
+                    speed=kwargs.get("speed") or settings.tts_speed,
+                    volume=settings.tts_volume,
+                    output_device=settings.tts_output_device,
+                )
+                created_tts.append(consumer)
+                return consumer
+
+            controller = SessionController(
+                settings_store=store,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _: FakeDecisionAndStreamEngine(),
+                tts_consumer_factory=tts_factory,
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=application),
+                base_url="http://testserver",
+            ) as client:
+                sse_task = asyncio.create_task(client.get("/api/events"))
+                while controller.subscribers_count < 1:
+                    await asyncio.sleep(0.01)
+
+                # 1. GET /api/settings exposes masked metadata only.
+                initial_res = await client.get("/api/settings")
+                self.assertEqual(initial_res.status_code, 200)
+                initial_json = initial_res.json()
+                self.assertTrue(initial_json["has_any_llm_key"])
+                self.assertEqual(
+                    initial_json["api_keys"]["gemini_api_key"]["source"], "env"
+                )
+                self.assertNotIn("AIzaEnvGeminiBase1111", initial_res.text)
+
+                # 2. Save OpenRouter key + volume + start session with active TTS.
+                user_or_key = "sk-or-v1-live-hot-reload-secret-8888"
+                patch_key_res = await client.patch(
+                    "/api/settings",
+                    json={
+                        "openrouter_api_key": user_or_key,
+                        "tts_volume": 0.9,
+                    },
+                )
+                self.assertEqual(patch_key_res.status_code, 200)
+                self.assertNotIn(user_or_key, patch_key_res.text)
+                self.assertEqual(
+                    patch_key_res.json()["settings"]["api_keys"]["openrouter_api_key"][
+                        "source"
+                    ],
+                    "user_settings",
+                )
+
+                start_res = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "Dota 2",
+                        "interval_seconds": 60.0,
+                        "enable_tts": True,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(start_res.status_code, 200)
+                self.assertEqual(len(created_tts), 1)
+                self.assertAlmostEqual(created_tts[0].config.volume, 0.9)
+
+                # 3. Live PATCH during active session updates volume/voice/model hot-reload flags.
+                hot_patch_res = await client.patch(
+                    "/api/settings",
+                    json={
+                        "tts_volume": 0.55,
+                        "tts_voice": "female-shaonv",
+                        "tts_speed": 1.3,
+                        "gemini_model": "qwen/qwen3-vl-235b-a22b-instruct",
+                    },
+                )
+                self.assertEqual(hot_patch_res.status_code, 200)
+                hot_json = hot_patch_res.json()
+                self.assertTrue(hot_json["hot_reload"]["volume_applied_live"])
+                self.assertTrue(hot_json["hot_reload"]["tts_config_applied"])
+                self.assertTrue(
+                    hot_json["hot_reload"]["requires_session_restart_for_models"]
+                )
+                self.assertEqual(len(created_tts[0].updated_configs), 1)
+                self.assertAlmostEqual(created_tts[0].config.volume, 0.55)
+                self.assertEqual(created_tts[0].config.voice, "female-shaonv")
+
+                # 4. Invalid payload rejected with 422.
+                bad_res = await client.patch(
+                    "/api/settings",
+                    json={"tts_volume": 9.9},
+                )
+                self.assertEqual(bad_res.status_code, 422)
+
+                await controller.shutdown()
+                sse_response = await asyncio.wait_for(sse_task, timeout=2.0)
+
+            self.assertNotIn(user_or_key, sse_response.text)
+            events, _ = _parse_sse_stream(sse_response.text)
+            event_names = [entry["event"] for entry in events]
+            self.assertIn("settings_updated", event_names)
+            tts_events = [entry for entry in events if entry["event"] == "tts_status"]
+            self.assertTrue(
+                any(
+                    abs((item["data"]["payload"].get("volume") or 0) - 0.55) < 0.001
+                    for item in tts_events
+                )
+            )
+
+    async def test_audio_devices_tts_preview_and_test_api_key_endpoints(self) -> None:
+        from app.settings_store import UserSettingsStore
+        from app.tts.base import AudioOutputDevice, AudioSpec, PcmAudioStream
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            store = UserSettingsStore(
+                settings_path=temp_root / "settings.json",
+                base_settings_factory=lambda: _make_test_settings(),
+            )
+
+            recorded_preview_configs: list[TTSConfig] = []
+            recorded_preview_players: list[dict[str, Any]] = []
+
+            class _FakePreviewProvider:
+                async def synthesize_stream(
+                    self, text: str, config: TTSConfig
+                ) -> PcmAudioStream:
+                    del text
+                    recorded_preview_configs.append(config)
+
+                    async def _chunks() -> AsyncIterator[bytes]:
+                        yield b"\x01\x00\x02\x00"
+                        yield b"\x03\x00\x04\x00"
+
+                    return PcmAudioStream(
+                        audio_spec=AudioSpec(24000, 1, 2),
+                        chunks=_chunks(),
+                    )
+
+                async def aclose(self) -> None:
+                    return None
+
+            class _FakePreviewPlayer:
+                def __init__(self, **kwargs: Any) -> None:
+                    recorded_preview_players.append(dict(kwargs))
+                    self.device_name = kwargs.get("output_device_name") or "USB Headset"
+                    self.enqueued: list[bytes] = []
+                    self._playing = False
+
+                def start(self, audio_spec: AudioSpec) -> None:
+                    del audio_spec
+
+                def enqueue(self, pcm_bytes: bytes, *, generation_id: int) -> bool:
+                    del generation_id
+                    self.enqueued.append(pcm_bytes)
+                    return True
+
+                def mark_utterance_complete(self, *, generation_id: int) -> bool:
+                    del generation_id
+                    return True
+
+                def clear(self, *, new_generation_id: int) -> None:
+                    del new_generation_id
+                    self._playing = False
+
+                def is_playing(self) -> bool:
+                    return self._playing
+
+                def buffered_seconds(self) -> float:
+                    return 0.0
+
+                def close(self) -> None:
+                    self._playing = False
+
+            async def _fake_key_tester(
+                provider: str, api_key: str
+            ) -> tuple[bool, float, str]:
+                if api_key.startswith("valid-"):
+                    return True, 0.123, f"{provider} 验证通过"
+                return False, 0.088, f"{provider} 拒绝密钥 {api_key}"
+
+            controller = SessionController(
+                settings_store=store,
+                audio_devices_lister=lambda: [
+                    AudioOutputDevice(
+                        name="USB Headset",
+                        host_api="Windows WASAPI",
+                        is_default=True,
+                        is_wasapi=True,
+                    ),
+                    AudioOutputDevice(
+                        name="Monitor Speakers",
+                        host_api="Windows WASAPI",
+                        is_default=False,
+                        is_wasapi=True,
+                    ),
+                ],
+                speech_provider_factory=lambda _: _FakePreviewProvider(),
+                audio_player_factory=lambda **kwargs: _FakePreviewPlayer(**kwargs),
+                api_key_tester=_fake_key_tester,
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=application),
+                base_url="http://testserver",
+            ) as client:
+                # 1. GET /api/audio/devices
+                dev_res = await client.get("/api/audio/devices")
+                self.assertEqual(dev_res.status_code, 200)
+                dev_json = dev_res.json()
+                self.assertEqual(len(dev_json["devices"]), 2)
+                self.assertTrue(dev_json["devices"][0]["is_default"])
+                self.assertEqual(dev_json["devices"][0]["name"], "USB Headset")
+
+                # 2. POST /api/tts/preview with unsaved overrides (never pollutes chat_history).
+                preview_res = await client.post(
+                    "/api/tts/preview",
+                    json={
+                        "text": "测试试听效果",
+                        "voice": "female-shaonv",
+                        "speed": 1.25,
+                        "volume": 1.35,
+                        "output_device": "Monitor Speakers",
+                    },
+                )
+                self.assertEqual(preview_res.status_code, 200)
+                preview_json = preview_res.json()
+                self.assertTrue(preview_json["ok"])
+                self.assertEqual(preview_json["voice"], "female-shaonv")
+                self.assertAlmostEqual(preview_json["volume"], 1.35)
+                self.assertEqual(preview_json["output_device"], "Monitor Speakers")
+                self.assertEqual(len(recorded_preview_configs), 1)
+                self.assertEqual(
+                    recorded_preview_players[0]["output_device_name"],
+                    "Monitor Speakers",
+                )
+                self.assertEqual(len(controller._chat_history), 0)
+
+                # 3. POST /api/settings/test-key: missing, draft valid, draft invalid (redacted!).
+                missing_key_res = await client.post(
+                    "/api/settings/test-key",
+                    json={"provider": "gemini"},
+                )
+                self.assertEqual(missing_key_res.status_code, 200)
+                self.assertFalse(missing_key_res.json()["ok"])
+
+                valid_key_res = await client.post(
+                    "/api/settings/test-key",
+                    json={"provider": "gemini", "api_key": "valid-gemini-key-12345"},
+                )
+                self.assertEqual(valid_key_res.status_code, 200)
+                self.assertTrue(valid_key_res.json()["ok"])
+
+                bad_secret = "invalid-secret-key-xyz999"
+                invalid_key_res = await client.post(
+                    "/api/settings/test-key",
+                    json={"provider": "openrouter", "api_key": bad_secret},
+                )
+                self.assertEqual(invalid_key_res.status_code, 200)
+                self.assertFalse(invalid_key_res.json()["ok"])
+                self.assertNotIn(bad_secret, invalid_key_res.text)
+                self.assertIn("[REDACTED]", invalid_key_res.json()["detail"])
 
                 await controller.shutdown()
 

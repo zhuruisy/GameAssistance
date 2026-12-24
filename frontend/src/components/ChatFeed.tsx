@@ -99,7 +99,7 @@ export function ChatFeed({
             </p>
           </div>
         ) : (
-          <div>
+          <div className="mx-auto w-full max-w-3xl">
             {messages.map((item) => {
               const matchingDecision =
                 item.kind === "assistant" &&

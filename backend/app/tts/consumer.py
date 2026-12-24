@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.session.types import (
     ReplyCancelledEvent,
@@ -100,12 +100,46 @@ class SpeechConsumer:
         return self._config
 
     @property
+    def volume(self) -> float:
+        return self._config.volume
+
+    @property
     def is_muted(self) -> bool:
         return self._is_muted
 
     @property
     def generation_id(self) -> int:
         return self._generation_id
+
+    def set_volume(self, volume: float) -> float:
+        """Update playback volume immediately (~20 ms) on the active audio player."""
+        updated_config = replace(self._config, volume=volume)
+        self._config = updated_config
+        set_player_volume = getattr(self._audio_player, "set_volume", None)
+        if callable(set_player_volume):
+            set_player_volume(updated_config.volume)
+        return updated_config.volume
+
+    def update_config(self, new_config: TTSConfig) -> TTSConfig:
+        """Hot-update ``TTSConfig`` so volume updates immediately and voice/speed apply next clause."""
+        if not isinstance(new_config, TTSConfig):
+            raise TypeError(
+                f"new_config must be a TTSConfig (got {type(new_config).__name__})."
+            )
+        previous_config = self._config
+        self._config = new_config
+
+        if new_config.volume != previous_config.volume:
+            set_player_volume = getattr(self._audio_player, "set_volume", None)
+            if callable(set_player_volume):
+                set_player_volume(new_config.volume)
+
+        if new_config.output_device != previous_config.output_device:
+            set_player_device = getattr(self._audio_player, "set_output_device", None)
+            if callable(set_player_device):
+                set_player_device(new_config.output_device)
+
+        return self._config
 
     def warmup_player(self) -> None:
         """Open the persistent output stream upfront using ``config.fallback_audio_spec``."""
@@ -372,10 +406,11 @@ class SpeechConsumer:
     async def _synthesize_and_enqueue_job(self, job: _SentenceJob) -> None:
         """Stream one clause from ``SpeechProvider`` into ``AudioPlayer``."""
         started_at = time.perf_counter()
+        active_config = self._config
         try:
             pcm_stream = await self._speech_provider.synthesize_stream(
                 job.text,
-                self._config,
+                active_config,
             )
         except TTSError as error:
             self._record_error(str(error))

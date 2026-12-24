@@ -5,7 +5,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiClientError } from "../lib/apiClient";
 import { cn } from "../lib/cn";
 import type {
@@ -113,6 +113,11 @@ export interface ConnectWindowCardProps {
   connectionState: ConnectionState;
   open?: boolean;
   onOpenChange?: (nextOpen: boolean) => void;
+  variant?: "collapsible" | "panel";
+  defaultPacing?: PacingRequestOption;
+  defaultVideoMode?: VideoEscalationMode;
+  defaultEnableTts?: boolean;
+  defaultEnableSessionLog?: boolean;
   onStartSession: (requestBody: SessionStartRequestPayload) => Promise<unknown>;
 }
 
@@ -120,6 +125,11 @@ export function ConnectWindowCard({
   connectionState,
   open,
   onOpenChange,
+  variant = "collapsible",
+  defaultPacing = "auto",
+  defaultVideoMode = "dual_frame",
+  defaultEnableTts = true,
+  defaultEnableSessionLog = true,
   onStartSession,
 }: ConnectWindowCardProps) {
   const windowInputId = useId();
@@ -141,15 +151,26 @@ export function ConnectWindowCard({
   const [recentWindows, setRecentWindows] = useState<string[]>(() =>
     loadRecentWindows(),
   );
-  const [pacing, setPacing] = useState<PacingRequestOption>("auto");
+  const [pacing, setPacing] = useState<PacingRequestOption>(defaultPacing);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [gameNameOverride, setGameNameOverride] = useState("");
   const [fastModelOverride, setFastModelOverride] = useState("");
   const [engineOption, setEngineOption] = useState<EngineOption>("default");
-  const [videoMode, setVideoMode] = useState<VideoEscalationMode>("dual_frame");
-  const [enableTts, setEnableTts] = useState(true);
+  const [videoMode, setVideoMode] =
+    useState<VideoEscalationMode>(defaultVideoMode);
+  const [enableTts, setEnableTts] = useState(defaultEnableTts);
   const [ttsSpeedText, setTtsSpeedText] = useState("");
   const [dryRun, setDryRun] = useState(false);
+
+  const hasUserEditedDefaultsReference = useRef(false);
+  useEffect(() => {
+    if (hasUserEditedDefaultsReference.current) {
+      return;
+    }
+    setPacing(defaultPacing);
+    setVideoMode(defaultVideoMode);
+    setEnableTts(defaultEnableTts);
+  }, [defaultPacing, defaultVideoMode, defaultEnableTts]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -169,6 +190,9 @@ export function ConnectWindowCard({
       enable_tts: enableTts,
       dry_run: dryRun,
     };
+    if (!defaultEnableSessionLog) {
+      requestBody.enable_session_log = false;
+    }
 
     if (gameNameOverride.trim()) {
       requestBody.game_name = gameNameOverride.trim();
@@ -207,47 +231,13 @@ export function ConnectWindowCard({
     }
   };
 
-  return (
-    <section
-      aria-label="连接游戏窗口"
-      className="shrink-0 border-b border-border bg-card/55"
-    >
-      <Collapsible open={resolvedOpen} onOpenChange={handleOpenChange}>
-        <CollapsibleTrigger asChild>
-          <button
-            type="button"
-            className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <MonitorPlay
-                className="h-3.5 w-3.5 shrink-0 text-primary"
-                aria-hidden="true"
-              />
-              <span className="font-medium text-foreground">
-                连接游戏窗口开始观战
-              </span>
-              {!resolvedOpen ? (
-                <span className="truncate text-[11px] text-muted-foreground">
-                  · 点击展开连接面板
-                </span>
-              ) : null}
-            </span>
-            <ChevronDown
-              className={cn(
-                "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
-                resolvedOpen && "rotate-180",
-              )}
-              aria-hidden="true"
-            />
-          </button>
-        </CollapsibleTrigger>
+  const formContent = (
+    <>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
+      </p>
 
-        <CollapsibleContent className="max-h-[58vh] overflow-y-auto border-t border-border/65 bg-background/65 px-3 py-3">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
-          </p>
-
-          <form onSubmit={handleSubmit} className="mt-3 space-y-3">
+      <form onSubmit={handleSubmit} className="mt-3 space-y-3">
           <div>
             <label
               htmlFor={windowInputId}
@@ -323,7 +313,10 @@ export function ConnectWindowCard({
               legend="选择游戏节奏预设"
               value={pacing}
               options={PACING_OPTIONS}
-              onChange={setPacing}
+              onChange={(nextPacing) => {
+                hasUserEditedDefaultsReference.current = true;
+                setPacing(nextPacing);
+              }}
               compact
             />
           </div>
@@ -418,7 +411,10 @@ export function ConnectWindowCard({
                   legend="选择动态画面升级模式"
                   value={videoMode}
                   options={VIDEO_MODE_OPTIONS}
-                  onChange={setVideoMode}
+                  onChange={(nextMode) => {
+                    hasUserEditedDefaultsReference.current = true;
+                    setVideoMode(nextMode);
+                  }}
                   compact
                 />
               </div>
@@ -428,9 +424,10 @@ export function ConnectWindowCard({
                   <input
                     type="checkbox"
                     checked={enableTts}
-                    onChange={(changeEvent) =>
-                      setEnableTts(changeEvent.target.checked)
-                    }
+                    onChange={(changeEvent) => {
+                      hasUserEditedDefaultsReference.current = true;
+                      setEnableTts(changeEvent.target.checked);
+                    }}
                     className="h-3.5 w-3.5 rounded border-border"
                   />
                   启用本机语音播报（TTS）
@@ -507,7 +504,69 @@ export function ConnectWindowCard({
               "开始观战"
             )}
           </Button>
-          </form>
+      </form>
+    </>
+  );
+
+  if (variant === "panel") {
+    return (
+      <section
+        aria-label="连接游戏窗口"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 py-2.5 text-xs">
+          <MonitorPlay
+            className="h-3.5 w-3.5 shrink-0 text-primary"
+            aria-hidden="true"
+          />
+          <span className="font-semibold text-foreground">
+            连接游戏窗口开始观战
+          </span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+          {formContent}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-label="连接游戏窗口"
+      className="shrink-0 border-b border-border bg-card/55"
+    >
+      <Collapsible open={resolvedOpen} onOpenChange={handleOpenChange}>
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <MonitorPlay
+                className="h-3.5 w-3.5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span className="font-medium text-foreground">
+                连接游戏窗口开始观战
+              </span>
+              {!resolvedOpen ? (
+                <span className="truncate text-[11px] text-muted-foreground">
+                  · 点击展开连接面板
+                </span>
+              ) : null}
+            </span>
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+                resolvedOpen && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+        </CollapsibleTrigger>
+
+        <CollapsibleContent className="max-h-[58vh] overflow-y-auto border-t border-border/65 bg-background/65 px-3 py-3">
+          {formContent}
         </CollapsibleContent>
       </Collapsible>
     </section>

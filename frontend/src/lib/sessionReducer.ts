@@ -1,4 +1,5 @@
 import type {
+  AppSettingsViewPayload,
   AskMode,
   ChatHistoryItem,
   ConnectionState,
@@ -91,6 +92,7 @@ export interface WatchSessionState {
   activeReplyId: number | null;
   activityPulse: string;
   lastError: SessionErrorNotice | null;
+  settingsSnapshot: AppSettingsViewPayload | null;
 }
 
 export type WatchSessionAction =
@@ -129,6 +131,8 @@ export const DEFAULT_TTS_STATUS: TTSStatusPayload = {
   model: null,
   voice: null,
   speed: null,
+  volume: 1.0,
+  output_device: null,
   stats: null,
 };
 
@@ -162,6 +166,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     activeReplyId: null,
     activityPulse: "正在连接本地服务...",
     lastError: null,
+    settingsSnapshot: null,
   };
 }
 
@@ -886,6 +891,13 @@ export function watchSessionReducer(
         ...state,
         lastEventId: nextEventId,
         tts: envelope.payload,
+      };
+
+    case "settings_updated":
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        settingsSnapshot: envelope.payload,
       };
 
     case "session_error": {

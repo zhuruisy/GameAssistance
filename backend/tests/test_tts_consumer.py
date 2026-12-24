@@ -109,6 +109,8 @@ class _FakeSpeechProvider:
     ) -> PcmAudioStream:
         call_index = len(self.requested_texts)
         self.requested_texts.append(text)
+        self.requested_configs = getattr(self, "requested_configs", [])
+        self.requested_configs.append(config)
         started_event = self._synthesis_started_events.get(call_index)
         if started_event is not None:
             started_event.set()
@@ -643,6 +645,102 @@ class TestSpeechConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(printed_deltas, ["直接拿下蓝鸟！"])
             self.assertEqual(provider.requested_texts, ["直接拿下蓝鸟！"])
             self.assertGreaterEqual(len(player.enqueued), 2)
+
+    async def test_hot_updating_volume_and_tts_config_applies_immediately(self) -> None:
+        provider = _FakeSpeechProvider()
+
+        class _VolumeTrackingPlayer:
+            def __init__(self) -> None:
+                self.volumes: list[float] = []
+                self.devices: list[str | None] = []
+                self.enqueued: list[tuple[int, bytes]] = []
+
+            def start(self, audio_spec: AudioSpec) -> None:
+                del audio_spec
+
+            def enqueue(self, pcm_bytes: bytes, *, generation_id: int) -> bool:
+                self.enqueued.append((generation_id, pcm_bytes))
+                return True
+
+            def clear(self, *, new_generation_id: int) -> None:
+                del new_generation_id
+
+            def is_playing(self) -> bool:
+                return False
+
+            def buffered_seconds(self) -> float:
+                return 0.0
+
+            def set_volume(self, volume: float) -> None:
+                self.volumes.append(volume)
+
+            def set_output_device(self, device_name: str | None) -> None:
+                self.devices.append(device_name)
+
+            def close(self) -> None:
+                return None
+
+        player = _VolumeTrackingPlayer()
+        consumer = SpeechConsumer(provider, player, TTSConfig(volume=1.0, speed=1.12))
+
+        self.assertAlmostEqual(consumer.set_volume(0.65), 0.65)
+        self.assertEqual(player.volumes, [0.65])
+
+        updated = consumer.update_config(
+            TTSConfig(
+                model="microsoft/mai-voice-2.1-flash",
+                voice="zh-CN-Mei:MAI-Voice-2.1-Flash",
+                speed=1.35,
+                volume=1.2,
+                output_device="USB Headset",
+            )
+        )
+        self.assertEqual(updated.voice, "zh-CN-Mei:MAI-Voice-2.1-Flash")
+        self.assertEqual(player.volumes, [0.65, 1.2])
+        self.assertEqual(player.devices, ["USB Headset"])
+
+        event_queue: asyncio.Queue[SessionEvent | None] = asyncio.Queue()
+
+        async def _events() -> AsyncIterator[SessionEvent]:
+            while True:
+                item = await event_queue.get()
+                if item is None:
+                    return
+                yield item
+
+        run_task = asyncio.create_task(consumer.run(_events()))
+        await asyncio.sleep(0)
+
+        await event_queue.put(
+            ReplyStartedEvent(
+                reply_id=1,
+                route=ModelRoute.FAST_COMPANION,
+                tier="fast",
+                frame_sequence=1,
+                timestamp_epoch=1.0,
+            )
+        )
+        await event_queue.put(ReplyTextDeltaEvent(reply_id=1, text="这波打得太漂亮了！"))
+        await event_queue.put(
+            ReplyCompletedEvent(
+                reply_id=1,
+                route=ModelRoute.FAST_COMPANION,
+                tier="fast",
+                frame_sequence=1,
+                result=_dummy_reply_result("这波打得太漂亮了！"),
+                timestamp_epoch=2.0,
+            )
+        )
+        await event_queue.put(None)
+        await run_task
+        await consumer.aclose()
+
+        self.assertEqual(len(provider.requested_configs), 1)
+        used_config = provider.requested_configs[0]
+        self.assertEqual(used_config.model, "microsoft/mai-voice-2.1-flash")
+        self.assertEqual(used_config.voice, "zh-CN-Mei:MAI-Voice-2.1-Flash")
+        self.assertAlmostEqual(used_config.speed, 1.35)
+        self.assertAlmostEqual(used_config.volume, 1.2)
 
 
 if __name__ == "__main__":

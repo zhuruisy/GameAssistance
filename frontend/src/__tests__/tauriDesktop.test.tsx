@@ -6,9 +6,11 @@ import type { BackendStatusSnapshot } from "../lib/tauriDesktop";
 const mockInvoke = vi.fn();
 const mockIsAlwaysOnTop = vi.fn();
 const mockSetAlwaysOnTop = vi.fn();
+const mockSetSize = vi.fn();
 const mockGetCurrentWindow = vi.fn(() => ({
   isAlwaysOnTop: mockIsAlwaysOnTop,
   setAlwaysOnTop: mockSetAlwaysOnTop,
+  setSize: mockSetSize,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -17,10 +19,19 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => mockGetCurrentWindow(),
+  LogicalSize: class MockLogicalSize {
+    readonly width: number;
+    readonly height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+    }
+  },
 }));
 
 import { App } from "../App";
 import {
+  DESKTOP_LAYOUT_MODE_STORAGE_KEY,
   fetchDesktopBackendStatus,
   isTauriDesktopRuntime,
   readWindowAlwaysOnTop,
@@ -47,11 +58,13 @@ class StubEventSource implements EventSourceLike {
 
 describe("tauriDesktop integration", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
       .__TAURI_INTERNALS__;
     mockInvoke.mockReset();
     mockIsAlwaysOnTop.mockReset();
     mockSetAlwaysOnTop.mockReset();
+    mockSetSize.mockReset();
     mockGetCurrentWindow.mockClear();
   });
 
@@ -78,14 +91,16 @@ describe("tauriDesktop integration", () => {
     );
 
     expect(screen.queryByRole("button", { name: "窗口置顶" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换标准窗与伴玩窄栏" })).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("renders the Always-on-Top Pin toggle inside Tauri desktop shell and syncs aria-pressed", async () => {
+  it("renders Always-on-Top Pin and Standard/Compact window layout toggle inside Tauri desktop shell", async () => {
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
       {};
     mockIsAlwaysOnTop.mockResolvedValue(false);
     mockSetAlwaysOnTop.mockResolvedValue(undefined);
+    mockSetSize.mockResolvedValue(undefined);
     mockInvoke.mockResolvedValue({
       mode: "managed",
       base_url: "http://127.0.0.1:8000",
@@ -115,6 +130,29 @@ describe("tauriDesktop integration", () => {
     await waitFor(() => {
       expect(mockSetAlwaysOnTop).toHaveBeenCalledWith(false);
       expect(pinButton).toHaveAttribute("aria-pressed", "false");
+    });
+
+    const layoutButton = screen.getByRole("button", {
+      name: "切换标准窗与伴玩窄栏",
+    });
+    expect(layoutButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(layoutButton);
+    await waitFor(() => {
+      expect(mockSetSize).toHaveBeenCalledWith(
+        expect.objectContaining({ width: 420, height: 780 }),
+      );
+      expect(layoutButton).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(window.localStorage.getItem(DESKTOP_LAYOUT_MODE_STORAGE_KEY)).toBe(
+      "compact",
+    );
+
+    fireEvent.click(layoutButton);
+    await waitFor(() => {
+      expect(mockSetSize).toHaveBeenCalledWith(
+        expect.objectContaining({ width: 1080, height: 720 }),
+      );
+      expect(layoutButton).toHaveAttribute("aria-pressed", "false");
     });
   });
 

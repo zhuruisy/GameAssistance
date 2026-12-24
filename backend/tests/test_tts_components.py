@@ -17,6 +17,7 @@ import httpx2
 
 from app.config import Settings
 from app.tts import (
+    AudioOutputDevice,
     AudioPlayer,
     AudioSpec,
     SpeechProvider,
@@ -32,7 +33,7 @@ from app.tts.openrouter import (
     align_pcm_chunk,
     parse_pcm_content_type,
 )
-from app.tts.player import PcmRingQueue, SoundDevicePlayer
+from app.tts.player import PcmRingQueue, SoundDevicePlayer, list_audio_output_devices
 
 
 class _ControllableAsyncByteStream(httpx2.AsyncByteStream):
@@ -624,6 +625,17 @@ class _FakeSoundDeviceModule:
         self.fail_all = fail_all
         self.WasapiSettings = _FakeWasapiSettings
         self.created_streams: list[_FakeRawOutputStream] = []
+        self._devices: list[dict[str, Any]] = [
+            {"name": "Input Mic", "hostapi": 0, "max_output_channels": 0},
+            {"name": "MME Speakers", "hostapi": 0, "max_output_channels": 2},
+            {"name": "USB Headset", "hostapi": 1, "max_output_channels": 2},
+            {"name": "Fake Output Device #3", "hostapi": 1, "max_output_channels": 2},
+            {"name": "Fake Output Device #4", "hostapi": 1, "max_output_channels": 2},
+            {"name": "Fake Output Device #5", "hostapi": 1, "max_output_channels": 2},
+            {"name": "Fake Output Device #6", "hostapi": 1, "max_output_channels": 2},
+            {"name": "Fake Output Device #7", "hostapi": 1, "max_output_channels": 2},
+            {"name": "OBS Virtual Cable", "hostapi": 1, "max_output_channels": 2},
+        ]
 
     def query_hostapis(self) -> list[dict[str, Any]]:
         return [
@@ -631,8 +643,14 @@ class _FakeSoundDeviceModule:
             {"name": "Windows WASAPI", "default_output_device": 7},
         ]
 
-    def query_devices(self, device: int | None = None, kind: str | None = None) -> dict[str, Any]:
+    def query_devices(
+        self, device: int | None = None, kind: str | None = None
+    ) -> Any:
         del kind
+        if device is None:
+            return list(self._devices)
+        if 0 <= device < len(self._devices):
+            return dict(self._devices[device])
         return {"name": f"Fake Output Device #{device}"}
 
     def RawOutputStream(self, **kwargs: Any) -> _FakeRawOutputStream:
@@ -727,6 +745,83 @@ class TestSoundDevicePlayerAndFactories(unittest.TestCase):
 
         player = create_audio_player()
         self.assertIsInstance(player, SoundDevicePlayer)
+        player.close()
+
+    def test_pcm_ring_queue_smooth_volume_scaling_and_clamping(self) -> None:
+        spec = AudioSpec(sample_rate_hz=1000, channels=1, sample_width_bytes=2)
+        ring_queue = PcmRingQueue(
+            spec,
+            initial_volume=0.5,
+            volume_ramp_milliseconds=4.0,
+            fade_out_milliseconds=0.0,
+            pre_roll_milliseconds=0.0,
+            underrun_fade_milliseconds=0.0,
+        )
+        # Constant 20000 amplitude scaled by 0.5 -> 10000.
+        ring_queue.enqueue(struct.pack("<4h", 20000, 20000, 20000, 20000), generation_id=0)
+        buffer_half = bytearray(8)
+        ring_queue.read_into(buffer_half)
+        self.assertEqual(struct.unpack("<4h", buffer_half), (10000, 10000, 10000, 10000))
+
+        # Smooth ramp from 0.5 -> 1.5 over 4 frames (clamped at 32767 for large samples).
+        ring_queue.set_volume(1.5)
+        self.assertAlmostEqual(ring_queue.volume, 1.5)
+        ring_queue.enqueue(struct.pack("<6h", 20000, 20000, 20000, 20000, 30000, -30000), generation_id=0)
+        buffer_boost = bytearray(12)
+        ring_queue.read_into(buffer_boost)
+        samples = struct.unpack("<6h", buffer_boost)
+        # Ramp steps: 0.75 (15000), 1.0 (20000), 1.25 (25000), 1.5 (30000), then clamped +/-32767.
+        self.assertEqual(samples[:4], (15000, 20000, 25000, 30000))
+        self.assertEqual(samples[4], 32767)
+        self.assertEqual(samples[5], -32768)
+
+        # Volume 0.0 outputs complete silence.
+        ring_queue_silent = PcmRingQueue(
+            spec,
+            initial_volume=0.0,
+            volume_ramp_milliseconds=0.0,
+            pre_roll_milliseconds=0.0,
+            underrun_fade_milliseconds=0.0,
+        )
+        ring_queue_silent.enqueue(struct.pack("<2h", 12345, -12345), generation_id=0)
+        buffer_zero = bytearray(4)
+        ring_queue_silent.read_into(buffer_zero)
+        self.assertEqual(struct.unpack("<2h", buffer_zero), (0, 0))
+
+    def test_sound_device_player_selects_named_device_falls_back_and_lists_wasapi_devices(
+        self,
+    ) -> None:
+        fake_sd = _FakeSoundDeviceModule()
+        devices = list_audio_output_devices(fake_sd)
+        self.assertTrue(len(devices) >= 3)
+        self.assertIsInstance(devices[0], AudioOutputDevice)
+        self.assertTrue(devices[0].is_default)
+        self.assertEqual(devices[0].name, "Fake Output Device #7")
+        self.assertTrue(all(device.is_wasapi for device in devices))
+        self.assertNotIn("Input Mic", [device.name for device in devices])
+
+        # Exact/case-insensitive match picks USB Headset (index 2).
+        player = SoundDevicePlayer(
+            initial_volume=0.5,
+            output_device_name="usb headset",
+            sounddevice_module=fake_sd,
+        )
+        player.start(AudioSpec(24000, 1, 2))
+        self.assertEqual(fake_sd.created_streams[0].kwargs["device"], 2)
+        self.assertEqual(player.device_name, "USB Headset")
+        self.assertAlmostEqual(player.volume, 0.5)
+
+        # Live set_volume propagates immediately to the active ring queue.
+        player.set_volume(1.25)
+        self.assertAlmostEqual(player.volume, 1.25)
+        self.assertAlmostEqual(player._ring_queue.volume, 1.25)  # type: ignore[union-attr]
+
+        # Switching to an unplugged device gracefully falls back to default WASAPI #7.
+        player.set_output_device("Unplugged Phantom Headset")
+        self.assertTrue(fake_sd.created_streams[0].closed)
+        player.start(AudioSpec(24000, 1, 2))
+        self.assertEqual(fake_sd.created_streams[1].kwargs["device"], 7)
+        self.assertEqual(player.device_name, "Fake Output Device #7")
         player.close()
 
 

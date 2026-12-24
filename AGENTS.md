@@ -371,13 +371,15 @@ Verification commands:
     npm --prefix frontend run build
     uv --directory backend run python -m unittest discover -s tests
 
-`frontend/src-tauri/` (Task 013, `Tauri v2` + `Rust 2021` + `windows-sys 0.61`):
+`frontend/src-tauri/` (Tasks 013 & 015, `Tauri v2` + `Rust 2021` + `windows-sys 0.61`):
 
 - `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`:
-  minimal desktop crate (no global shortcut plugin), native dark `420×780`
-  window (`min 360×520`, `decorations: true`, `transparent: false`), and
-  least-privilege ACL granting `core:default` plus
-  `core:window:allow-{set,is}-always-on-top`.
+  minimal desktop crate (no global shortcut plugin), native dark `1080×720`
+  window (`center: true`, `min 380×520`, `decorations: true`,
+  `transparent: false`), and least-privilege ACL granting `core:default`,
+  `core:window:allow-{set,is}-always-on-top`, plus
+  `core:window:allow-{set-size,inner-size,scale-factor}` for the one-click
+  Standard (`1080×720`) ↔ Companion Narrow (`420×780`) layout toggle.
 - `src/backend.rs`, `src/lib.rs`, `src/main.rs`: `#![cfg_attr(not(debug_assertions),
   windows_subsystem = "windows")]` release entry point, background
   `BackendSupervisor` (`std::net::TcpStream` JSON `/api/health` probe for Reuse
@@ -387,7 +389,7 @@ Verification commands:
   `taskkill /T /F` fallback), `get_backend_status` Tauri command, and 4 Rust
   unit tests (`cargo test`).
 
-`frontend/` (Tasks 011, 012 & 013, `Vite 8` + `React 19` + `TypeScript` +
+`frontend/` (Tasks 011, 012, 013 & 015, `Vite 8` + `React 19` + `TypeScript` +
 `Tailwind CSS v4` + `@radix-ui/react-collapsible` + `Streamdown` + `Motion`
 `LazyMotion` + `@tauri-apps/api`):
 
@@ -395,76 +397,67 @@ Verification commands:
   (`strictPort: true`, `clearScreen: false`, `watch.ignored: ["**/src-tauri/**"]`),
   dark-first `<meta name="color-scheme">` + OKLCH tokens, Tailwind v4 +
   `streamdown/styles.css` + `@source "../node_modules/streamdown/dist/*.js"`,
-  native `field-sizing: content`, `:user-invalid`, `@container`, and accessible
-  `scrollbar-color`.
+  native `field-sizing: content`, `.range-slider` native accessible sliders,
+  `:user-invalid`, `@container`, and accessible `scrollbar-color`.
 - `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/tauriDesktop.ts`,
-  `src/lib/sessionReducer.ts`, `src/hooks/useWatchSession.ts`: 1:1 TypeScript
-  wire contracts for all **13** named SSE events (`ALL_SSE_EVENT_TYPES`,
-  including `"tool_activity"`, `AskMode`, `ReplyOrigin` `"agent_chat"`,
-  `StateSource` `"bootstrap"`, `state_updated.match_state`, and
-  `ChatRequest`/`ChatResponse`), typed `fetch` client (`sendChat` / `clearChat`
-  plus `isTauriRuntimeWindow()` auto-targeting `http://127.0.0.1:8000` inside
-  Tauri while keeping browser Vite proxy default, FastAPI string + 422 array
-  `ApiClientError`), runtime-guarded Tauri desktop bridge (`readWindowAlwaysOnTop`,
-  `setWindowAlwaysOnTop`, `fetchDesktopBackendStatus`), pure deterministic
-  reducer (controller-lifetime continuous `chatMessages` across `IDLE -> started
-  -> window_closed`, F5 `snapshot.chat_history` + `tool_activities` hydration,
-  live `tool_activity` upsert, `state_updated.match_state` Bootstrap/OCR
-  hydration, and `activityPulse` separation), and persistent `EventSource` hook
-  with exponential backoff (`1s -> 10s`).
-- `src/components/` & `src/App.tsx`: `<LazyMotion features={domAnimation}>`
-  `max-w-xl @container` Claude Code-style narrow panel with `SessionHeader`
-  (`role="toolbar"`, `aria-pressed` Telemetry/Mute toggles, clear-chat button,
-  plus desktop-only Always-on-Top `Pin` toggle), desktop `get_backend_status`
-  starting/failed banners, `MatchStateDrawer` (Radix collapsible + `Streamdown`
-  + `[阵容锚点]`/`[OCR]` badges & clean roster formatting), auto-collapsing
-  Radix `ConnectWindowCard` (privacy-safe explicit `window_name`, `localStorage`
-  recent 5 targets, flat Pacing `RadioPills`), always-mounted `ChatFeed` /
-  `ChatMessageRow` (left-accent bubble-free `Streamdown` stream, Claude
-  Code-style live `tool_activity` pills, sticky auto-scroll), and always-on
-  `QuestionComposer` (4 flat mode `RadioPills` locking to `Agent 工具` in
-  `IDLE`, triple-guarded Chinese IME `Enter`, persistent `■ 闭嘴` button, and
-  window-level `Esc`; **18** Vitest tests).
+  `src/lib/sessionReducer.ts`, `src/hooks/useWatchSession.ts`,
+  `src/hooks/useAppSettings.ts`, `src/hooks/useMediaQuery.ts`: 1:1 TypeScript
+  wire contracts for all **14** named SSE events (`ALL_SSE_EVENT_TYPES`,
+  including `"tool_activity"` and `"settings_updated"`), full Settings /
+  Audio Devices / TTS Preview / Key Test contracts, typed `fetch` client
+  (`GET`/`POST`/`PATCH`, Tauri auto-targeting `http://127.0.0.1:8000`),
+  runtime-guarded Tauri desktop bridge (Pin + Standard/Compact `LogicalSize`
+  resizing + `get_backend_status`), deterministic reducer, throttled live
+  volume & settings hook, and persistent `EventSource` hook (`1s -> 10s`).
+- `src/components/` & `src/App.tsx`: full-size responsive dark desktop shell
+  (`>= 840px` left workbench sidebar housing Connect card or active session
+  controls + inline live TTS volume slider + permanent `[阵容锚点]`/`[OCR]`
+  Match State Inspector, right `max-w-3xl` `ChatFeed` + `QuestionComposer`;
+  `< 840px` collapsing cleanly back into the compact single-column companion
+  layout), `SessionHeader` with Settings toggle and desktop-only Standard ↔
+  Companion Narrow toggle, missing-key onboarding banner, and main-pane
+  full-page `components/settings/` (`SettingsView`, `ApiKeysSection`,
+  `VoiceAudioSection`, `ModelsSection`, `GeneralSection`; **21** Vitest tests).
 
 The FastAPI backend exposes REST session lifecycle controls, unified always-on
-chat (`POST /api/chat` & `POST /api/chat/clear`), legacy screenshot-grounded
-Q&A (`POST /api/session/ask`), and a persistent native JSON SSE event stream
-(Tasks 010, 011 & 012):
+chat (`POST /api/chat` & `POST /api/chat/clear`), persistent DPAPI-protected
+App Settings / WASAPI Audio Devices / Voice Preview / Key Test endpoints,
+legacy screenshot-grounded Q&A (`POST /api/session/ask`), and a persistent
+native JSON SSE event stream (Tasks 010, 011, 012 & 015):
 
+- `backend/app/settings_store.py` (zero FastAPI imports): sparse user settings
+  store (`%LOCALAPPDATA%\GameAssistance\settings.json`, overridable via
+  `GAME_ASSISTANCE_SETTINGS_PATH`) merging `settings.json > .env/env > defaults`,
+  zero-dependency Windows DPAPI encryption (`ctypes` `CryptProtectData` /
+  `CryptUnprotectData` + `LocalFree`) for API keys (`dpapi:<base64>`),
+  atomic writes, tri-state key update/clear, curated presets, and secret-free
+  `build_public_view()`.
 - `backend/app/events.py` (zero FastAPI imports): `OutboundSSEEvent` frozen
-  envelope, **13** named SSE event types (`KNOWN_SSE_EVENT_TYPES`, adding
-  `"tool_activity"` via `build_tool_activity_payload` /
-  `build_outbound_tool_activity_event`), 1:1 serializers for all 10
-  `WatchSession` events (including `StateUpdatedEvent.match_state`,
-  `UserQuestionEvent -> "user_message"`, and `"agent_chat"` origin), uniform
-  `build_controller_snapshot_payload` (including `agent_backend="langchain"`
-  and structured `chat_history` with `tool_activities` shared between
-  `GET /api/session` and initial `snapshot` SSE frames across idle and active
-  states), `build_tts_status_payload`, and RFC/WHATWG-compliant
-  `format_sse_event` / `format_sse_keepalive`.
-- `backend/app/api/` package (split from monolithic `api.py` in Task 011 with
-  PEP 562 lazy route exports so importing `schemas` / `controller` never loads
-  FastAPI):
-  - `schemas.py` (zero FastAPI imports): Pydantic v2 `SessionStartRequest`
-    (`extra="forbid"`, exclusive `window_name` vs `window_hwnd`), `MuteRequest`,
-    `SessionAskRequest` (`1..500` chars, `fast`/`medium`/`strong`), and
-    `ChatRequest` (`1..1000` chars, `ChatMode = fast/medium/strong/agent`,
-    `game_name`, `speak_tts=True`).
+  envelope, **14** named SSE event types (`KNOWN_SSE_EVENT_TYPES`, adding
+  `"tool_activity"` and `"settings_updated"`), 1:1 serializers for all 10
+  `WatchSession` events, uniform `build_controller_snapshot_payload`,
+  `build_tts_status_payload` (including `volume` and `output_device`), and
+  RFC/WHATWG-compliant `format_sse_event` / `format_sse_keepalive`.
+- `backend/app/api/` package (PEP 562 lazy route exports so importing `schemas`
+  / `controller` never loads FastAPI):
+  - `schemas.py` (zero FastAPI imports): Pydantic v2 `SessionStartRequest`,
+    `MuteRequest`, `SessionAskRequest`, `ChatRequest`,
+    `SettingsUpdateRequest` (using `model_fields_set` + `reset_fields`),
+    `TTSPreviewRequest`, and `TestApiKeyRequest`.
   - `controller.py` (zero FastAPI imports): server-lifetime unified
-    `SessionController` coordinator + `_ControllerAgentRuntimePort` (injectable
-    factories, separate `_lifecycle_lock` and `_agent_turn_lock` to prevent
-    tool-driven `start_watch` deadlocks, controller-lifetime `chat_history`
-    maxlen=100 & `conversation_turns` maxlen=16 with monotonic `reply_id` /
-    `question_id` allocators, dual-track `chat()` routing in-game direct tiers
-    to `WatchSession.ask()` and `IDLE`/`agent` mode to
-    `LangChainAgentBackend.stream()`, `begin_external_turn()` tick guard,
-    unified `cancel()`, merged active-run + lazy idle `SpeechConsumer` TTS
-    bridge, `SessionRecorder`, and secret redaction on HTTP errors & SSE).
+    `SessionController` coordinator backed by `UserSettingsStore` (live TTS
+    volume/voice/speed/device hot-reload across active/idle/preview players,
+    WASAPI device enumeration, isolated voice preview with immediate TTFA &
+    unified cancel, zero-token header-only API key probe with secret redaction,
+    dual locks, controller-lifetime `chat_history` & `conversation_turns`,
+    dual-track `chat()`, and `SessionRecorder`).
   - `routes.py` (only FastAPI submodule in `app/api/`): thin
-    `router = APIRouter(prefix="/api")` serving **12** endpoints:
+    `router = APIRouter(prefix="/api")` serving **17** endpoints:
     `GET /api/health`, `GET /api/session`, `GET /api/events`,
-    `POST /api/chat`, `POST /api/chat/clear`, and
-    `POST /api/session/{start,stop,pause,resume,cancel,ask,mute}`.
+    `POST /api/chat`, `POST /api/chat/clear`,
+    `POST /api/session/{start,stop,pause,resume,cancel,ask,mute}`,
+    `GET /api/settings`, `PATCH /api/settings`, `POST /api/settings/test-key`,
+    `GET /api/audio/devices`, and `POST /api/tts/preview`.
 - `backend/app/main.py`: `create_app(controller=None)` with FastAPI `lifespan`
   teardown (`await controller.shutdown()`), localhost-only `CORSMiddleware`, and
   default `app = create_app()`.
@@ -761,10 +754,16 @@ guidance, rebalanced non-preachy companion/tactical/strong ratios & bidirectiona
 topic anti-repetition, two-stage post-draft Match Bootstrap with draft-anchor
 cleanup & 150 s sustained-lobby multi-match reset, and automatic post-bootstrap
 HUD OCR calibration + live `HudOcrRuntime` hot-mount with cross-game minimal-HUD
-safety guards; **245 backend tests + 18 frontend Vitest tests + 4 Rust tests**
-passing) are complete (2026-12-24).
-Next up is **Task 015** (full-size desktop window layout + persistent App
-Settings Center for API keys, live TTS volume/voice/speed, and model preferences),
-followed by **Task 016** (global hotkeys + in-game Push-to-Talk voice input).
+safety guards), and **Task 015 (Steps 15a–15c)** (full-size `1080×720`
+responsive two-column desktop workbench with one-click `420×780` companion
+narrow toggle + `8.65 MB` Release `.exe`, Windows DPAPI-protected
+`%LOCALAPPDATA%\GameAssistance\settings.json` sparse overrides via
+`settings_store.py`, 15 ms per-frame smooth real-time `0%–150%` TTS volume
+scaling + WASAPI output device enumeration/matching/fallback, 5 Settings /
+Audio / Preview / Zero-Token Key-Test API routes + `settings_updated` 14th SSE
+event, and 4-section main-pane App Settings Center with missing-key onboarding;
+**257 backend tests + 21 frontend Vitest tests + 4 Rust tests** passing) are
+complete (2026-12-24).
+Next up is **Task 016** (global hotkeys + in-game Push-to-Talk voice input).
 The remaining steps are in `tasks/roadmap.md`. Record further decisions here
 as they are made.

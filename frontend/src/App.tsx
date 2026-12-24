@@ -1,21 +1,42 @@
-import { AlertTriangle, Loader2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  KeyRound,
+  Loader2,
+  Pause,
+  Play,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
 import { MatchStateDrawer } from "./components/MatchStateDrawer";
 import { QuestionComposer } from "./components/QuestionComposer";
 import { SessionHeader } from "./components/SessionHeader";
 import {
+  SettingsView,
+  type SettingsTabId,
+} from "./components/settings/SettingsView";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { useAppSettings } from "./hooks/useAppSettings";
+import { useMediaQuery } from "./hooks/useMediaQuery";
+import {
   useWatchSession,
   type UseWatchSessionOptions,
 } from "./hooks/useWatchSession";
 import {
+  applyDesktopWindowLayoutMode,
   fetchDesktopBackendStatus,
   isTauriDesktopRuntime,
+  loadSavedDesktopLayoutMode,
   readWindowAlwaysOnTop,
   setWindowAlwaysOnTop,
   type BackendStatusSnapshot,
+  type DesktopWindowLayoutMode,
 } from "./lib/tauriDesktop";
 
 export interface AppProps {
@@ -23,8 +44,20 @@ export interface AppProps {
 }
 
 export function App({ sessionOptions }: AppProps) {
+  const sidebarVolumeId = useId();
   const { state, actions } = useWatchSession(sessionOptions);
+  const appSettings = useAppSettings({
+    connectionState: state.connectionState,
+    sseSettingsSnapshot: state.settingsSnapshot,
+    sseTtsVolume: state.tts.volume,
+    apiBaseUrl: sessionOptions?.apiBaseUrl,
+    fetchImplementation: sessionOptions?.fetchImplementation,
+  });
+
+  const isWideLayout = useMediaQuery("(min-width: 840px)");
   const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
+  const [desktopLayoutMode, setDesktopLayoutMode] =
+    useState<DesktopWindowLayoutMode>(() => loadSavedDesktopLayoutMode());
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [isAlwaysOnTopBusy, setIsAlwaysOnTopBusy] = useState(false);
   const hasUserToggledAlwaysOnTopReference = useRef(false);
@@ -32,6 +65,8 @@ export function App({ sessionOptions }: AppProps) {
     useState<BackendStatusSnapshot | null>(null);
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
+  const [activeView, setActiveView] = useState<"chat" | "settings">("chat");
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("api_keys");
 
   const hasChatMessages = state.chatMessages.length > 0;
   const [isConnectCardOpen, setIsConnectCardOpen] = useState(!hasChatMessages);
@@ -52,6 +87,19 @@ export function App({ sessionOptions }: AppProps) {
       setIsConnectCardOpen(!hasChatMessages);
     }
   }, [hasChatMessages, state.active]);
+
+  // Restore saved compact mode on Tauri desktop launch (default window is 1080x720 standard).
+  useEffect(() => {
+    if (!isDesktopShell) {
+      return;
+    }
+    const savedMode = loadSavedDesktopLayoutMode();
+    if (savedMode === "compact") {
+      void applyDesktopWindowLayoutMode("compact").catch(() => {
+        // Ignore non-fatal resize errors during desktop initialization.
+      });
+    }
+  }, [isDesktopShell]);
 
   useEffect(() => {
     if (!isDesktopShell) {
@@ -107,6 +155,27 @@ export function App({ sessionOptions }: AppProps) {
     };
   }, [isDesktopShell, state.connectionState]);
 
+  // Pressing Escape in Settings view returns cleanly to Chat without firing watch cancel.
+  useEffect(() => {
+    if (activeView !== "settings") {
+      return;
+    }
+    const handleSettingsEscape = (keyboardEvent: globalThis.KeyboardEvent) => {
+      if (keyboardEvent.key !== "Escape") {
+        return;
+      }
+      if (keyboardEvent.isComposing || keyboardEvent.keyCode === 229) {
+        return;
+      }
+      keyboardEvent.preventDefault();
+      setActiveView("chat");
+    };
+    window.addEventListener("keydown", handleSettingsEscape);
+    return () => {
+      window.removeEventListener("keydown", handleSettingsEscape);
+    };
+  }, [activeView]);
+
   const handleToggleAlwaysOnTop = async (): Promise<void> => {
     if (!isDesktopShell || isAlwaysOnTopBusy) {
       return;
@@ -121,6 +190,39 @@ export function App({ sessionOptions }: AppProps) {
       // Leave current pin state unchanged if window manager rejects the call.
     } finally {
       setIsAlwaysOnTopBusy(false);
+    }
+  };
+
+  const handleChangeDesktopLayoutMode = async (
+    nextMode: DesktopWindowLayoutMode,
+  ): Promise<void> => {
+    setDesktopLayoutMode(nextMode);
+    try {
+      await applyDesktopWindowLayoutMode(nextMode);
+    } catch {
+      // Ignore window manager rejection without breaking UI state.
+    }
+  };
+
+  const handleToggleDesktopLayoutMode = (): void => {
+    const nextMode: DesktopWindowLayoutMode =
+      desktopLayoutMode === "compact" ? "standard" : "compact";
+    void handleChangeDesktopLayoutMode(nextMode);
+  };
+
+  const handleOpenSettings = (tab?: SettingsTabId): void => {
+    if (tab) {
+      setSettingsTab(tab);
+    }
+    setActiveView("settings");
+    void appSettings.refreshSettings();
+  };
+
+  const handleToggleSettings = (): void => {
+    if (activeView === "settings") {
+      setActiveView("chat");
+    } else {
+      handleOpenSettings();
     }
   };
 
@@ -178,159 +280,400 @@ export function App({ sessionOptions }: AppProps) {
     (state.matchState !== null &&
       Object.keys(state.matchState.structured_fields).length > 0);
 
+  const shouldShowMissingKeyBanner =
+    activeView === "chat" &&
+    state.connectionState === "connected" &&
+    appSettings.settings !== null &&
+    !appSettings.settings.has_any_llm_key;
+
+  const sidebarVolumePercent = Math.round(appSettings.liveVolume * 100);
+  const sidebarVolumeProgress = `${Math.max(
+    0,
+    Math.min(100, (sidebarVolumePercent / 150) * 100),
+  )}%`;
+
+  const savedValues = appSettings.settings?.values;
+
   return (
     <LazyMotion features={domAnimation}>
-      <div className="flex h-full w-full justify-center bg-background text-foreground">
-        <div className="flex h-full w-full max-w-xl flex-col border-x border-border/60 bg-background @container">
-          <SessionHeader
-            connectionState={state.connectionState}
-            active={state.active}
-            status={state.status}
-            gameSlug={state.gameSlug}
-            targetLabel={state.targetLabel}
-            pacingMode={state.pacingMode}
-            dryRun={state.dryRun}
-            activityPulse={state.activityPulse}
-            tts={state.tts}
-            showTelemetry={showTelemetry}
-            isControlBusy={isControlBusy}
-            showAlwaysOnTopToggle={isDesktopShell}
-            isAlwaysOnTop={isAlwaysOnTop}
-            isAlwaysOnTopBusy={isAlwaysOnTopBusy}
-            canClearChat={
-              hasChatMessages && state.connectionState === "connected"
-            }
-            onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
-            onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
-            onClearChat={() => void handleClearChat()}
-            onToggleMute={() => void handleToggleMute()}
-            onPauseOrResume={() => void handlePauseOrResume()}
-            onStop={() => void handleStop()}
-          />
+      <div className="flex h-full w-full flex-col bg-background text-foreground @container">
+        <SessionHeader
+          connectionState={state.connectionState}
+          active={state.active}
+          status={state.status}
+          gameSlug={state.gameSlug}
+          targetLabel={state.targetLabel}
+          pacingMode={state.pacingMode}
+          dryRun={state.dryRun}
+          activityPulse={state.activityPulse}
+          tts={state.tts}
+          showTelemetry={showTelemetry}
+          isControlBusy={isControlBusy}
+          showAlwaysOnTopToggle={isDesktopShell}
+          isAlwaysOnTop={isAlwaysOnTop}
+          isAlwaysOnTopBusy={isAlwaysOnTopBusy}
+          showLayoutModeToggle={isDesktopShell}
+          desktopLayoutMode={desktopLayoutMode}
+          isSettingsOpen={activeView === "settings"}
+          canClearChat={
+            hasChatMessages && state.connectionState === "connected"
+          }
+          onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
+          onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+          onToggleDesktopLayoutMode={handleToggleDesktopLayoutMode}
+          onToggleSettings={handleToggleSettings}
+          onClearChat={() => void handleClearChat()}
+          onToggleMute={() => void handleToggleMute()}
+          onPauseOrResume={() => void handlePauseOrResume()}
+          onStop={() => void handleStop()}
+        />
 
-          <AnimatePresence>
-            {isDesktopShell &&
-            state.connectionState !== "connected" &&
-            backendStatus?.mode === "starting" ? (
-              <m.div
-                key="desktop-backend-starting"
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.15 }}
-                role="status"
-                className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-              >
-                <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+        <AnimatePresence>
+          {isDesktopShell &&
+          state.connectionState !== "connected" &&
+          backendStatus?.mode === "starting" ? (
+            <m.div
+              key="desktop-backend-starting"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.15 }}
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 truncate">
+                {backendStatus.detail ?? "正在自动启动本地 Python 后端..."}
+              </span>
+            </m.div>
+          ) : null}
+
+          {isDesktopShell &&
+          state.connectionState !== "connected" &&
+          backendStatus?.mode === "failed" ? (
+            <m.div
+              key="desktop-backend-failed"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.15 }}
+              role="alert"
+              className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 break-words">
+                <span className="font-mono font-medium">
+                  [backend_supervisor]
+                </span>{" "}
+                <span>
+                  {backendStatus.detail ??
+                    "未能自动启动本地 Python 后端，请检查 uv 与 Python 环境。"}
+                </span>
+              </div>
+            </m.div>
+          ) : null}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {shouldShowMissingKeyBanner ? (
+            <m.div
+              key="missing-api-key-onboarding"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.15 }}
+              role="status"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/35 bg-primary/10 px-3 py-2 text-xs text-foreground"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <KeyRound
+                  className="h-3.5 w-3.5 shrink-0 text-primary"
                   aria-hidden="true"
                 />
-                <span className="min-w-0 truncate">
-                  {backendStatus.detail ?? "正在自动启动本地 Python 后端..."}
+                <span className="min-w-0">
+                  尚未配置任何模型 API Key，请前往设置中心填写 Gemini / OpenRouter / OpenAI 密钥后开始使用。
                 </span>
-              </m.div>
-            ) : null}
-
-            {isDesktopShell &&
-            state.connectionState !== "connected" &&
-            backendStatus?.mode === "failed" ? (
-              <m.div
-                key="desktop-backend-failed"
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.15 }}
-                role="alert"
-                className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenSettings("api_keys")}
+                className="h-7 shrink-0 px-2.5"
               >
+                前往配置 API 密钥
+              </Button>
+            </m.div>
+          ) : null}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {state.lastError ? (
+            <m.div
+              key={state.lastError.eventId ?? state.lastError.message}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.15 }}
+              role="alert"
+              className="flex shrink-0 items-start justify-between gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+            >
+              <div className="flex min-w-0 items-start gap-2">
                 <AlertTriangle
                   className="mt-0.5 h-3.5 w-3.5 shrink-0"
                   aria-hidden="true"
                 />
                 <div className="min-w-0 break-words">
                   <span className="font-mono font-medium">
-                    [backend_supervisor]
+                    [{state.lastError.stage}]
                   </span>{" "}
-                  <span>
-                    {backendStatus.detail ??
-                      "未能自动启动本地 Python 后端，请检查 uv 与 Python 环境。"}
-                  </span>
+                  <span>{state.lastError.message}</span>
                 </div>
-              </m.div>
-            ) : null}
-          </AnimatePresence>
-
-          <AnimatePresence>
-            {state.lastError ? (
-              <m.div
-                key={state.lastError.eventId ?? state.lastError.message}
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.15 }}
-                role="alert"
-                className="flex shrink-0 items-start justify-between gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+              </div>
+              <button
+                type="button"
+                aria-label="关闭错误提示"
+                onClick={actions.dismissError}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-destructive/20 focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
               >
-                <div className="flex min-w-0 items-start gap-2">
-                  <AlertTriangle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 break-words">
-                    <span className="font-mono font-medium">
-                      [{state.lastError.stage}]
-                    </span>{" "}
-                    <span>{state.lastError.message}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="关闭错误提示"
-                  onClick={actions.dismissError}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-destructive/20 focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </m.div>
-            ) : null}
-          </AnimatePresence>
-
-          {shouldShowMatchStateDrawer ? (
-            <MatchStateDrawer
-              matchState={state.matchState}
-              notesMarkdown={state.notesMarkdown}
-              lastStateUpdateFrame={state.lastStateUpdateFrame}
-            />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </m.div>
           ) : null}
+        </AnimatePresence>
 
-          <main className="flex min-h-0 flex-1 flex-col">
-            {!state.active ? (
-              <ConnectWindowCard
-                connectionState={state.connectionState}
-                open={isConnectCardOpen}
-                onOpenChange={setIsConnectCardOpen}
-                onStartSession={actions.startSession}
-              />
+        {activeView === "settings" ? (
+          <SettingsView
+            activeTab={settingsTab}
+            onTabChange={setSettingsTab}
+            onClose={() => setActiveView("chat")}
+            settings={appSettings.settings}
+            isLoadingSettings={appSettings.isLoadingSettings}
+            activeSessionRunning={state.active}
+            ttsStatus={state.tts}
+            audioDevices={appSettings.audioDevices}
+            isLoadingDevices={appSettings.isLoadingDevices}
+            liveVolume={appSettings.liveVolume}
+            isSaving={appSettings.isSaving}
+            isPreviewing={appSettings.isPreviewing}
+            isDesktopShell={isDesktopShell}
+            desktopLayoutMode={desktopLayoutMode}
+            onRefreshSettings={appSettings.refreshSettings}
+            onRefreshAudioDevices={appSettings.refreshAudioDevices}
+            onLiveVolumeChange={appSettings.setLiveVolume}
+            onToggleMute={handleToggleMute}
+            onSaveSettings={appSettings.saveSettings}
+            onPreviewVoice={appSettings.previewVoice}
+            onTestApiKey={appSettings.runTestApiKey}
+            onChangeDesktopLayoutMode={handleChangeDesktopLayoutMode}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+            {isWideLayout ? (
+              <aside
+                aria-label="观战工作台"
+                className="flex w-80 shrink-0 flex-col border-r border-border bg-sidebar/55 min-h-0 overflow-hidden"
+              >
+                {!state.active ? (
+                  <ConnectWindowCard
+                    variant="panel"
+                    connectionState={state.connectionState}
+                    defaultPacing={savedValues?.default_pacing ?? "auto"}
+                    defaultVideoMode={
+                      savedValues?.default_video_mode ?? "dual_frame"
+                    }
+                    defaultEnableTts={savedValues?.tts_enabled_default ?? true}
+                    defaultEnableSessionLog={
+                      savedValues?.enable_session_log_default ?? true
+                    }
+                    onStartSession={actions.startSession}
+                  />
+                ) : (
+                  <div className="shrink-0 border-b border-border bg-card/55 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-muted-foreground">
+                          当前观战窗口
+                        </div>
+                        <div className="truncate text-sm font-semibold text-foreground">
+                          {state.targetLabel || state.gameSlug || "已连接游戏"}
+                        </div>
+                      </div>
+                      <Badge
+                        variant={
+                          state.status === "paused" ? "warning" : "success"
+                        }
+                        className="shrink-0 font-mono"
+                      >
+                        {state.status === "paused" ? "PAUSED" : "RUNNING"}
+                      </Badge>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={isControlBusy || state.status === "stopping"}
+                        onClick={() => void handlePauseOrResume()}
+                        className="flex-1 h-8"
+                      >
+                        {state.status === "paused" ? (
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {state.status === "paused" ? "恢复观战" : "暂停自动发言"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isControlBusy || state.status === "stopping"}
+                        onClick={() => void handleStop()}
+                        className="h-8 text-muted-foreground hover:text-destructive"
+                      >
+                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                        停止
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Live quick TTS Volume strip always accessible in wide workbench */}
+                <div className="shrink-0 border-b border-border bg-sidebar/80 px-3 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label
+                      htmlFor={sidebarVolumeId}
+                      className="flex items-center gap-1.5 font-medium text-foreground"
+                    >
+                      {state.tts.muted ? (
+                        <VolumeX
+                          className="h-3.5 w-3.5 text-destructive"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Volume2
+                          className="h-3.5 w-3.5 text-primary"
+                          aria-hidden="true"
+                        />
+                      )}
+                      快捷语音音量
+                    </label>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {sidebarVolumePercent}%
+                    </span>
+                  </div>
+                  <input
+                    id={sidebarVolumeId}
+                    type="range"
+                    min={0}
+                    max={150}
+                    step={5}
+                    value={sidebarVolumePercent}
+                    aria-valuetext={`${sidebarVolumePercent}%`}
+                    disabled={state.connectionState !== "connected"}
+                    onChange={(changeEvent) =>
+                      appSettings.setLiveVolume(
+                        Number(changeEvent.target.value) / 100,
+                        { commit: false },
+                      )
+                    }
+                    onPointerUp={(pointerEvent) =>
+                      appSettings.setLiveVolume(
+                        Number(
+                          (pointerEvent.currentTarget as HTMLInputElement).value,
+                        ) / 100,
+                        { commit: true },
+                      )
+                    }
+                    onKeyUp={(keyEvent) =>
+                      appSettings.setLiveVolume(
+                        Number(
+                          (keyEvent.currentTarget as HTMLInputElement).value,
+                        ) / 100,
+                        { commit: true },
+                      )
+                    }
+                    onBlur={(blurEvent) =>
+                      appSettings.setLiveVolume(
+                        Number(blurEvent.currentTarget.value) / 100,
+                        { commit: true },
+                      )
+                    }
+                    style={
+                      {
+                        "--slider-progress": sidebarVolumeProgress,
+                      } as CSSProperties
+                    }
+                    className="range-slider"
+                  />
+                </div>
+
+                {shouldShowMatchStateDrawer ? (
+                  <MatchStateDrawer
+                    variant="panel"
+                    matchState={state.matchState}
+                    notesMarkdown={state.notesMarkdown}
+                    lastStateUpdateFrame={state.lastStateUpdateFrame}
+                  />
+                ) : null}
+              </aside>
             ) : null}
 
-            <ChatFeed
-              active={state.active}
-              messages={state.chatMessages}
-              showTelemetry={showTelemetry}
-              lastDecision={state.lastDecision}
-              isPaused={state.status === "paused"}
-            />
-          </main>
+            <main className="flex min-h-0 flex-1 flex-col min-w-0">
+              {!isWideLayout && shouldShowMatchStateDrawer ? (
+                <MatchStateDrawer
+                  variant="drawer"
+                  matchState={state.matchState}
+                  notesMarkdown={state.notesMarkdown}
+                  lastStateUpdateFrame={state.lastStateUpdateFrame}
+                />
+              ) : null}
 
-          <QuestionComposer
-            connectionState={state.connectionState}
-            active={state.active}
-            isReplyStreaming={state.isReplyStreaming}
-            isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
-            onSendChat={actions.sendChat}
-            onCancel={actions.cancelReply}
-          />
-        </div>
+              {!isWideLayout && !state.active ? (
+                <ConnectWindowCard
+                  variant="collapsible"
+                  connectionState={state.connectionState}
+                  open={isConnectCardOpen}
+                  onOpenChange={setIsConnectCardOpen}
+                  defaultPacing={savedValues?.default_pacing ?? "auto"}
+                  defaultVideoMode={
+                    savedValues?.default_video_mode ?? "dual_frame"
+                  }
+                  defaultEnableTts={savedValues?.tts_enabled_default ?? true}
+                  defaultEnableSessionLog={
+                    savedValues?.enable_session_log_default ?? true
+                  }
+                  onStartSession={actions.startSession}
+                />
+              ) : null}
+
+              <ChatFeed
+                active={state.active}
+                messages={state.chatMessages}
+                showTelemetry={showTelemetry}
+                lastDecision={state.lastDecision}
+                isPaused={state.status === "paused"}
+              />
+
+              <QuestionComposer
+                connectionState={state.connectionState}
+                active={state.active}
+                isReplyStreaming={state.isReplyStreaming}
+                isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
+                onSendChat={actions.sendChat}
+                onCancel={actions.cancelReply}
+              />
+            </main>
+          </div>
+        )}
       </div>
     </LazyMotion>
   );

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
@@ -13,6 +13,8 @@ EngineName = Literal["gemini", "openai", "openrouter"]
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
 GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
+PacingOption = Literal["auto", "fast", "balanced", "strategy"]
+VideoModeOption = Literal["off", "dual_frame", "mp4"]
 
 
 class Settings(BaseSettings):
@@ -65,9 +67,34 @@ class Settings(BaseSettings):
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
     tts_format: TTSAudioFormat = "pcm"
     tts_speed: float = Field(default=1.12, ge=0.25, le=4.0, allow_inf_nan=False)
+    tts_volume: float = Field(default=1.0, ge=0.0, le=1.5, allow_inf_nan=False)
+    tts_output_device: str | None = None
+    tts_enabled_default: bool = True
     tts_instructions: str | None = None
 
+    default_pacing: PacingOption = "auto"
+    default_video_mode: VideoModeOption = "dual_frame"
+    enable_session_log_default: bool = True
 
-def load_settings() -> Settings:
-    """Read the settings now. Raises an error naming any missing setting."""
-    return Settings()
+    @field_validator("tts_output_device", mode="before")
+    @classmethod
+    def _normalize_optional_output_device(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
+
+
+def load_settings(
+    *,
+    include_user_settings: bool = True,
+    user_settings_path: Path | None = None,
+) -> Settings:
+    """Read effective settings, merging user ``settings.json`` over ``.env`` by default."""
+    if not include_user_settings:
+        return Settings()
+    from app.settings_store import UserSettingsStore
+
+    return UserSettingsStore(settings_path=user_settings_path).load_effective_settings()

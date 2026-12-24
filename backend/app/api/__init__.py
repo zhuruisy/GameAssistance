@@ -22,11 +22,16 @@ from app.api.controller import (
     SessionController,
 )
 from app.api.schemas import (
+    ApiKeyProvider,
     ChatMode,
     ChatRequest,
+    DEFAULT_TTS_PREVIEW_TEXT,
     MuteRequest,
     SessionAskRequest,
     SessionStartRequest,
+    SettingsUpdateRequest,
+    TTSPreviewRequest,
+    TestApiKeyRequest,
 )
 
 if TYPE_CHECKING:
@@ -50,16 +55,21 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "ApiKeyProvider",
     "ChatMode",
     "ChatRequest",
     "DEFAULT_CHAT_HISTORY_MAX_ITEMS",
     "DEFAULT_KEEPALIVE_INTERVAL_SECONDS",
     "DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE",
+    "DEFAULT_TTS_PREVIEW_TEXT",
     "MuteRequest",
     "SessionAskRequest",
     "SessionConflictError",
     "SessionController",
     "SessionStartRequest",
+    "SettingsUpdateRequest",
+    "TTSPreviewRequest",
+    "TestApiKeyRequest",
     "get_session_controller",
     "router",
 ]

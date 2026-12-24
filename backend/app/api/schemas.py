@@ -10,8 +10,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.config import EngineName
+from app.config import EngineName, PacingOption, VideoModeOption
 from app.session import VideoEscalationMode
+from app.settings_store import USER_EDITABLE_FIELDS
 
 
 class SessionStartRequest(BaseModel):
@@ -143,10 +144,145 @@ class ChatRequest(BaseModel):
         return stripped if stripped else None
 
 
+ApiKeyProvider = Literal["gemini", "openrouter", "openai"]
+
+DEFAULT_TTS_PREVIEW_TEXT = "哈喽，这是我现在说话的音色和音量，听起来还舒服吗？"
+
+
+class SettingsUpdateRequest(BaseModel):
+    """Validated partial update body for ``PATCH /api/settings``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    gemini_api_key: str | None = None
+    openrouter_api_key: str | None = None
+    openai_api_key: str | None = None
+
+    tts_volume: float | None = Field(
+        default=None, ge=0.0, le=1.5, allow_inf_nan=False
+    )
+    tts_output_device: str | None = None
+    tts_enabled_default: bool | None = None
+    tts_model: str | None = None
+    tts_voice: str | None = None
+    tts_speed: float | None = Field(
+        default=None, ge=0.25, le=4.0, allow_inf_nan=False
+    )
+    tts_instructions: str | None = None
+
+    engine: EngineName | None = None
+    gemini_model: str | None = None
+    gemini_utility_model: str | None = None
+    gemini_medium_model: str | None = None
+    gemini_strong_model: str | None = None
+    gemini_decision_model: str | None = None
+    openrouter_model: str | None = None
+    openrouter_utility_model: str | None = None
+    openrouter_medium_model: str | None = None
+    openrouter_strong_model: str | None = None
+    openrouter_reasoning_enabled: bool | None = None
+    openai_model: str | None = None
+    openai_medium_model: str | None = None
+    openai_strong_model: str | None = None
+    agent_model: str | None = None
+
+    default_pacing: PacingOption | None = None
+    default_video_mode: VideoModeOption | None = None
+    enable_session_log_default: bool | None = None
+
+    reset_fields: list[str] = Field(default_factory=list)
+
+    @field_validator("tts_volume", "tts_speed", mode="before")
+    @classmethod
+    def _reject_boolean_numbers(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not valid numeric parameters.")
+        return value
+
+    @field_validator("reset_fields")
+    @classmethod
+    def _validate_reset_fields(cls, value: list[str]) -> list[str]:
+        invalid = [field_name for field_name in value if field_name not in USER_EDITABLE_FIELDS]
+        if invalid:
+            raise ValueError(
+                f"Unsupported reset_fields entry: {', '.join(sorted(invalid))}."
+            )
+        return value
+
+    def to_patch_dict(self) -> dict[str, Any]:
+        """Return only the fields explicitly supplied by the caller (excluding ``reset_fields``)."""
+        return {
+            field_name: getattr(self, field_name)
+            for field_name in self.model_fields_set
+            if field_name != "reset_fields"
+        }
+
+
+class TTSPreviewRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/tts/preview``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = DEFAULT_TTS_PREVIEW_TEXT
+    model: str | None = None
+    voice: str | None = None
+    speed: float | None = Field(default=None, ge=0.25, le=4.0, allow_inf_nan=False)
+    volume: float | None = Field(default=None, ge=0.0, le=1.5, allow_inf_nan=False)
+    output_device: str | None = None
+    instructions: str | None = None
+
+    @field_validator("speed", "volume", mode="before")
+    @classmethod
+    def _reject_boolean_numbers(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not valid numeric parameters.")
+        return value
+
+    @field_validator("text")
+    @classmethod
+    def _validate_preview_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("text must not be empty.")
+        if len(stripped) > 200:
+            raise ValueError("text must be at most 200 characters.")
+        return stripped
+
+    @field_validator("model", "voice", "output_device", "instructions")
+    @classmethod
+    def _normalize_optional_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
+class TestApiKeyRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/settings/test-key``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ApiKeyProvider
+    api_key: str | None = None
+
+    @field_validator("api_key")
+    @classmethod
+    def _normalize_api_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
 __all__ = [
+    "ApiKeyProvider",
     "ChatMode",
     "ChatRequest",
+    "DEFAULT_TTS_PREVIEW_TEXT",
     "MuteRequest",
     "SessionAskRequest",
     "SessionStartRequest",
+    "SettingsUpdateRequest",
+    "TTSPreviewRequest",
+    "TestApiKeyRequest",
 ]

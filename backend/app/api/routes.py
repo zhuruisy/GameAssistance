@@ -18,9 +18,13 @@ from app.api.schemas import (
     MuteRequest,
     SessionAskRequest,
     SessionStartRequest,
+    SettingsUpdateRequest,
+    TTSPreviewRequest,
+    TestApiKeyRequest,
 )
 from app.capture import CaptureError
 from app.engines import EngineError
+from app.tts import TTSError
 
 
 def get_session_controller(request: Request) -> SessionController:
@@ -185,6 +189,84 @@ async def mute_tts(
     """Toggle or set TTS mute state and broadcast ``tts_status`` to SSE clients."""
     requested_muted = request_body.muted if request_body is not None else None
     return await controller.mute(muted=requested_muted)
+
+
+@router.get("/settings")
+async def get_settings(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Return the secret-free App Settings Center payload and curated presets."""
+    return controller.get_settings_payload()
+
+
+@router.patch("/settings")
+async def update_settings(
+    request_body: SettingsUpdateRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Persist partial user settings updates and hot-reload live audio/TTS config."""
+    try:
+        return await controller.update_settings(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/settings/test-key")
+async def test_api_key(
+    request_body: TestApiKeyRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Run a lightweight zero-token connectivity test for one provider API key."""
+    try:
+        return await controller.test_api_key(request_body)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.get("/audio/devices")
+async def list_audio_devices(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Enumerate available Windows WASAPI audio output devices."""
+    return await controller.list_audio_devices()
+
+
+@router.post("/tts/preview")
+async def preview_tts(
+    request_body: TTSPreviewRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Play a short voice sample with current or unsaved TTS settings."""
+    effective_body = request_body if request_body is not None else TTSPreviewRequest()
+    try:
+        return await controller.preview_tts(effective_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except (TTSError, ValueError) as error:
+        detail = str(error)
+        status_code = (
+            status.HTTP_400_BAD_REQUEST
+            if ("KEY" in detail.upper() or "未配置" in detail or "请先" in detail)
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail=detail,
+        ) from None
 
 
 @router.get("/events")

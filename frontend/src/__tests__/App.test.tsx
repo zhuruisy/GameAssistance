@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { RECENT_WINDOWS_STORAGE_KEY } from "../components/ConnectWindowCard";
 import type { EventSourceLike } from "../hooks/useWatchSession";
@@ -212,8 +212,29 @@ function makeActiveSnapshot(
 }
 
 describe("App interactive workflow", () => {
+  const originalMatchMedia = window.matchMedia;
+
   beforeEach(() => {
     window.localStorage.clear();
+    // Exercise the narrow (< 840px) companion single-column collapsible drawer layout.
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: originalMatchMedia,
+    });
   });
 
   it("renders collapsible ConnectWindowCard and enabled IDLE Agent composer, persists recent windows in localStorage, and starts session", async () => {
@@ -227,6 +248,9 @@ describe("App interactive workflow", () => {
     const mockFetch = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/settings")) {
+          return new Response("{}", { status: 200 });
+        }
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         fetchCalls.push({ url, body });
         if (url.endsWith("/api/session/start")) {
@@ -318,6 +342,9 @@ describe("App interactive workflow", () => {
     const mockFetch = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/settings")) {
+          return new Response("{}", { status: 200 });
+        }
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         fetchCalls.push({ url, body });
         if (url.endsWith("/api/chat")) {
@@ -570,6 +597,9 @@ describe("App interactive workflow", () => {
     const mockFetch = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/settings")) {
+          return new Response("{}", { status: 200 });
+        }
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         fetchCalls.push({ url, body });
         if (url.endsWith("/api/chat")) {

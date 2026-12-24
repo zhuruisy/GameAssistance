@@ -18,9 +18,13 @@ from app.tts.base import (
     DEFAULT_SAMPLE_WIDTH_BYTES,
     DEFAULT_TTS_MODEL,
     DEFAULT_TTS_VOICE,
+    DEFAULT_TTS_VOLUME,
     MAX_TTS_SPEED,
+    MAX_TTS_VOLUME,
     MIN_TTS_SPEED,
+    MIN_TTS_VOLUME,
     AudioFormat,
+    AudioOutputDevice,
     AudioPlayer,
     AudioSpec,
     PcmAudioStream,
@@ -48,6 +52,8 @@ def create_tts_config(
     model: str | None = None,
     voice: str | None = None,
     speed: float | None = None,
+    volume: float | None = None,
+    output_device: str | None = None,
     instructions: str | None = None,
 ) -> TTSConfig:
     """Build an immutable ``TTSConfig`` from ``settings`` with optional CLI overrides."""
@@ -56,6 +62,12 @@ def create_tts_config(
         voice=voice if voice is not None else settings.tts_voice,
         response_format=settings.tts_format,
         speed=speed if speed is not None else settings.tts_speed,
+        volume=volume if volume is not None else settings.tts_volume,
+        output_device=(
+            output_device
+            if output_device is not None
+            else settings.tts_output_device
+        ),
         instructions=(
             instructions if instructions is not None else settings.tts_instructions
         ),
@@ -71,6 +83,8 @@ def create_speech_provider(settings: Settings) -> SpeechProvider:
 
 def create_audio_player(
     *,
+    initial_volume: float = DEFAULT_TTS_VOLUME,
+    output_device_name: str | None = None,
     fade_out_milliseconds: float = 5.0,
     pre_roll_milliseconds: float = 80.0,
     underrun_fade_milliseconds: float = 4.0,
@@ -80,11 +94,20 @@ def create_audio_player(
     from app.tts.player import SoundDevicePlayer
 
     return SoundDevicePlayer(
+        initial_volume=initial_volume,
+        output_device_name=output_device_name,
         fade_out_milliseconds=fade_out_milliseconds,
         pre_roll_milliseconds=pre_roll_milliseconds,
         underrun_fade_milliseconds=underrun_fade_milliseconds,
         block_milliseconds=block_milliseconds,
     )
+
+
+def list_audio_output_devices() -> list[AudioOutputDevice]:
+    """Lazily enumerate host audio output devices (preferring Windows WASAPI)."""
+    from app.tts.player import list_audio_output_devices as _list_devices
+
+    return _list_devices()
 
 
 def create_tts_consumer(
@@ -93,6 +116,8 @@ def create_tts_consumer(
     model: str | None = None,
     voice: str | None = None,
     speed: float | None = None,
+    volume: float | None = None,
+    output_device: str | None = None,
     instructions: str | None = None,
     on_error: Callable[[str], None] | None = None,
 ) -> SpeechConsumer:
@@ -104,10 +129,15 @@ def create_tts_consumer(
         model=model,
         voice=voice,
         speed=speed,
+        volume=volume,
+        output_device=output_device,
         instructions=instructions,
     )
     speech_provider = create_speech_provider(settings)
-    audio_player = create_audio_player()
+    audio_player = create_audio_player(
+        initial_volume=tts_config.volume,
+        output_device_name=tts_config.output_device,
+    )
     return SpeechConsumer(
         speech_provider,
         audio_player,
@@ -120,6 +150,7 @@ def create_tts_consumer(
 
 __all__ = [
     "AudioFormat",
+    "AudioOutputDevice",
     "AudioPlayer",
     "AudioSpec",
     "DEFAULT_CHANNELS",
@@ -130,8 +161,11 @@ __all__ = [
     "DEFAULT_SOFT_SPLIT_CHARS",
     "DEFAULT_TTS_MODEL",
     "DEFAULT_TTS_VOICE",
+    "DEFAULT_TTS_VOLUME",
     "MAX_TTS_SPEED",
+    "MAX_TTS_VOLUME",
     "MIN_TTS_SPEED",
+    "MIN_TTS_VOLUME",
     "PcmAudioStream",
     "SentenceChunker",
     "SpeechProvider",
@@ -142,5 +176,6 @@ __all__ = [
     "create_speech_provider",
     "create_tts_config",
     "create_tts_consumer",
+    "list_audio_output_devices",
     "sanitize_text_for_speech",
 ]

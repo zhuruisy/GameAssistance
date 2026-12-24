@@ -26,6 +26,7 @@ export interface QuestionComposerProps {
   active: boolean;
   isReplyStreaming: boolean;
   isTtsSpeaking: boolean;
+  disableEscapeShortcut?: boolean;
   onSendChat: (requestBody: ChatRequestPayload) => Promise<unknown>;
   onCancel: () => Promise<unknown>;
 }
@@ -35,6 +36,7 @@ export function QuestionComposer({
   active,
   isReplyStreaming,
   isTtsSpeaking,
+  disableEscapeShortcut = false,
   onSendChat,
   onCancel,
 }: QuestionComposerProps) {
@@ -78,7 +80,7 @@ export function QuestionComposer({
 
   // Window-level Escape shortcut to silence speech or cancel agent stream immediately.
   useEffect(() => {
-    if (!isConnected) {
+    if (!isConnected || disableEscapeShortcut) {
       return;
     }
     const handleWindowKeyDown = (keyboardEvent: globalThis.KeyboardEvent) => {
@@ -94,7 +96,7 @@ export function QuestionComposer({
     return () => {
       window.removeEventListener("keydown", handleWindowKeyDown);
     };
-  }, [isConnected, onCancel]);
+  }, [isConnected, disableEscapeShortcut, onCancel]);
 
   const handleCompositionEnd = (
     compositionEvent: CompositionEvent<HTMLTextAreaElement>,
@@ -179,6 +181,7 @@ export function QuestionComposer({
 
   return (
     <div className="shrink-0 border-t border-border bg-sidebar/95 px-3 py-2.5">
+      <div className="mx-auto w-full max-w-3xl">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <RadioPills
           name="ask-mode"
@@ -258,6 +261,7 @@ export function QuestionComposer({
             {questionText.length}/{MAX_CHAT_CHARACTERS}
           </span>
         ) : null}
+      </div>
       </div>
     </div>
   );

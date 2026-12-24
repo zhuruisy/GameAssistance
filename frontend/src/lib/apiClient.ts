@@ -1,4 +1,6 @@
 import type {
+  AppSettingsViewPayload,
+  AudioDevicesResponsePayload,
   CancelResponsePayload,
   ChatRequestPayload,
   ChatResponsePayload,
@@ -9,6 +11,12 @@ import type {
   SessionAskRequestPayload,
   SessionAskResponsePayload,
   SessionStartRequestPayload,
+  SettingsUpdateRequestPayload,
+  SettingsUpdateResponsePayload,
+  TestApiKeyRequestPayload,
+  TestApiKeyResponsePayload,
+  TTSPreviewRequestPayload,
+  TTSPreviewResponsePayload,
   TTSStatusPayload,
 } from "../types/events";
 
@@ -126,7 +134,7 @@ function extractFastApiErrorDetail(payload: unknown, fallbackMessage: string): s
 
 async function requestJson<TResponse>(
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH",
   body?: unknown,
   options: ApiRequestOptions = {},
 ): Promise<TResponse> {
@@ -292,6 +300,64 @@ export function clearChat(
     "/api/chat/clear",
     "POST",
     undefined,
+    options,
+  );
+}
+
+export function fetchSettings(
+  options?: ApiRequestOptions,
+): Promise<AppSettingsViewPayload> {
+  return requestJson<AppSettingsViewPayload>(
+    "/api/settings",
+    "GET",
+    undefined,
+    options,
+  );
+}
+
+export function updateSettings(
+  requestBody: SettingsUpdateRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<SettingsUpdateResponsePayload> {
+  return requestJson<SettingsUpdateResponsePayload>(
+    "/api/settings",
+    "PATCH",
+    requestBody,
+    options,
+  );
+}
+
+export function testApiKey(
+  requestBody: TestApiKeyRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<TestApiKeyResponsePayload> {
+  return requestJson<TestApiKeyResponsePayload>(
+    "/api/settings/test-key",
+    "POST",
+    requestBody,
+    options,
+  );
+}
+
+export function fetchAudioDevices(
+  options?: ApiRequestOptions,
+): Promise<AudioDevicesResponsePayload> {
+  return requestJson<AudioDevicesResponsePayload>(
+    "/api/audio/devices",
+    "GET",
+    undefined,
+    options,
+  );
+}
+
+export function previewTts(
+  requestBody?: TTSPreviewRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<TTSPreviewResponsePayload> {
+  return requestJson<TTSPreviewResponsePayload>(
+    "/api/tts/preview",
+    "POST",
+    requestBody ?? {},
     options,
   );
 }

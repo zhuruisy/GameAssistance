@@ -440,6 +440,8 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
             model="bytedance-seed/seed-tts-3-0",
             voice="multi_female_kailangjiejie_v3_uranus_bigtts",
             speed=1.1256,
+            volume=0.8556,
+            output_device="USB Headset",
         )
         tts_stats = TTSStats(
             sentences_enqueued=6,
@@ -468,6 +470,8 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
                 "model": "bytedance-seed/seed-tts-3-0",
                 "voice": "multi_female_kailangjiejie_v3_uranus_bigtts",
                 "speed": 1.126,
+                "volume": 0.856,
+                "output_device": "USB Headset",
                 "stats": {
                     "sentences_enqueued": 6,
                     "sentences_synthesized": 5,
@@ -506,6 +510,8 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
                 "model": None,
                 "voice": None,
                 "speed": None,
+                "volume": 1.0,
+                "output_device": None,
                 "stats": None,
             },
         )
@@ -751,11 +757,12 @@ class TestSSEFramingAndValidation(unittest.TestCase):
 
 
 class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
-    """Verify the 13th SSE event (tool_activity), match_state delta, and agent_backend."""
+    """Verify the 14 SSE events (including tool_activity & settings_updated), match_state delta, and agent_backend."""
 
-    def test_known_sse_event_types_has_thirteen_named_events(self) -> None:
-        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 13)
+    def test_known_sse_event_types_has_fourteen_named_events(self) -> None:
+        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 14)
         self.assertIn("tool_activity", KNOWN_SSE_EVENT_TYPES)
+        self.assertIn("settings_updated", KNOWN_SSE_EVENT_TYPES)
 
     def test_tool_activity_payload_and_single_line_sse_framing(self) -> None:
         started_payload = build_tool_activity_payload(

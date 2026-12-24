@@ -16,14 +16,36 @@ import threading
 from collections import deque
 from typing import Any
 
-from app.tts.base import AudioSpec, TTSError
+from app.tts.base import (
+    DEFAULT_TTS_VOLUME,
+    MAX_TTS_VOLUME,
+    MIN_TTS_VOLUME,
+    AudioOutputDevice,
+    AudioSpec,
+    TTSError,
+)
 
 DEFAULT_FADE_OUT_MILLISECONDS = 5.0
 DEFAULT_PRE_ROLL_MILLISECONDS = 80.0
 DEFAULT_UNDERRUN_FADE_MILLISECONDS = 4.0
+DEFAULT_VOLUME_RAMP_MILLISECONDS = 15.0
 DEFAULT_BLOCK_MILLISECONDS = 20.0
 _INT16_MIN = -32768
 _INT16_MAX = 32767
+
+
+def _validate_volume(value: float, *, parameter_name: str = "volume") -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not (MIN_TTS_VOLUME <= value <= MAX_TTS_VOLUME)
+    ):
+        raise ValueError(
+            f"{parameter_name} must be a finite number between {MIN_TTS_VOLUME} and "
+            f"{MAX_TTS_VOLUME} (got {value!r})."
+        )
+    return float(value)
 
 
 def _validate_non_negative_finite(value: float, *, parameter_name: str) -> None:
@@ -64,6 +86,8 @@ class PcmRingQueue:
         audio_spec: AudioSpec,
         *,
         initial_generation_id: int = 0,
+        initial_volume: float = DEFAULT_TTS_VOLUME,
+        volume_ramp_milliseconds: float = DEFAULT_VOLUME_RAMP_MILLISECONDS,
         fade_out_milliseconds: float = DEFAULT_FADE_OUT_MILLISECONDS,
         pre_roll_milliseconds: float = DEFAULT_PRE_ROLL_MILLISECONDS,
         underrun_fade_milliseconds: float = DEFAULT_UNDERRUN_FADE_MILLISECONDS,
@@ -80,6 +104,12 @@ class PcmRingQueue:
                 "initial_generation_id must be an integer "
                 f"(got {initial_generation_id!r})."
             )
+        validated_volume = _validate_volume(
+            initial_volume, parameter_name="initial_volume"
+        )
+        _validate_non_negative_finite(
+            volume_ramp_milliseconds, parameter_name="volume_ramp_milliseconds"
+        )
         _validate_non_negative_finite(
             fade_out_milliseconds, parameter_name="fade_out_milliseconds"
         )
@@ -104,6 +134,9 @@ class PcmRingQueue:
         self._underrun_fade_frames = int(
             round(audio_spec.sample_rate_hz * underrun_fade_milliseconds / 1000.0)
         )
+        self._volume_ramp_frames = int(
+            round(audio_spec.sample_rate_hz * volume_ramp_milliseconds / 1000.0)
+        )
 
         self._lock = threading.Lock()
         self._chunks: deque[bytes] = deque()
@@ -112,6 +145,11 @@ class PcmRingQueue:
         self._current_generation_id: int = initial_generation_id
         self._is_buffering: bool = self._pre_roll_bytes > 0
         self._utterance_complete: bool = False
+        self._current_volume: float = validated_volume
+        self._target_volume: float = validated_volume
+        self._volume_ramp_start_volume: float = validated_volume
+        self._volume_ramp_total_frames: int = 0
+        self._volume_ramp_remaining_frames: int = 0
         self._fade_remaining_frames: int = 0
         self._fade_total_frames: int = 0
         self._fade_start_samples: tuple[int, ...] = (0,) * self._channels
@@ -166,6 +204,27 @@ class PcmRingQueue:
     def total_bytes_played(self) -> int:
         with self._lock:
             return self._total_bytes_played
+
+    @property
+    def volume(self) -> float:
+        with self._lock:
+            return self._target_volume
+
+    def set_volume(self, volume: float) -> None:
+        """Update playback gain smoothly over ~15 ms to avoid zipper noise."""
+        validated_volume = _validate_volume(volume)
+        with self._lock:
+            if validated_volume == self._target_volume:
+                return
+            self._volume_ramp_start_volume = self._current_volume
+            self._target_volume = validated_volume
+            if self._volume_ramp_frames > 0:
+                self._volume_ramp_total_frames = self._volume_ramp_frames
+                self._volume_ramp_remaining_frames = self._volume_ramp_frames
+            else:
+                self._current_volume = validated_volume
+                self._volume_ramp_total_frames = 0
+                self._volume_ramp_remaining_frames = 0
 
     def enqueue(self, pcm_bytes: bytes, *, generation_id: int) -> bool:
         """Append frame-aligned PCM bytes if ``generation_id`` matches the active generation."""
@@ -254,6 +313,66 @@ class PcmRingQueue:
             self._fade_total_frames = 0
             self._last_samples = (0,) * self._channels
         return write_offset
+
+    def _apply_volume_gain_unlocked(
+        self,
+        target: memoryview,
+        start_offset: int,
+        copied_bytes: int,
+    ) -> None:
+        """Scale newly copied PCM bytes with smooth per-frame gain ramping."""
+        if copied_bytes < self._frame_bytes:
+            return
+        if (
+            self._volume_ramp_remaining_frames <= 0
+            and self._current_volume == 1.0
+            and self._target_volume == 1.0
+        ):
+            # Unity gain fast path: bytes were copied verbatim with zero math overhead.
+            return
+
+        copied_frames = copied_bytes // self._frame_bytes
+        cursor = start_offset
+        last_scaled_samples = self._last_samples
+        for _ in range(copied_frames):
+            if self._volume_ramp_remaining_frames > 0:
+                completed_steps = (
+                    self._volume_ramp_total_frames
+                    - self._volume_ramp_remaining_frames
+                    + 1
+                )
+                progress = completed_steps / self._volume_ramp_total_frames
+                gain = (
+                    self._volume_ramp_start_volume
+                    + (self._target_volume - self._volume_ramp_start_volume) * progress
+                )
+                self._volume_ramp_remaining_frames -= 1
+                self._current_volume = (
+                    self._target_volume
+                    if self._volume_ramp_remaining_frames == 0
+                    else gain
+                )
+                if self._volume_ramp_remaining_frames == 0:
+                    self._volume_ramp_total_frames = 0
+            else:
+                gain = self._current_volume
+
+            raw_samples = self._frame_struct.unpack_from(target, cursor)
+            if gain == 0.0:
+                scaled_samples = (0,) * self._channels
+            else:
+                scaled_samples = tuple(
+                    max(
+                        _INT16_MIN,
+                        min(_INT16_MAX, int(round(sample * gain))),
+                    )
+                    for sample in raw_samples
+                )
+            self._frame_struct.pack_into(target, cursor, *scaled_samples)
+            cursor += self._frame_bytes
+            last_scaled_samples = scaled_samples
+
+        self._last_samples = last_scaled_samples
 
     def _apply_fade_in_unlocked(
         self,
@@ -374,6 +493,9 @@ class PcmRingQueue:
                             front_chunk,
                             slice_end - self._frame_bytes,
                         )
+                    self._apply_volume_gain_unlocked(
+                        target, copy_start_offset, copy_bytes
+                    )
                     if self._fade_in_remaining_frames > 0:
                         self._apply_fade_in_unlocked(
                             target, copy_start_offset, copy_bytes
@@ -419,30 +541,171 @@ class PcmRingQueue:
             target.release()
 
 
-def _resolve_wasapi_shared_settings(
+def _find_wasapi_host_api(
     sounddevice_module: Any,
-) -> tuple[int | None, Any | None]:
-    """Return ``(device_index, WasapiSettings(exclusive=False, auto_convert=True))`` if available."""
-    wasapi_settings_class = getattr(sounddevice_module, "WasapiSettings", None)
-    if wasapi_settings_class is None:
-        return None, None
+) -> tuple[int | None, int | None]:
+    """Return ``(host_api_index, default_output_device_index)`` for Windows WASAPI."""
     try:
         host_apis = sounddevice_module.query_hostapis()
     except Exception:
         return None, None
 
-    for host_api in host_apis:
+    for host_api_index, host_api in enumerate(host_apis):
         name = str(host_api.get("name", ""))
         default_output_device = host_api.get("default_output_device", -1)
-        if "WASAPI" in name.upper() and isinstance(default_output_device, int) and default_output_device >= 0:
-            try:
-                return default_output_device, wasapi_settings_class(
-                    exclusive=False,
-                    auto_convert=True,
-                )
-            except Exception:
-                return None, None
+        if (
+            "WASAPI" in name.upper()
+            and isinstance(default_output_device, int)
+            and default_output_device >= 0
+        ):
+            return host_api_index, default_output_device
     return None, None
+
+
+def _match_device_index_by_name(
+    sounddevice_module: Any,
+    *,
+    preferred_device_name: str,
+    host_api_index: int | None,
+) -> int | None:
+    """Match an output device index by exact or case-insensitive name."""
+    target_name = preferred_device_name.strip()
+    if not target_name:
+        return None
+    try:
+        devices = sounddevice_module.query_devices()
+    except Exception:
+        return None
+
+    case_insensitive_match: int | None = None
+    lowered_target = target_name.casefold()
+    for device_index, device_info in enumerate(devices):
+        if not isinstance(device_info, dict):
+            continue
+        max_outputs = device_info.get("max_output_channels", 0)
+        if not isinstance(max_outputs, int) or max_outputs <= 0:
+            continue
+        if host_api_index is not None and device_info.get("hostapi") != host_api_index:
+            continue
+        candidate_name = str(device_info.get("name", "")).strip()
+        if not candidate_name:
+            continue
+        if candidate_name == target_name:
+            return device_index
+        if (
+            case_insensitive_match is None
+            and candidate_name.casefold() == lowered_target
+        ):
+            case_insensitive_match = device_index
+    return case_insensitive_match
+
+
+def list_audio_output_devices(
+    sounddevice_module: Any | None = None,
+) -> list[AudioOutputDevice]:
+    """Enumerate available host audio output devices, preferring Windows WASAPI."""
+    module = sounddevice_module
+    if module is None:
+        try:
+            import sounddevice
+        except Exception:
+            return []
+        module = sounddevice
+
+    try:
+        host_apis = list(module.query_hostapis())
+        devices = list(module.query_devices())
+    except Exception:
+        return []
+
+    wasapi_host_index, wasapi_default_device = _find_wasapi_host_api(module)
+    target_host_index = wasapi_host_index
+    default_device_index = wasapi_default_device
+
+    if target_host_index is None:
+        default_host = getattr(module, "default", None)
+        default_host_api = getattr(default_host, "hostapi", None)
+        if isinstance(default_host_api, int) and 0 <= default_host_api < len(host_apis):
+            target_host_index = default_host_api
+            candidate_default = host_apis[default_host_api].get(
+                "default_output_device", -1
+            )
+            default_device_index = (
+                candidate_default
+                if isinstance(candidate_default, int) and candidate_default >= 0
+                else None
+            )
+
+    host_api_name = (
+        str(host_apis[target_host_index].get("name", "Default"))
+        if target_host_index is not None and 0 <= target_host_index < len(host_apis)
+        else "Default"
+    )
+    is_wasapi = "WASAPI" in host_api_name.upper()
+
+    by_name: dict[str, AudioOutputDevice] = {}
+    for device_index, device_info in enumerate(devices):
+        if not isinstance(device_info, dict):
+            continue
+        max_outputs = device_info.get("max_output_channels", 0)
+        if not isinstance(max_outputs, int) or max_outputs <= 0:
+            continue
+        if (
+            target_host_index is not None
+            and device_info.get("hostapi") != target_host_index
+        ):
+            continue
+        device_name = str(device_info.get("name", "")).strip()
+        if not device_name:
+            continue
+        is_default = (
+            default_device_index is not None and device_index == default_device_index
+        )
+        existing = by_name.get(device_name)
+        if existing is None or (is_default and not existing.is_default):
+            by_name[device_name] = AudioOutputDevice(
+                name=device_name,
+                host_api=host_api_name,
+                is_default=is_default,
+                is_wasapi=is_wasapi,
+            )
+
+    return sorted(
+        by_name.values(),
+        key=lambda item: (not item.is_default, item.name.casefold()),
+    )
+
+
+def _resolve_wasapi_shared_settings(
+    sounddevice_module: Any,
+    *,
+    preferred_device_name: str | None = None,
+) -> tuple[int | None, Any | None]:
+    """Return ``(device_index, WasapiSettings(exclusive=False, auto_convert=True))`` if available."""
+    wasapi_settings_class = getattr(sounddevice_module, "WasapiSettings", None)
+    if wasapi_settings_class is None:
+        return None, None
+    wasapi_host_index, default_output_device = _find_wasapi_host_api(sounddevice_module)
+    if wasapi_host_index is None or default_output_device is None:
+        return None, None
+
+    selected_device = default_output_device
+    if preferred_device_name:
+        matched_device = _match_device_index_by_name(
+            sounddevice_module,
+            preferred_device_name=preferred_device_name,
+            host_api_index=wasapi_host_index,
+        )
+        if matched_device is not None:
+            selected_device = matched_device
+
+    try:
+        return selected_device, wasapi_settings_class(
+            exclusive=False,
+            auto_convert=True,
+        )
+    except Exception:
+        return None, None
 
 
 class SoundDevicePlayer:
@@ -451,12 +714,21 @@ class SoundDevicePlayer:
     def __init__(
         self,
         *,
+        initial_volume: float = DEFAULT_TTS_VOLUME,
+        output_device_name: str | None = None,
+        volume_ramp_milliseconds: float = DEFAULT_VOLUME_RAMP_MILLISECONDS,
         fade_out_milliseconds: float = DEFAULT_FADE_OUT_MILLISECONDS,
         pre_roll_milliseconds: float = DEFAULT_PRE_ROLL_MILLISECONDS,
         underrun_fade_milliseconds: float = DEFAULT_UNDERRUN_FADE_MILLISECONDS,
         block_milliseconds: float = DEFAULT_BLOCK_MILLISECONDS,
         sounddevice_module: Any | None = None,
     ) -> None:
+        validated_volume = _validate_volume(
+            initial_volume, parameter_name="initial_volume"
+        )
+        _validate_non_negative_finite(
+            volume_ramp_milliseconds, parameter_name="volume_ramp_milliseconds"
+        )
         _validate_non_negative_finite(
             fade_out_milliseconds, parameter_name="fade_out_milliseconds"
         )
@@ -469,6 +741,14 @@ class SoundDevicePlayer:
         _validate_positive_finite(
             block_milliseconds, parameter_name="block_milliseconds"
         )
+        normalized_device_name = (
+            output_device_name.strip()
+            if isinstance(output_device_name, str) and output_device_name.strip()
+            else None
+        )
+        self._volume = validated_volume
+        self._output_device_name = normalized_device_name
+        self._volume_ramp_milliseconds = volume_ramp_milliseconds
         self._fade_out_milliseconds = fade_out_milliseconds
         self._pre_roll_milliseconds = pre_roll_milliseconds
         self._underrun_fade_milliseconds = underrun_fade_milliseconds
@@ -483,6 +763,41 @@ class SoundDevicePlayer:
         self._used_wasapi_shared: bool = False
         self._device_name: str | None = None
         self._callback_status_count: int = 0
+
+    @property
+    def volume(self) -> float:
+        with self._lifecycle_lock:
+            return self._volume
+
+    @property
+    def output_device_name(self) -> str | None:
+        with self._lifecycle_lock:
+            return self._output_device_name
+
+    def set_volume(self, volume: float) -> None:
+        """Update playback gain immediately on both active and future output streams."""
+        validated_volume = _validate_volume(volume)
+        with self._lifecycle_lock:
+            self._volume = validated_volume
+            ring_queue = self._ring_queue
+        if ring_queue is not None:
+            ring_queue.set_volume(validated_volume)
+
+    def set_output_device(self, device_name: str | None) -> None:
+        """Select a preferred output device by name; takes effect on next ``start()``."""
+        normalized = (
+            device_name.strip()
+            if isinstance(device_name, str) and device_name.strip()
+            else None
+        )
+        with self._lifecycle_lock:
+            if normalized == self._output_device_name:
+                return
+            self._output_device_name = normalized
+            if self._ring_queue is not None:
+                self._pending_generation_id = self._ring_queue.current_generation_id
+            self._close_stream_unlocked()
+            self._ring_queue = None
 
     @property
     def audio_spec(self) -> AudioSpec | None:
@@ -550,6 +865,8 @@ class SoundDevicePlayer:
             ring_queue = PcmRingQueue(
                 audio_spec,
                 initial_generation_id=generation_id,
+                initial_volume=self._volume,
+                volume_ramp_milliseconds=self._volume_ramp_milliseconds,
                 fade_out_milliseconds=self._fade_out_milliseconds,
                 pre_roll_milliseconds=self._pre_roll_milliseconds,
                 underrun_fade_milliseconds=self._underrun_fade_milliseconds,
@@ -573,7 +890,8 @@ class SoundDevicePlayer:
                 ring_queue.read_into(outdata, frames * frame_bytes)
 
             wasapi_device, wasapi_settings = _resolve_wasapi_shared_settings(
-                sounddevice_module
+                sounddevice_module,
+                preferred_device_name=self._output_device_name,
             )
             stream: Any | None = None
             used_wasapi_shared = False
@@ -605,16 +923,29 @@ class SoundDevicePlayer:
                         stream = None
 
             if stream is None:
-                try:
-                    stream = sounddevice_module.RawOutputStream(
-                        samplerate=audio_spec.sample_rate_hz,
-                        blocksize=block_frames,
-                        channels=audio_spec.channels,
-                        dtype="int16",
-                        latency="low",
-                        callback=_audio_callback,
+                fallback_device = (
+                    _match_device_index_by_name(
+                        sounddevice_module,
+                        preferred_device_name=self._output_device_name,
+                        host_api_index=None,
                     )
+                    if self._output_device_name
+                    else None
+                )
+                fallback_kwargs: dict[str, Any] = {
+                    "samplerate": audio_spec.sample_rate_hz,
+                    "blocksize": block_frames,
+                    "channels": audio_spec.channels,
+                    "dtype": "int16",
+                    "latency": "low",
+                    "callback": _audio_callback,
+                }
+                if fallback_device is not None:
+                    fallback_kwargs["device"] = fallback_device
+                try:
+                    stream = sounddevice_module.RawOutputStream(**fallback_kwargs)
                     stream.start()
+                    selected_device = fallback_device
                 except Exception as fallback_error:
                     if stream is not None:
                         try:

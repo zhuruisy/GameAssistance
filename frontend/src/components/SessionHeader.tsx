@@ -1,15 +1,19 @@
 import {
   Activity,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Pin,
   PinOff,
   Play,
+  Settings,
   Square,
   Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { cn } from "../lib/cn";
+import type { DesktopWindowLayoutMode } from "../lib/tauriDesktop";
 import type {
   ConnectionState,
   PacingMode,
@@ -34,9 +38,14 @@ export interface SessionHeaderProps {
   showAlwaysOnTopToggle?: boolean;
   isAlwaysOnTop?: boolean;
   isAlwaysOnTopBusy?: boolean;
+  showLayoutModeToggle?: boolean;
+  desktopLayoutMode?: DesktopWindowLayoutMode;
+  isSettingsOpen?: boolean;
   canClearChat?: boolean;
   onToggleTelemetry: () => void;
   onToggleAlwaysOnTop?: () => void;
+  onToggleDesktopLayoutMode?: () => void;
+  onToggleSettings?: () => void;
   onClearChat?: () => void;
   onToggleMute: () => void;
   onPauseOrResume: () => void;
@@ -117,9 +126,14 @@ export function SessionHeader({
   showAlwaysOnTopToggle = false,
   isAlwaysOnTop = false,
   isAlwaysOnTopBusy = false,
+  showLayoutModeToggle = false,
+  desktopLayoutMode = "standard",
+  isSettingsOpen = false,
   canClearChat = false,
   onToggleTelemetry,
   onToggleAlwaysOnTop,
+  onToggleDesktopLayoutMode,
+  onToggleSettings,
   onClearChat,
   onToggleMute,
   onPauseOrResume,
@@ -166,6 +180,31 @@ export function SessionHeader({
           aria-label="会话控制"
           className="flex shrink-0 items-center gap-1"
         >
+          {showLayoutModeToggle && onToggleDesktopLayoutMode ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="切换标准窗与伴玩窄栏"
+              aria-pressed={desktopLayoutMode === "compact"}
+              title={
+                desktopLayoutMode === "compact"
+                  ? "展开为标准双栏窗口 (1080×720)"
+                  : "收窄为伴玩窄栏窗口 (420×780)"
+              }
+              onClick={onToggleDesktopLayoutMode}
+              className="h-8 min-w-8 px-2"
+            >
+              {desktopLayoutMode === "compact" ? (
+                <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden @[560px]:inline">
+                {desktopLayoutMode === "compact" ? "标准窗" : "窄栏"}
+              </span>
+            </Button>
+          ) : null}
+
           {showAlwaysOnTopToggle ? (
             <Button
               variant={isAlwaysOnTop ? "secondary" : "ghost"}
@@ -182,7 +221,7 @@ export function SessionHeader({
               ) : (
                 <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span className="hidden @[440px]:inline">
+              <span className="hidden @[480px]:inline">
                 {isAlwaysOnTop ? "已置顶" : "置顶"}
               </span>
             </Button>
@@ -274,6 +313,24 @@ export function SessionHeader({
                 <span className="hidden @[440px]:inline">停止</span>
               </Button>
             </>
+          ) : null}
+
+          {onToggleSettings ? (
+            <Button
+              variant={isSettingsOpen ? "secondary" : "ghost"}
+              size="sm"
+              aria-label="应用设置"
+              aria-pressed={isSettingsOpen}
+              title={isSettingsOpen ? "关闭设置并返回对话" : "打开应用设置中心"}
+              onClick={onToggleSettings}
+              className="h-8 min-w-8 px-2"
+            >
+              <Settings
+                className={cn("h-3.5 w-3.5", isSettingsOpen && "text-primary")}
+                aria-hidden="true"
+              />
+              <span className="hidden @[440px]:inline">设置</span>
+            </Button>
           ) : null}
         </div>
       </div>

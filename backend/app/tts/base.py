@@ -18,11 +18,14 @@ AudioFormat = Literal["pcm", "mp3"]
 DEFAULT_TTS_MODEL = "bytedance-seed/seed-tts-3-0"
 DEFAULT_TTS_VOICE = "multi_female_kailangjiejie_v3_uranus_bigtts"
 DEFAULT_TTS_SPEED = 1.12
+DEFAULT_TTS_VOLUME = 1.0
 DEFAULT_SAMPLE_RATE_HZ = 24000
 DEFAULT_CHANNELS = 1
 DEFAULT_SAMPLE_WIDTH_BYTES = 2
 MIN_TTS_SPEED = 0.25
 MAX_TTS_SPEED = 4.0
+MIN_TTS_VOLUME = 0.0
+MAX_TTS_VOLUME = 1.5
 
 _VALID_AUDIO_FORMATS = frozenset(get_args(AudioFormat))
 
@@ -112,6 +115,16 @@ class AudioSpec:
 
 
 @dataclass(frozen=True)
+class AudioOutputDevice:
+    """One host audio output device selectable for TTS playback."""
+
+    name: str
+    host_api: str
+    is_default: bool = False
+    is_wasapi: bool = False
+
+
+@dataclass(frozen=True)
 class TTSConfig:
     """Immutable configuration for speech synthesis and playback coordination."""
 
@@ -119,6 +132,8 @@ class TTSConfig:
     voice: str = DEFAULT_TTS_VOICE
     response_format: AudioFormat = "pcm"
     speed: float = DEFAULT_TTS_SPEED
+    volume: float = DEFAULT_TTS_VOLUME
+    output_device: str | None = None
     instructions: str | None = None
     sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     channels: int = DEFAULT_CHANNELS
@@ -145,6 +160,29 @@ class TTSConfig:
             raise ValueError(
                 f"speed must be a finite number between {MIN_TTS_SPEED} and "
                 f"{MAX_TTS_SPEED} (got {self.speed!r})."
+            )
+        if (
+            isinstance(self.volume, bool)
+            or not isinstance(self.volume, (int, float))
+            or not math.isfinite(self.volume)
+            or not (MIN_TTS_VOLUME <= self.volume <= MAX_TTS_VOLUME)
+        ):
+            raise ValueError(
+                f"volume must be a finite number between {MIN_TTS_VOLUME} and "
+                f"{MAX_TTS_VOLUME} (got {self.volume!r})."
+            )
+        object.__setattr__(self, "volume", float(self.volume))
+        if self.output_device is not None:
+            if not isinstance(self.output_device, str):
+                raise ValueError(
+                    "output_device must be a string or None "
+                    f"(got {self.output_device!r})."
+                )
+            stripped_device = self.output_device.strip()
+            object.__setattr__(
+                self,
+                "output_device",
+                stripped_device if stripped_device else None,
             )
         if self.instructions is not None:
             if not isinstance(self.instructions, str):
