@@ -96,9 +96,13 @@ class TestSessionContracts(unittest.TestCase):
         config = SessionConfig()
         self.assertEqual(config.interval_seconds, 5.0)
         self.assertEqual(config.min_reply_interval_seconds, 15.0)
-        self.assertEqual(config.min_tactical_reply_interval_seconds, 38.0)
-        self.assertEqual(config.min_strong_reply_interval_seconds, 55.0)
+        self.assertEqual(config.min_tactical_reply_interval_seconds, 60.0)
+        self.assertEqual(config.min_strong_reply_interval_seconds, 75.0)
+        self.assertEqual(config.tactical_route_min_confidence, 0.56)
         self.assertEqual(config.min_state_update_interval_seconds, 35.0)
+        self.assertEqual(config.bootstrap_reset_inactive_seconds, 150.0)
+        self.assertTrue(config.enable_auto_hud_ocr_calibration)
+        self.assertEqual(config.auto_hud_ocr_calibration_timeout_seconds, 30.0)
         self.assertEqual(config.max_history_turns, 8)
         self.assertEqual(config.decision_resolution, "medium")
         self.assertEqual(config.decision_min_confidence, 0.70)
@@ -465,7 +469,8 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
         self.assertEqual(tactical_request.tier, "medium")
         self.assertIsNone(tactical_request.max_output_tokens)
         self.assertIn(TACTICAL_ADVICE_SYSTEM_PROMPT, tactical_request.instructions)
-        self.assertIn("局内小建议", tactical_request.text)
+        self.assertIn("禁止祈使命令", tactical_request.text)
+        self.assertIn("严禁主题复读", tactical_request.instructions)
 
         strong_request = build_reply_request(
             route=ModelRoute.STRONG_ADVICE,
@@ -477,8 +482,17 @@ class TestDecisionParsingAndPromptBuilders(unittest.TestCase):
         )
         self.assertEqual(strong_request.tier, "strong")
         self.assertIsNone(strong_request.max_output_tokens)
-        self.assertIn("大局方向", strong_request.text)
+        self.assertIn("大局观察", strong_request.text)
+        self.assertIn("严禁同主题车轱辘复读", strong_request.instructions)
         self.assertIn("严禁微操指挥", strong_request.instructions)
+        # Ensure rigid canned death comfort sentence is no longer hardcoded in companion prompt.
+        self.assertNotIn("对面这么多人包过来", fast_request.instructions)
+        self.assertIn("严禁复读", fast_request.instructions)
+        # Decision questions include topic-level anti-repetition guardrails.
+        self.assertIn(
+            "同一战术话题",
+            UNIVERSAL_DECISION_QUESTIONS["model_route"]["criteria"]["none_silent"],
+        )
 
         with self.assertRaises(ValueError):
             build_reply_request(

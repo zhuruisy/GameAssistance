@@ -17,6 +17,7 @@ from app.session.bootstrap import (
     MatchBootstrapResult,
     extract_json_object,
     parse_bootstrap_payload,
+    parse_bootstrap_phase,
     run_match_bootstrap,
 )
 from app.session.gating import (
@@ -126,6 +127,7 @@ __all__ = [
     "default_session_log_path",
     "extract_json_object",
     "parse_bootstrap_payload",
+    "parse_bootstrap_phase",
     "parse_decision_outcome",
     "resolve_effective_route",
     "run_match_bootstrap",

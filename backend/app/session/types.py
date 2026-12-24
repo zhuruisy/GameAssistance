@@ -90,10 +90,10 @@ class PacingPreset:
 PACING_PRESETS: dict[PacingMode, PacingPreset] = {
     PacingMode.FAST: PacingPreset(
         min_reply_interval_seconds=18.0,
-        min_tactical_reply_interval_seconds=48.0,
-        min_strong_reply_interval_seconds=70.0,
+        min_tactical_reply_interval_seconds=75.0,
+        min_strong_reply_interval_seconds=90.0,
         fast_route_min_confidence=0.72,
-        tactical_route_min_confidence=0.50,
+        tactical_route_min_confidence=0.58,
         strong_route_min_confidence=0.36,
         min_state_update_interval_seconds=45.0,
         state_update_min_confidence=0.75,
@@ -101,10 +101,10 @@ PACING_PRESETS: dict[PacingMode, PacingPreset] = {
     ),
     PacingMode.BALANCED: PacingPreset(
         min_reply_interval_seconds=15.0,
-        min_tactical_reply_interval_seconds=38.0,
-        min_strong_reply_interval_seconds=55.0,
+        min_tactical_reply_interval_seconds=60.0,
+        min_strong_reply_interval_seconds=75.0,
         fast_route_min_confidence=0.66,
-        tactical_route_min_confidence=0.48,
+        tactical_route_min_confidence=0.56,
         strong_route_min_confidence=0.34,
         min_state_update_interval_seconds=35.0,
         state_update_min_confidence=0.75,
@@ -169,8 +169,8 @@ class SessionConfig:
     pacing_mode: PacingMode = PacingMode.BALANCED
     interval_seconds: float = 5.0
     min_reply_interval_seconds: float = 15.0
-    min_tactical_reply_interval_seconds: float = 38.0
-    min_strong_reply_interval_seconds: float = 55.0
+    min_tactical_reply_interval_seconds: float = 60.0
+    min_strong_reply_interval_seconds: float = 75.0
     max_history_turns: int = 8
     max_notes_chars: int = DEFAULT_MAX_NOTES_CHARS
     jpeg_max_side: int = DEFAULT_MAX_SIDE
@@ -184,7 +184,7 @@ class SessionConfig:
     require_notable_event: bool = True
     notable_event_override_confidence: float = 0.85
     fast_route_min_confidence: float = 0.66
-    tactical_route_min_confidence: float = 0.48
+    tactical_route_min_confidence: float = 0.56
     strong_route_min_confidence: float = 0.34
     min_state_update_interval_seconds: float = 35.0
     state_update_min_confidence: float = 0.75
@@ -203,7 +203,10 @@ class SessionConfig:
     bootstrap_min_field_confidence: float = 0.75
     bootstrap_retry_cooldown_seconds: float = 60.0
     bootstrap_timeout_seconds: float = 25.0
+    bootstrap_reset_inactive_seconds: float = 150.0
     enable_hud_ocr: bool = True
+    enable_auto_hud_ocr_calibration: bool = True
+    auto_hud_ocr_calibration_timeout_seconds: float = 30.0
 
     @classmethod
     def for_pacing(
@@ -340,6 +343,14 @@ class SessionConfig:
         _validate_positive_finite(
             self.bootstrap_timeout_seconds,
             parameter_name="bootstrap_timeout_seconds",
+        )
+        _validate_non_negative_finite(
+            self.bootstrap_reset_inactive_seconds,
+            parameter_name="bootstrap_reset_inactive_seconds",
+        )
+        _validate_positive_finite(
+            self.auto_hud_ocr_calibration_timeout_seconds,
+            parameter_name="auto_hud_ocr_calibration_timeout_seconds",
         )
 
 

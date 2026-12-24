@@ -117,7 +117,9 @@ class TestCliArgumentsAndConfigs(unittest.TestCase):
         _, dota_session = build_configs(dota_arguments)
         self.assertEqual(dota_session.pacing_mode, "fast")
         self.assertEqual(dota_session.min_reply_interval_seconds, 18.0)
-        self.assertEqual(dota_session.min_strong_reply_interval_seconds, 70.0)
+        self.assertEqual(dota_session.min_tactical_reply_interval_seconds, 75.0)
+        self.assertEqual(dota_session.min_strong_reply_interval_seconds, 90.0)
+        self.assertEqual(dota_session.tactical_route_min_confidence, 0.58)
         self.assertEqual(dota_session.max_notes_chars, 260)
 
         custom_pacing_args = parser.parse_args(

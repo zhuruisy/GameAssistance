@@ -342,7 +342,12 @@ class TestOpenRouterSpeechProvider(unittest.IsolatedAsyncioTestCase):
 class TestPcmRingQueue(unittest.TestCase):
     def test_sequential_read_across_chunk_boundaries_and_underrun_padding(self) -> None:
         audio_spec = AudioSpec(sample_rate_hz=1000, channels=1, sample_width_bytes=2)
-        ring_queue = PcmRingQueue(audio_spec, fade_out_milliseconds=0.0)
+        ring_queue = PcmRingQueue(
+            audio_spec,
+            fade_out_milliseconds=0.0,
+            pre_roll_milliseconds=0.0,
+            underrun_fade_milliseconds=0.0,
+        )
 
         chunk_a = struct.pack("<3h", 10, 20, 30)  # 6 bytes
         chunk_b = struct.pack("<2h", 40, 50)      # 4 bytes
@@ -391,7 +396,12 @@ class TestPcmRingQueue(unittest.TestCase):
 
         for last_sample in (10000, -10000):
             with self.subTest(last_sample=last_sample):
-                ring_queue = PcmRingQueue(audio_spec, fade_out_milliseconds=5.0)
+                ring_queue = PcmRingQueue(
+                    audio_spec,
+                    fade_out_milliseconds=5.0,
+                    pre_roll_milliseconds=0.0,
+                    underrun_fade_milliseconds=0.0,
+                )
                 self.assertEqual(ring_queue.fade_out_frames, 5)
 
                 ring_queue.enqueue(
@@ -436,7 +446,12 @@ class TestPcmRingQueue(unittest.TestCase):
         self,
     ) -> None:
         audio_spec = AudioSpec(sample_rate_hz=1000, channels=2, sample_width_bytes=2)
-        ring_queue = PcmRingQueue(audio_spec, fade_out_milliseconds=4.0)  # 4 stereo frames
+        ring_queue = PcmRingQueue(
+            audio_spec,
+            fade_out_milliseconds=4.0,
+            pre_roll_milliseconds=0.0,
+            underrun_fade_milliseconds=0.0,
+        )  # 4 stereo frames
 
         ring_queue.enqueue(struct.pack("<2h", 8000, -4000), generation_id=0)
         ring_queue.read_into(bytearray(4))
@@ -465,6 +480,92 @@ class TestPcmRingQueue(unittest.TestCase):
         # Clear before any audio was ever read by callback -> speaker was at 0.
         ring_queue.clear(new_generation_id=1)
         self.assertFalse(ring_queue.is_playing())
+
+    def test_pre_roll_holds_until_threshold_and_utterance_complete_flushes_short_clip(
+        self,
+    ) -> None:
+        # 1000 Hz * 80 ms = 80 frames = 160 bytes pre-roll threshold.
+        audio_spec = AudioSpec(sample_rate_hz=1000, channels=1, sample_width_bytes=2)
+        ring_queue = PcmRingQueue(
+            audio_spec,
+            fade_out_milliseconds=0.0,
+            pre_roll_milliseconds=80.0,
+            underrun_fade_milliseconds=0.0,
+        )
+        self.assertEqual(ring_queue.pre_roll_bytes, 160)
+        self.assertTrue(ring_queue.is_buffering)
+
+        # Enqueue 40 frames (80 bytes < 160 bytes): callback stays silent and keeps bytes buffered.
+        first_half = struct.pack("<40h", *([1200] * 40))
+        ring_queue.enqueue(first_half, generation_id=0)
+        block = bytearray(40)
+        consumed_while_buffering = ring_queue.read_into(block)
+        self.assertEqual(consumed_while_buffering, 0)
+        self.assertEqual(bytes(block), b"\x00" * 40)
+        self.assertEqual(ring_queue.buffered_bytes, 80)
+        self.assertTrue(ring_queue.is_buffering)
+
+        # Enqueue second 40 frames (total 160 bytes >= 160 bytes): playback begins smoothly.
+        ring_queue.enqueue(struct.pack("<40h", *([1200] * 40)), generation_id=0)
+        consumed_ready = ring_queue.read_into(block)
+        self.assertEqual(consumed_ready, 40)
+        self.assertFalse(ring_queue.is_buffering)
+        self.assertEqual(struct.unpack("<20h", block), (1200,) * 20)
+
+        # Start a brand-new ultra-short utterance (< 80 ms) on generation 1 and mark complete.
+        ring_queue.clear(new_generation_id=1)
+        self.assertTrue(ring_queue.is_buffering)
+        tiny_utterance = struct.pack("<3h", 500, 600, 700)
+        ring_queue.enqueue(tiny_utterance, generation_id=1)
+        # Still buffering before mark_utterance_complete().
+        self.assertEqual(ring_queue.read_into(bytearray(6)), 0)
+        # Stale generation mark_utterance_complete() is ignored.
+        self.assertFalse(ring_queue.mark_utterance_complete(generation_id=0))
+        self.assertTrue(ring_queue.is_buffering)
+        # Active generation flush immediately releases the short utterance.
+        self.assertTrue(ring_queue.mark_utterance_complete(generation_id=1))
+        short_out = bytearray(6)
+        self.assertEqual(ring_queue.read_into(short_out), 6)
+        self.assertEqual(struct.unpack("<3h", short_out), (500, 600, 700))
+        self.assertEqual(ring_queue.underrun_count, 0)
+
+    def test_mid_utterance_underrun_ramps_down_rearms_preroll_and_ramps_up_on_recovery(
+        self,
+    ) -> None:
+        # 1000 Hz: 4 ms pre-roll (4 frames = 8 B), 4 ms underrun fade (4 frames).
+        audio_spec = AudioSpec(sample_rate_hz=1000, channels=1, sample_width_bytes=2)
+        ring_queue = PcmRingQueue(
+            audio_spec,
+            pre_roll_milliseconds=4.0,
+            underrun_fade_milliseconds=4.0,
+        )
+        # Enqueue 4 frames (hits pre-roll), read 8 frames -> triggers mid-utterance underrun!
+        ring_queue.enqueue(struct.pack("<4h", 4000, 6000, 8000, 10000), generation_id=0)
+        underrun_block = bytearray(16)
+        consumed = ring_queue.read_into(underrun_block)
+        self.assertEqual(consumed, 8)
+        self.assertEqual(ring_queue.underrun_count, 1)
+        self.assertTrue(ring_queue.is_buffering)
+        # Expect 4 audio samples followed by 4 linear ramp-down samples (7500, 5000, 2500, 0) — zero hard click!
+        self.assertEqual(
+            struct.unpack("<8h", underrun_block),
+            (4000, 6000, 8000, 10000, 7500, 5000, 2500, 0),
+        )
+
+        # Partial arrival (2 frames < 4-frame pre-roll) waits silently before resuming.
+        ring_queue.enqueue(struct.pack("<2h", 8000, 8000), generation_id=0)
+        self.assertEqual(ring_queue.read_into(bytearray(4)), 0)
+        self.assertTrue(ring_queue.is_buffering)
+
+        # Next 2 frames hit pre-roll -> resumes with 4-frame linear fade-in (2000, 4000, 6000, 8000)!
+        ring_queue.enqueue(struct.pack("<2h", 8000, 8000), generation_id=0)
+        recovery_block = bytearray(8)
+        self.assertEqual(ring_queue.read_into(recovery_block), 8)
+        self.assertFalse(ring_queue.is_buffering)
+        self.assertEqual(
+            struct.unpack("<4h", recovery_block),
+            (2000, 4000, 6000, 8000),
+        )
 
     def test_concurrent_producer_and_callback_reader_thread_safety(self) -> None:
         ring_queue = PcmRingQueue(AudioSpec(24000, 1, 2), fade_out_milliseconds=5.0)
@@ -567,11 +668,16 @@ class TestSoundDevicePlayerAndFactories(unittest.TestCase):
         player.start(spec_24k)
         self.assertEqual(len(fake_sd.created_streams), 1)
 
-        # Enqueue & drive fake PortAudio C callback directly.
+        # Enqueue & mark short utterance complete, then drive fake PortAudio C callback directly.
         self.assertTrue(player.enqueue(struct.pack("<2h", 111, -222), generation_id=0))
+        self.assertTrue(player.mark_utterance_complete(generation_id=0))
         out_buffer = bytearray(8)
         stream_1.kwargs["callback"](out_buffer, 4, None, 0)
-        self.assertEqual(struct.unpack("<4h", out_buffer), (111, -222, 0, 0))
+        unpacked = struct.unpack("<4h", out_buffer)
+        self.assertEqual(unpacked[:2], (111, -222))
+        # Trailing micro-fade smoothly decays from -222 instead of jumping straight to 0.
+        self.assertLess(unpacked[2], 0)
+        self.assertGreater(unpacked[2], -222)
 
         # Changing AudioSpec preserves generation_id and cleanly reopens stream.
         player.clear(new_generation_id=5)

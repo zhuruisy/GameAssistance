@@ -908,6 +908,47 @@ class TestBootstrapPriorityAndHudRegions(unittest.TestCase):
             self.assertFalse(corrupt_profile.has_hud_regions)
             self.assertEqual(corrupt_profile.hud_regions, ())
 
+    def test_clear_fields_by_source_removes_only_matching_unkept_fields(self) -> None:
+        state = MatchState(game_slug="dota-2")
+        state.set_field(
+            "banned_heroes",
+            "炼金术士、修补匠",
+            label="禁用英雄",
+            source=StateSource.BOOTSTRAP,
+            frame_sequence=1,
+            confidence=0.92,
+        )
+        state.set_field(
+            "player_identity",
+            "幽鬼（天辉，绿血条）",
+            label="玩家英雄",
+            source=StateSource.BOOTSTRAP,
+            frame_sequence=2,
+            confidence=0.97,
+        )
+        state.set_field(
+            "gold",
+            1250,
+            label="金币",
+            source=StateSource.OCR,
+            frame_sequence=2,
+            confidence=0.99,
+        )
+
+        removed = state.clear_fields_by_source(
+            StateSource.BOOTSTRAP,
+            keep_fields={"player_identity"},
+        )
+        self.assertEqual(removed, ["banned_heroes"])
+        self.assertIsNone(state.get_field("banned_heroes"))
+        self.assertIsNotNone(state.get_field("player_identity"))
+        self.assertIsNotNone(state.get_field("gold"))
+
+        removed_all = state.clear_fields_by_source(StateSource.BOOTSTRAP)
+        self.assertEqual(removed_all, ["player_identity"])
+        self.assertIsNone(state.get_field("player_identity"))
+        self.assertIsNotNone(state.get_field("gold"))
+
 
 if __name__ == "__main__":
     unittest.main()

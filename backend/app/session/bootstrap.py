@@ -33,6 +33,11 @@ _MAX_ANCHOR_FIELDS = 6
 MATCH_BOOTSTRAP_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
+        "match_phase": {
+            "type": "string",
+            "enum": ["draft_or_pregame", "in_game"],
+        },
+        "is_final_in_game_roster": {"type": "boolean"},
         "anchored_fields": {
             "type": "array",
             "items": {
@@ -48,24 +53,32 @@ MATCH_BOOTSTRAP_JSON_SCHEMA: dict[str, Any] = {
         },
         "summary_note": {"type": "string"},
     },
-    "required": ["anchored_fields"],
+    "required": ["is_final_in_game_roster", "anchored_fields"],
 }
 
 MATCH_BOOTSTRAP_SYSTEM_PROMPT = (
     "你是游戏陪玩助手的开局建档分析器（Match Bootstrap）。你的任务是只看当前这张高清对局截图，"
-    "提取 1 到 6 个在本局/本回合内**长期不变的关键锚点事实**，供后续轻量陪玩模型作为不可覆盖的真值参考，"
+    "先判断当前画面处于**选人/BP/准备加载阶段**还是**已正式进入对局地图/实战画面**，"
+    "并提取 1 到 6 个在本局/本回合内**长期不变的关键锚点事实**，供后续轻量陪玩模型作为不可覆盖的真值参考，"
     "彻底杜绝“把队友认成敌人”或“切视角认错主角”的幻觉。\n"
+    "两阶段判定规则（非常重要）：\n"
+    "- 若画面仍在英雄选择（Hero Pick / Ban-Draft）、BP 面板、准备倒计时或加载界面，双方最终英雄尚未全部敲定或尚未进入实战地图：\n"
+    "  务必设置 `match_phase = \"draft_or_pregame\"` 且 `is_final_in_game_roster = false`（此时只写当前确定看到的阵营/位置/禁选，不要把“尚未选定”当最终阵容锁死）。\n"
+    "- 若画面已正式进入对局地图/战场/商店/战斗画面，且最终主角与阵容已锁定：\n"
+    "  设置 `match_phase = \"in_game\"` 且 `is_final_in_game_roster = true`。\n"
     "按游戏类型自动选择最合适的字段（绝不硬编码不相关字段）：\n"
     "- MOBA / 团队竞技（如 Dota 2、LoL）：优先核对屏幕顶部 5v5 头像栏和底部中央主角头像/血条颜色，"
     "提取 `player_identity`（玩家操控英雄 + 阵营 + 血条颜色，如“幽鬼（天辉，绿血条）”）、"
     "`allied_roster`（己方 5 名英雄完整名单）、`enemy_roster`（敌方 5 名英雄完整名单）。\n"
     "- 战术射击（如 CS2、Valorant）：提取 `map_or_mode`（地图/模式）、`team_side`（进攻方/防守方或 CT/T）。\n"
     "- 卡牌/肉鸽/策略（如 The Bazaar、杀戮尖塔）：提取 `player_character`（所选角色/英雄）、`match_mode`（模式或开局方向）。\n"
+    "- 单机动作/RPG/冒险/沙盒/其他游戏（如黑神话、艾尔登法环、空洞骑士）：仅在画面清晰出现角色/章节/区域或核心流派信息时提取 1 到 2 项；"
+    "若已正式进入实战画面但屏幕上确实没有任何长期固定的文字/阵容锚点，仍应设置 `match_phase = \"in_game\"` 与 `is_final_in_game_roster = true`，并返回空数组 `anchored_fields: []`（绝不硬编）。\n"
     "严格要求：\n"
     "1. 只写清晰可见且高度确定的信息；看不清的英雄或图标用“未知”或降低 `confidence`（0.0 到 1.0），绝不瞎猜。\n"
     "2. 绝不提取会每秒跳动的瞬时数字（不要写比赛秒表、实时金币、血蓝数值、补刀、KDA 或 FPS/Ping）。\n"
     "3. `field_name` 使用简洁英文 snake_case，`label` 使用简洁中文标题，`value` 使用精炼单行中文文本。\n"
-    "4. 只输出严格 JSON 对象，包含 `anchored_fields` 数组和可选的 `summary_note` 字符串。"
+    "4. 只输出严格 JSON 对象，包含 `match_phase`、`is_final_in_game_roster`、`anchored_fields` 数组和可选的 `summary_note` 字符串。"
 )
 
 
@@ -89,6 +102,8 @@ class MatchBootstrapResult:
     latency_seconds: float
     input_tokens: int
     output_tokens: int
+    is_final_in_game_roster: bool = True
+    match_phase: str = "in_game"
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -192,6 +207,33 @@ def parse_bootstrap_payload(payload: Mapping[str, Any]) -> tuple[tuple[Bootstrap
     return tuple(parsed_fields), summary_note
 
 
+def parse_bootstrap_phase(payload: Mapping[str, Any]) -> tuple[bool, str]:
+    """Resolve ``(is_final_in_game_roster, match_phase)`` from a raw bootstrap JSON dict."""
+    raw_phase = payload.get("match_phase")
+    normalized_phase = (
+        raw_phase.strip().lower()
+        if isinstance(raw_phase, str) and raw_phase.strip()
+        else ""
+    )
+    raw_final = payload.get("is_final_in_game_roster")
+    if isinstance(raw_final, bool):
+        is_final = raw_final
+    elif normalized_phase == "draft_or_pregame":
+        is_final = False
+    else:
+        is_final = True
+
+    if normalized_phase in ("draft_or_pregame", "in_game"):
+        match_phase = normalized_phase
+    else:
+        match_phase = "in_game" if is_final else "draft_or_pregame"
+
+    # Keep phase and boolean consistent if draft_or_pregame was explicitly stated.
+    if match_phase == "draft_or_pregame":
+        is_final = False
+    return is_final, match_phase
+
+
 async def run_match_bootstrap(
     *,
     profile: GameProfile,
@@ -223,6 +265,7 @@ async def run_match_bootstrap(
 
     payload = extract_json_object(reply_result.text)
     anchored_fields, summary_note = parse_bootstrap_payload(payload)
+    is_final_in_game_roster, match_phase = parse_bootstrap_phase(payload)
     latency_seconds = max(0.0, time.perf_counter() - started_monotonic)
     return MatchBootstrapResult(
         anchored_fields=anchored_fields,
@@ -231,6 +274,8 @@ async def run_match_bootstrap(
         latency_seconds=latency_seconds,
         input_tokens=reply_result.input_tokens,
         output_tokens=reply_result.output_tokens,
+        is_final_in_game_roster=is_final_in_game_roster,
+        match_phase=match_phase,
     )
 
 
@@ -241,5 +286,6 @@ __all__ = [
     "MatchBootstrapResult",
     "extract_json_object",
     "parse_bootstrap_payload",
+    "parse_bootstrap_phase",
     "run_match_bootstrap",
 ]

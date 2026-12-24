@@ -331,11 +331,11 @@ class _FakeTimedDecisionEngine:
                 "needs_state_update": {"noul": 0.10},
                 "model_route": {
                     "choice": "tactical_advice",
-                    "confidence": 0.42,
+                    "confidence": 0.44,
                     "probabilities": {
-                        "strong_advice": 0.14,
-                        "tactical_advice": 0.42,
-                        "fast_companion": 0.32,
+                        "strong_advice": 0.16,
+                        "tactical_advice": 0.44,
+                        "fast_companion": 0.28,
                         "none_silent": 0.12,
                     },
                 },
@@ -412,8 +412,8 @@ class TestSessionRecorderAndSceneLatency(unittest.IsolatedAsyncioTestCase):
                 width=128,
                 height=72,
                 sequence=22,
-                captured_at=1040.0,
-                wgc_timespan=10_400_000_000,
+                captured_at=1080.0,
+                wgc_timespan=10_800_000_000,
             )
 
             capture = _FakeSteppingCapture([frame_one, frame_two], clock_ref)

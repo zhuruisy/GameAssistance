@@ -33,6 +33,7 @@ from app.session import (
     StateUpdatedEvent,
     WatchSession,
     extract_json_object,
+    parse_bootstrap_phase,
     run_match_bootstrap,
 )
 from app.state import (
@@ -284,9 +285,35 @@ class TestBootstrapHelpersAndGeminiGenerateJson(unittest.IsolatedAsyncioTestCase
                 model_engine=fake_engine,
             )
             self.assertIsInstance(result, MatchBootstrapResult)
+            self.assertTrue(result.is_final_in_game_roster)
+            self.assertEqual(result.match_phase, "in_game")
             self.assertEqual(len(result.anchored_fields), 2)
             self.assertEqual(result.anchored_fields[0].field_name, "player_identity")
             self.assertEqual(result.summary_note, "天辉后期双核阵容")
+
+    def test_parse_bootstrap_phase_handles_draft_and_in_game_variants(self) -> None:
+        self.assertEqual(
+            parse_bootstrap_phase(
+                {"match_phase": "draft_or_pregame", "is_final_in_game_roster": False}
+            ),
+            (False, "draft_or_pregame"),
+        )
+        self.assertEqual(
+            parse_bootstrap_phase(
+                {"match_phase": "draft_or_pregame", "is_final_in_game_roster": True}
+            ),
+            (False, "draft_or_pregame"),
+        )
+        self.assertEqual(
+            parse_bootstrap_phase({"is_final_in_game_roster": False}),
+            (False, "draft_or_pregame"),
+        )
+        self.assertEqual(
+            parse_bootstrap_phase({"match_phase": "in_game", "is_final_in_game_roster": True}),
+            (True, "in_game"),
+        )
+        # Backward compatibility when fields are omitted.
+        self.assertEqual(parse_bootstrap_phase({}), (True, "in_game"))
 
 
 class TestWatchSessionBootstrapAndOcrIntegration(unittest.IsolatedAsyncioTestCase):
@@ -505,6 +532,414 @@ class TestWatchSessionBootstrapAndOcrIntegration(unittest.IsolatedAsyncioTestCas
             self.assertTrue(reloaded.has_hud_regions)
             self.assertEqual(len(reloaded.hud_regions), 1)
             self.assertIsNotNone(session._hud_ocr_runtime)
+            await session.stop()
+
+    async def test_two_stage_bootstrap_replaces_draft_fields_and_auto_calibrates_hud_ocr(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            games_root = Path(temporary_directory)
+            # Fake OCR callable handles both full-frame det+rec (calibration) and crop rec-only (runtime).
+            ocr_calls: list[bool] = []
+
+            def fake_ocr(image: np.ndarray, **kwargs: Any) -> Any:
+                del image
+                use_det = bool(kwargs.get("use_det", True))
+                ocr_calls.append(use_det)
+                if use_det:
+                    return (
+                        [
+                            [
+                                [[10.0, 10.0], [50.0, 10.0], [50.0, 30.0], [10.0, 30.0]],
+                                "14:25",
+                                0.98,
+                            ],
+                            [
+                                [[60.0, 40.0], [90.0, 40.0], [90.0, 58.0], [60.0, 58.0]],
+                                "2350",
+                                0.97,
+                            ],
+                        ],
+                        [0.01],
+                    )
+                # Runtime rec-only crops: first match_clock, then gold.
+                rec_count = sum(1 for flag in ocr_calls if not flag)
+                if rec_count % 2 == 1:
+                    return ([["14:25", 0.99]], [0.004])
+                return ([["2350", 0.99]], [0.004])
+
+            capture = _FakeCapture([_make_frame(1), _make_frame(2), _make_frame(3)])
+            engine = _BootstrapCapableWatchEngine(
+                decisions=[
+                    _make_decision_response(gameplay_active=0.95, route="none_silent"),
+                    _make_decision_response(gameplay_active=0.98, route="none_silent"),
+                    _make_decision_response(gameplay_active=0.98, route="none_silent"),
+                ],
+                bootstrap_payloads=[
+                    # Stage 1 (Hero Pick / Draft): NOT final -> must NOT lock bootstrap or run OCR calibration.
+                    {
+                        "match_phase": "draft_or_pregame",
+                        "is_final_in_game_roster": False,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_role",
+                                "label": "选人定位",
+                                "value": "优势路（尚未选定英雄）",
+                                "confidence": 0.92,
+                            },
+                            {
+                                "field_name": "banned_heroes",
+                                "label": "禁用英雄",
+                                "value": "修补匠、炼金术士",
+                                "confidence": 0.90,
+                            },
+                        ],
+                    },
+                    # Stage 2 (In-Game): Final roster -> clears draft fields, locks bootstrap, triggers auto HUD OCR!
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_identity",
+                                "label": "玩家英雄",
+                                "value": "冥魂大帝（天辉，绿血条）",
+                                "confidence": 0.98,
+                            },
+                            {
+                                "field_name": "allied_roster",
+                                "label": "己方阵容",
+                                "value": "冥魂大帝、莱恩、宙斯、斧王、拉比克",
+                                "confidence": 0.95,
+                            },
+                        ],
+                    },
+                    # Auto HUD OCR calibration response (3rd generate_json call on tick 2).
+                    {
+                        "regions": [
+                            {
+                                "box_id": 1,
+                                "field_name": "match_clock",
+                                "label": "比赛时间",
+                                "extraction_regex": r"\d{1,2}:\d{2}",
+                                "value_type": "str",
+                            },
+                            {
+                                "box_id": 2,
+                                "field_name": "gold",
+                                "label": "金币",
+                                "extraction_regex": r"\d+",
+                                "value_type": "int",
+                            },
+                        ]
+                    },
+                ],
+            )
+            now_value = 100.0
+            config = SessionConfig(
+                game_name="Dota 2",
+                games_directory=games_root,
+                enable_motion_gate=False,
+                enable_state_updates=True,
+                enable_match_bootstrap=True,
+                bootstrap_retry_cooldown_seconds=60.0,
+                enable_hud_ocr=True,
+                enable_auto_hud_ocr_calibration=True,
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                config,
+                monotonic_clock=lambda: now_value,
+                ocr_callable=fake_ocr,
+            )
+            await capture.start()
+
+            # Tick 1 (Draft): writes temporary draft fields, does NOT lock bootstrap or calibrate OCR.
+            await session._run_one_tick()
+            self.assertFalse(session.snapshot().bootstrap_completed)
+            self.assertIsNotNone(session.match_state.get_field("banned_heroes"))
+            self.assertIsNone(session._hud_ocr_runtime)
+            self.assertFalse((games_root / "dota-2" / "hud_regions.json").exists())
+            self.assertEqual(len(engine.bootstrap_requests), 1)
+
+            # Tick 2 (after cooldown, on-map): locks final roster, purges draft-only fields,
+            # auto-calibrates hud_regions.json, hot-mounts HudOcrRuntime, and reads live OCR fields!
+            now_value = 170.0
+            await session._run_one_tick()
+            self.assertTrue(session.snapshot().bootstrap_completed)
+            self.assertIsNone(session.match_state.get_field("banned_heroes"))
+            self.assertIsNone(session.match_state.get_field("player_role"))
+            identity = session.match_state.get_field("player_identity")
+            assert identity is not None
+            self.assertEqual(identity.value, "冥魂大帝（天辉，绿血条）")
+            self.assertTrue((games_root / "dota-2" / "hud_regions.json").is_file())
+            self.assertIsNotNone(session._hud_ocr_runtime)
+            self.assertEqual(len(session.profile.hud_regions), 2)
+
+            clock_field = session.match_state.get_field("match_clock")
+            gold_field = session.match_state.get_field("gold")
+            assert clock_field is not None and gold_field is not None
+            self.assertEqual(clock_field.value, "14:25")
+            self.assertIs(clock_field.source, StateSource.OCR)
+            self.assertEqual(gold_field.value, 2350)
+            self.assertIs(gold_field.source, StateSource.OCR)
+            self.assertEqual(len(engine.bootstrap_requests), 3)
+
+            # Tick 3: OCR already hot-mounted -> no further bootstrap or calibration generate_json calls.
+            now_value = 180.0
+            await session._run_one_tick()
+            self.assertEqual(len(engine.bootstrap_requests), 3)
+            self.assertIn("2350", engine.decision_texts[-1])
+
+            await session.stop()
+
+    async def test_multi_match_reset_and_empty_bootstrap_do_not_permanently_lock(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            games_root = Path(temporary_directory)
+            capture = _FakeCapture(
+                [_make_frame(1), _make_frame(2), _make_frame(3), _make_frame(4), _make_frame(5)]
+            )
+            engine = _BootstrapCapableWatchEngine(
+                decisions=[
+                    # Tick 1: gameplay active -> empty bootstrap (low confidence) must NOT lock.
+                    _make_decision_response(gameplay_active=0.95, route="none_silent"),
+                    # Tick 2: gameplay active after cooldown -> locks Match 1 hero.
+                    _make_decision_response(gameplay_active=0.96, route="none_silent"),
+                    # Tick 3: Match 1 ended -> lobby starts inactive timer.
+                    _make_decision_response(gameplay_active=0.05, route="none_silent"),
+                    # Tick 4: sustained lobby (>= 150s) -> clears Match 1 bootstrap anchors.
+                    _make_decision_response(gameplay_active=0.04, route="none_silent"),
+                    # Tick 5: Match 2 starts -> automatically locks Match 2 hero!
+                    _make_decision_response(gameplay_active=0.97, route="none_silent"),
+                ],
+                bootstrap_payloads=[
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_identity",
+                                "label": "玩家英雄",
+                                "value": "看不清",
+                                "confidence": 0.30,
+                            }
+                        ],
+                    },
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_identity",
+                                "label": "玩家英雄",
+                                "value": "第一局-幽鬼",
+                                "confidence": 0.97,
+                            }
+                        ],
+                    },
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_identity",
+                                "label": "玩家英雄",
+                                "value": "第二局-卡尔",
+                                "confidence": 0.98,
+                            }
+                        ],
+                    },
+                ],
+            )
+            now_value = 100.0
+            config = SessionConfig(
+                game_name="Dota 2",
+                games_directory=games_root,
+                enable_motion_gate=False,
+                enable_state_updates=True,
+                enable_match_bootstrap=True,
+                bootstrap_retry_cooldown_seconds=60.0,
+                bootstrap_reset_inactive_seconds=150.0,
+                enable_hud_ocr=False,
+                enable_auto_hud_ocr_calibration=False,
+            )
+            session = WatchSession(
+                capture,
+                engine,
+                config,
+                monotonic_clock=lambda: now_value,
+            )
+            await capture.start()
+
+            # Tick 1: written_count == 0 -> stays unlocked.
+            await session._run_one_tick()
+            self.assertFalse(session.snapshot().bootstrap_completed)
+            self.assertIsNone(session.match_state.get_field("player_identity"))
+
+            # Tick 2: Match 1 locks cleanly.
+            now_value = 170.0
+            await session._run_one_tick()
+            self.assertTrue(session.snapshot().bootstrap_completed)
+            self.assertEqual(
+                session.match_state.get_field("player_identity").value,  # type: ignore[union-attr]
+                "第一局-幽鬼",
+            )
+
+            # Tick 3: enters lobby at t=200 -> still within grace window.
+            now_value = 200.0
+            await session._run_one_tick()
+            self.assertTrue(session.snapshot().bootstrap_completed)
+
+            # Tick 4: still in lobby at t=360 (160s >= 150s) -> auto-resets bootstrap & clears old hero!
+            now_value = 360.0
+            await session._run_one_tick()
+            self.assertFalse(session.snapshot().bootstrap_completed)
+            self.assertIsNone(session.match_state.get_field("player_identity"))
+
+            # Tick 5: Match 2 begins at t=380 -> auto-bootstraps new Match 2 hero!
+            now_value = 380.0
+            await session._run_one_tick()
+            self.assertTrue(session.snapshot().bootstrap_completed)
+            self.assertEqual(
+                session.match_state.get_field("player_identity").value,  # type: ignore[union-attr]
+                "第二局-卡尔",
+            )
+            self.assertEqual(len(engine.bootstrap_requests), 3)
+
+            await session.stop()
+
+    async def test_cross_game_minimal_hud_caps_empty_bootstrap_and_handles_ocr_import_error(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            games_root = Path(temporary_directory)
+            capture = _FakeCapture([_make_frame(1), _make_frame(2), _make_frame(3)])
+            engine = _BootstrapCapableWatchEngine(
+                decisions=[
+                    _make_decision_response(gameplay_active=0.96, route="none_silent"),
+                    _make_decision_response(gameplay_active=0.97, route="none_silent"),
+                    _make_decision_response(gameplay_active=0.98, route="none_silent"),
+                ],
+                bootstrap_payloads=[
+                    # Minimal-HUD single-player game (e.g. Hollow Knight): in-game, 0 anchors.
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [],
+                    },
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [],
+                    },
+                ],
+            )
+            now_value = 100.0
+            ocr_error_called = 0
+
+            def broken_ocr(image: np.ndarray, **kwargs: Any) -> Any:
+                nonlocal ocr_error_called
+                del image, kwargs
+                ocr_error_called += 1
+                raise ImportError("rapidocr_onnxruntime is not installed")
+
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="Hollow Knight",
+                    games_directory=games_root,
+                    enable_motion_gate=False,
+                    enable_state_updates=True,
+                    enable_match_bootstrap=True,
+                    bootstrap_retry_cooldown_seconds=60.0,
+                    enable_hud_ocr=True,
+                    enable_auto_hud_ocr_calibration=True,
+                ),
+                monotonic_clock=lambda: now_value,
+                ocr_callable=broken_ocr,
+            )
+            await capture.start()
+
+            # Tick 1: first empty in-game bootstrap retries once (in case of loading screen).
+            await session._run_one_tick()
+            self.assertFalse(session.snapshot().bootstrap_completed)
+            self.assertEqual(ocr_error_called, 0)
+
+            # Tick 2: second consecutive empty in-game bootstrap completes cleanly (no infinite Neon loop!)
+            # and triggers auto-OCR calibration, whose ImportError is isolated cleanly without crashing!
+            now_value = 170.0
+            await session._run_one_tick()
+            self.assertTrue(session.snapshot().bootstrap_completed)
+            self.assertEqual(ocr_error_called, 1)
+            self.assertFalse((games_root / "hollow-knight" / "hud_regions.json").exists())
+
+            # Tick 3: neither bootstrap nor auto-OCR retries again.
+            now_value = 240.0
+            await session._run_one_tick()
+            self.assertEqual(len(engine.bootstrap_requests), 2)
+            self.assertEqual(ocr_error_called, 1)
+
+            await session.stop()
+
+    async def test_default_slug_skips_auto_ocr_calibration_to_avoid_cross_game_collision(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            games_root = Path(temporary_directory)
+            capture = _FakeCapture([_make_frame(1)])
+            engine = _BootstrapCapableWatchEngine(
+                decisions=[
+                    _make_decision_response(gameplay_active=0.97, route="none_silent"),
+                ],
+                bootstrap_payloads=[
+                    {
+                        "match_phase": "in_game",
+                        "is_final_in_game_roster": True,
+                        "anchored_fields": [
+                            {
+                                "field_name": "player_character",
+                                "label": "当前角色",
+                                "value": "天命人",
+                                "confidence": 0.95,
+                            }
+                        ],
+                    }
+                ],
+            )
+            ocr_called = False
+
+            def should_not_run_ocr(image: np.ndarray, **kwargs: Any) -> Any:
+                nonlocal ocr_called
+                del image, kwargs
+                ocr_called = True
+                return ([], [])
+
+            # Pure Chinese title slugifies to "default" -> must not auto-write games/default/hud_regions.json.
+            session = WatchSession(
+                capture,
+                engine,
+                SessionConfig(
+                    game_name="黑神话：悟空",
+                    games_directory=games_root,
+                    enable_motion_gate=False,
+                    enable_state_updates=True,
+                    enable_match_bootstrap=True,
+                    enable_hud_ocr=True,
+                    enable_auto_hud_ocr_calibration=True,
+                ),
+                ocr_callable=should_not_run_ocr,
+            )
+            await capture.start()
+            await session._run_one_tick()
+
+            self.assertEqual(session.profile.game_slug, "default")
+            self.assertTrue(session.snapshot().bootstrap_completed)
+            self.assertFalse(ocr_called)
+            self.assertFalse((games_root / "default" / "hud_regions.json").exists())
             await session.stop()
 
 

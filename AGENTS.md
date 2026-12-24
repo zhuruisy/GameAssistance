@@ -747,19 +747,24 @@ Two Gemini-native experiment scripts also live in `backend/experiments/`:
 Tasks 006 (2026-12-18), 007 (2026-12-21), 008 (2026-12-21), 009 (2026-12-22),
 010 (2026-12-22), 011 (2026-12-23), **Task 013** (Tauri v2 standalone dark
 `420×780` desktop shell in `frontend/src-tauri/` + `8.63 MB` Release `.exe`),
-and **Task 012 (Steps 12a–12d)** (Match Bootstrap strong-model anchor lock
-under `StateSource.BOOTSTRAP(4)` + PEP 562 lazy local CPU `RapidOCR` runtime &
+**Task 012 (Steps 12a–12d)** (Match Bootstrap strong-model anchor lock under
+`StateSource.BOOTSTRAP(4)` + PEP 562 lazy local CPU `RapidOCR` runtime &
 `calibrate_hud_regions()` auto-calibrator + PEP 562 lazy `backend/app/agent/`
 stateless `LangChain v1 create_agent` + 8 `@tool` tools + unified always-on
 `SessionController` coordinator with `POST /api/chat`, `13` SSE event types
-including `tool_activity`, and always-on narrow desktop/browser chat UI;
-**235 backend tests + 18 frontend Vitest tests + 4 Rust tests** passing;
-rebuilt Release `.exe` and verified in a 67-min live Dota 2 match) are
-complete (2026-12-23).
-Next up is **Task 014** (post-match polish from the 67-min Dota 2 session:
-3-layer TTS audio-artifact elimination, non-preachy companion/advice ratio &
-anti-repetition tuning, and two-stage post-draft Match Bootstrap; global
-hotkeys remain deferred).
-The remaining steps are in `tasks/roadmap.md` and
-`tasks/014-tts-artifacts-and-persona-tuning.md`. Record further decisions here
+including `tool_activity`, and always-on narrow desktop/browser chat UI), and
+**Task 014 (Steps 14a–14c)** (80 ms pre-roll jitter buffer + 4 ms underrun
+micro-fade-out/fade-in + utterance-end flush in `PcmRingQueue`/`SpeechConsumer`,
+24-char first-clause splitting + dangling weak-punctuation stripping +
+speech-safe Markdown/path/identifier sanitization + spoken-friendly Outer Agent
+guidance, rebalanced non-preachy companion/tactical/strong ratios & bidirectional
+topic anti-repetition, two-stage post-draft Match Bootstrap with draft-anchor
+cleanup & 150 s sustained-lobby multi-match reset, and automatic post-bootstrap
+HUD OCR calibration + live `HudOcrRuntime` hot-mount with cross-game minimal-HUD
+safety guards; **245 backend tests + 18 frontend Vitest tests + 4 Rust tests**
+passing) are complete (2026-12-24).
+Next up is **Task 015** (full-size desktop window layout + persistent App
+Settings Center for API keys, live TTS volume/voice/speed, and model preferences),
+followed by **Task 016** (global hotkeys + in-game Push-to-Talk voice input).
+The remaining steps are in `tasks/roadmap.md`. Record further decisions here
 as they are made.

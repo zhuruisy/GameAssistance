@@ -245,6 +245,40 @@ class TestSanitizeTextForSpeech(unittest.TestCase):
     def test_keeps_numbers_and_decimals(self) -> None:
         self.assertEqual(sanitize_text_for_speech("5.0 秒"), "5.0 秒")
         self.assertEqual(sanitize_text_for_speech("x2.5"), "x2.5")
+        self.assertEqual(sanitize_text_for_speech("血量 20/20，战绩 3/1/5"), "血量 20/20，战绩 3/1/5")
+
+    def test_strips_single_asterisks_tables_paths_underscores_and_trailing_weak_punctuation(
+        self,
+    ) -> None:
+        self.assertEqual(
+            sanitize_text_for_speech("*这波很稳*，注意 *买活*，"),
+            "这波很稳，注意 买活",
+        )
+        self.assertEqual(
+            sanitize_text_for_speech(
+                "| 英雄 | 定位 |\n| --- | --- |\n| 幽鬼 | 后期核心 |"
+            ),
+            "英雄 定位 幽鬼 后期核心",
+        )
+        self.assertEqual(
+            sanitize_text_for_speech(
+                "已更新 `games/dota-2/wiki.md` 和 `hud_regions.json`；"
+            ),
+            "已更新 games dota-2 wiki 和 hud regions",
+        )
+        self.assertEqual(
+            sanitize_text_for_speech("可以走 fast/medium 路线、"),
+            "可以走 fast medium 路线",
+        )
+        # Strong terminators remain intact while dangling trailing commas/semicolons are trimmed.
+        self.assertEqual(
+            sanitize_text_for_speech("队友还在复活，"),
+            "队友还在复活",
+        )
+        self.assertEqual(
+            sanitize_text_for_speech("哇，这波太稳了！"),
+            "哇，这波太稳了！",
+        )
 
 
 class TestSentenceChunker(unittest.TestCase):
@@ -324,14 +358,15 @@ class TestSentenceChunker(unittest.TestCase):
     def test_early_comma_split_on_first_clause_but_not_short_mid_reply_commas(
         self,
     ) -> None:
+        self.assertEqual(DEFAULT_FIRST_CLAUSE_MIN_CHARS, 24)
         chunker = SentenceChunker(
             first_clause_min_chars=10,
             soft_split_chars=28,
             hard_split_chars=60,
         )
-        # First clause reaches >= 10 chars at the first comma -> splits early for low TTFA.
+        # First clause reaches >= 10 chars at the first comma -> splits early and trims dangling comma.
         first_emitted = chunker.push_delta("你现在金币刚好够买蓝鸟，")
-        self.assertEqual(first_emitted, ["你现在金币刚好够买蓝鸟，"])
+        self.assertEqual(first_emitted, ["你现在金币刚好够买蓝鸟"])
         self.assertTrue(chunker.has_emitted_sentence)
 
         # Short mid-reply comma (< 28 chars) stays buffered for natural prosody.
@@ -342,6 +377,17 @@ class TestSentenceChunker(unittest.TestCase):
         # Strong terminator flushes the combined second sentence cleanly.
         third_emitted = chunker.push_delta("不然下回合就没了。")
         self.assertEqual(third_emitted, ["赶紧拿下别犹豫，不然下回合就没了。"])
+
+    def test_default_24_char_first_clause_keeps_short_companion_reply_intact(
+        self,
+    ) -> None:
+        chunker = SentenceChunker()
+        self.assertEqual(chunker.push_delta("队友还在读秒复活，"), [])
+        self.assertFalse(chunker.has_emitted_sentence)
+        self.assertEqual(
+            chunker.push_delta("这波先稳住节奏就行。"),
+            ["队友还在读秒复活，这波先稳住节奏就行。"],
+        )
 
     def test_short_opening_comma_does_not_split_prematurely(self) -> None:
         chunker = SentenceChunker(first_clause_min_chars=10)
@@ -359,8 +405,8 @@ class TestSentenceChunker(unittest.TestCase):
         )
         self.assertEqual(chunker.push_delta("先买蓝鸟！"), ["先买蓝鸟！"])
 
-        long_clause = "这件摇钱树虽然现在看着贵一点但是后面收益非常高，"
-        emitted = chunker.push_delta(long_clause + "可以留着。")
+        long_clause = "这件摇钱树虽然现在看着贵一点但是后面收益非常高"
+        emitted = chunker.push_delta(long_clause + "，可以留着。")
         self.assertEqual(emitted, [long_clause, "可以留着。"])
 
     def test_decimal_version_ellipsis_and_abbreviation_period_protection(self) -> None:
@@ -372,8 +418,8 @@ class TestSentenceChunker(unittest.TestCase):
             "等等...好像还能反打！",
         ]
         expected_outputs = [
-            ["摇钱树冷却 5.0 秒，", "治疗量 x2.5 倍，版本是 v3.0 很强。"],
-            ["对面护甲 12.5 点，", "血量 1,000 点，别慌。"],
+            ["摇钱树冷却 5.0 秒，治疗量 x2.5 倍，版本是 v3.0 很强。"],
+            ["对面护甲 12.5 点，血量 1,000 点，别慌。"],
             ["Dr. Mundo vs. Boss e.g. top lane is fine.", "下波团战稳了。"],
             ["等等...好像还能反打！"],
         ]

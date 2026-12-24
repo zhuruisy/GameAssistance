@@ -12,6 +12,7 @@ Pipeline:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -77,7 +78,7 @@ HUD_CALIBRATION_SYSTEM_PROMPT = (
     "请只挑选固定在屏幕 HUD 位置、且对局内高频变化的**核心数字或计时器**框（例如：比赛时间 clock、金币 gold、"
     "血量 hp、法力 mana、击杀死亡助攻 kda、子弹 ammo、回合数 round、天数 day），最多选 6 个。\n"
     "严格要求：\n"
-    "1. 绝不选悬浮在 3D 场景里的飘字、聊天框消息、英雄名字、版本号、FPS/Ping 或静态按钮文字。\n"
+    "1. 绝不选悬浮在 3D 场景里的飘字、会随商店/页面切换而移动位置的商品价格或卡牌属性数字、聊天框消息、英雄名字、版本号、FPS/Ping 或静态按钮文字。\n"
     "2. `box_id` 必须严格对应输入表里的编号。\n"
     "3. `field_name` 用简短英文 snake_case（如 `match_clock`、`gold`、`hp`、`kda`），`label` 用简洁中文名。\n"
     "4. `extraction_regex` 必须能直接匹配该框当前读到的数字格式（例如 `\\d{1,2}:\\d{2}`、`\\d+`、`\\d+\\s*/\\s*\\d+`）。\n"
@@ -243,6 +244,7 @@ async def calibrate_hud_regions(
     max_side: int = DEFAULT_OCR_CANVAS_MAX_SIDE,
     horizontal_padding: float = DEFAULT_HORIZONTAL_PADDING,
     vertical_padding: float = DEFAULT_VERTICAL_PADDING,
+    save_empty: bool = True,
 ) -> HudCalibrationResult:
     """Auto-calibrate ``games/<slug>/hud_regions.json`` from one live gameplay frame."""
     target_path = (
@@ -251,17 +253,21 @@ async def calibrate_hud_regions(
         else (profile.directory / "hud_regions.json")
     )
 
-    annotated_bgr, detected_boxes = detect_full_frame_text_boxes(
+    annotated_bgr, detected_boxes = await asyncio.to_thread(
+        detect_full_frame_text_boxes,
         image_bgr,
         ocr_callable=ocr_callable,
         max_side=max_side,
     )
     if not detected_boxes:
-        saved_path = save_hud_regions_json(
-            target_path,
-            game_slug=profile.game_slug,
-            regions=(),
-        )
+        if save_empty:
+            saved_path = save_hud_regions_json(
+                target_path,
+                game_slug=profile.game_slug,
+                regions=(),
+            )
+        else:
+            saved_path = target_path
         return HudCalibrationResult(
             game_slug=profile.game_slug,
             regions=(),
@@ -270,7 +276,9 @@ async def calibrate_hud_regions(
             model=None,
         )
 
-    annotated_jpeg = encode_jpeg(annotated_bgr, max_side=max_side)
+    annotated_jpeg = await asyncio.to_thread(
+        encode_jpeg, annotated_bgr, max_side=max_side
+    )
     prompt_text = _build_calibration_prompt_text(
         profile=profile,
         detected_boxes=detected_boxes,
@@ -349,11 +357,14 @@ async def calibrate_hud_regions(
         seen_field_names.add(spec.field_name)
         calibrated_regions.append(spec)
 
-    saved_path = save_hud_regions_json(
-        target_path,
-        game_slug=profile.game_slug,
-        regions=calibrated_regions,
-    )
+    if calibrated_regions or save_empty:
+        saved_path = save_hud_regions_json(
+            target_path,
+            game_slug=profile.game_slug,
+            regions=calibrated_regions,
+        )
+    else:
+        saved_path = target_path
     return HudCalibrationResult(
         game_slug=profile.game_slug,
         regions=tuple(calibrated_regions),

@@ -142,6 +142,7 @@ class _FakeAudioPlayer:
         self.enqueued: list[tuple[int, bytes]] = []
         self.rejected: list[tuple[int, bytes]] = []
         self.clears: list[int] = []
+        self.completed_generations: list[int] = []
         self.current_generation_id: int = 0
         self.playing: bool = False
         self.buffered_seconds_value: float = 0.0
@@ -156,6 +157,12 @@ class _FakeAudioPlayer:
             return False
         self.enqueued.append((generation_id, pcm_bytes))
         self.playing = True
+        return True
+
+    def mark_utterance_complete(self, *, generation_id: int) -> bool:
+        if generation_id != self.current_generation_id:
+            return False
+        self.completed_generations.append(generation_id)
         return True
 
     def clear(self, *, new_generation_id: int) -> None:
@@ -225,6 +232,7 @@ class TestSpeechConsumer(unittest.IsolatedAsyncioTestCase):
             ["哇，这波操作太秀了！", "先别急着重掷，直接拿下蓝鸟很稳"],
         )
         self.assertEqual(len(player.enqueued), 4)  # 2 sentences * 2 chunks each
+        self.assertEqual(player.completed_generations, [0, 0])
         self.assertEqual(stats.sentences_enqueued, 2)
         self.assertEqual(stats.sentences_synthesized, 2)
         self.assertEqual(stats.sentences_cancelled, 0)

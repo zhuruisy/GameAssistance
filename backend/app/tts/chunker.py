@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-DEFAULT_FIRST_CLAUSE_MIN_CHARS = 10
+DEFAULT_FIRST_CLAUSE_MIN_CHARS = 24
 DEFAULT_SOFT_SPLIT_CHARS = 28
 DEFAULT_HARD_SPLIT_CHARS = 60
 
@@ -68,10 +68,21 @@ _COMMON_ABBREVIATIONS = frozenset(
 
 _MARKDOWN_FENCE_PATTERN = re.compile(r"```[A-Za-z0-9_-]*")
 _MARKDOWN_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MARKDOWN_TABLE_SEPARATOR_PATTERN = re.compile(
+    r"(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$"
+)
 _MARKDOWN_LINE_PREFIX_PATTERN = re.compile(
     r"(?m)^[ \t]*(?:#{1,6}[ \t]+|[-*+•][ \t]+|>[ \t]*)"
 )
 _MARKDOWN_INLINE_MARKER_PATTERN = re.compile(r"\*\*|__|~~|`")
+_MARKDOWN_SINGLE_ASTERISK_PATTERN = re.compile(r"\*")
+_FILE_EXTENSION_PATTERN = re.compile(
+    r"(?<=[A-Za-z0-9_-])\.(?:md|json|py|tsx?|jsx?|txt|log|ya?ml|toml|cfg|ini|csv)\b",
+    re.IGNORECASE,
+)
+_NON_NUMERIC_SLASH_PATTERN = re.compile(r"(?<!\d)/|/(?!\d)")
+_BACKSLASH_OR_UNDERSCORE_OR_PIPE_PATTERN = re.compile(r"[\\_|]")
+_TRAILING_WEAK_PUNCTUATION = "，,、；;：: \t"
 _WHITESPACE_COLLAPSE_PATTERN = re.compile(r"\s+")
 
 
@@ -130,7 +141,7 @@ def _extract_ascii_token_before(text: str, period_index: int) -> str:
 
 
 def sanitize_text_for_speech(text: str) -> str:
-    """Strip leftover Markdown syntax, collapse whitespace, and reject silent noise.
+    """Strip Markdown/code artifacts, trim dangling weak punctuation, and reject noise.
 
     Returns an empty string if the cleaned text contains no speakable letters or
     numbers (for example ``""``, ``"..."``, or ``"   "``).
@@ -139,9 +150,15 @@ def sanitize_text_for_speech(text: str) -> str:
         return ""
     cleaned_text = _MARKDOWN_FENCE_PATTERN.sub("", text)
     cleaned_text = _MARKDOWN_LINK_PATTERN.sub(r"\1", cleaned_text)
+    cleaned_text = _MARKDOWN_TABLE_SEPARATOR_PATTERN.sub(" ", cleaned_text)
     cleaned_text = _MARKDOWN_LINE_PREFIX_PATTERN.sub("", cleaned_text)
     cleaned_text = _MARKDOWN_INLINE_MARKER_PATTERN.sub("", cleaned_text)
+    cleaned_text = _MARKDOWN_SINGLE_ASTERISK_PATTERN.sub("", cleaned_text)
+    cleaned_text = _FILE_EXTENSION_PATTERN.sub("", cleaned_text)
+    cleaned_text = _NON_NUMERIC_SLASH_PATTERN.sub(" ", cleaned_text)
+    cleaned_text = _BACKSLASH_OR_UNDERSCORE_OR_PIPE_PATTERN.sub(" ", cleaned_text)
     cleaned_text = _WHITESPACE_COLLAPSE_PATTERN.sub(" ", cleaned_text).strip()
+    cleaned_text = cleaned_text.rstrip(_TRAILING_WEAK_PUNCTUATION)
     if not cleaned_text or not _has_speakable_content(cleaned_text):
         return ""
     return cleaned_text

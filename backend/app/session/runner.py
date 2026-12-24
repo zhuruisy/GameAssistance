@@ -71,12 +71,16 @@ from app.session.types import (
     VideoEscalationMode,
 )
 from app.state import (
+    DEFAULT_GAME_SLUG,
     GameProfile,
     MatchState,
     StateSource,
     load_game_profile,
     save_match_state,
 )
+
+_MAX_EMPTY_IN_GAME_BOOTSTRAP_ATTEMPTS = 2
+_MAX_AUTO_BOOTSTRAP_ATTEMPTS_PER_MATCH = 8
 
 
 _ASK_TIER_TO_ROUTE: dict[Tier, ModelRoute] = {
@@ -166,9 +170,14 @@ class WatchSession:
         self._cancelled_reply_ids: set[int] = set()
         self._active_state_task: asyncio.Task[ReplyResult] | None = None
         self._active_bootstrap_task: asyncio.Task[MatchBootstrapResult] | None = None
+        self._active_ocr_calibration_task: asyncio.Task[Any] | None = None
         self._bootstrap_completed = False
         self._last_bootstrap_result: MatchBootstrapResult | None = None
         self._last_bootstrap_attempt_monotonic: float | None = None
+        self._auto_bootstrap_attempts = 0
+        self._empty_in_game_bootstrap_attempts = 0
+        self._inactive_gameplay_since_monotonic: float | None = None
+        self._auto_ocr_calibration_attempted = False
 
         self._subscribers: set[asyncio.Queue[SessionEvent | None]] = set()
         self._events_closed = False
@@ -499,6 +508,10 @@ class WatchSession:
             if bootstrap_task is not None and not bootstrap_task.done():
                 bootstrap_task.cancel()
 
+            ocr_calibration_task = self._active_ocr_calibration_task
+            if ocr_calibration_task is not None and not ocr_calibration_task.done():
+                ocr_calibration_task.cancel()
+
             async with self._reply_turn_lock:
                 if (
                     self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
@@ -613,6 +626,10 @@ class WatchSession:
         bootstrap_task = self._active_bootstrap_task
         if bootstrap_task is not None and not bootstrap_task.done():
             bootstrap_task.cancel()
+
+        ocr_calibration_task = self._active_ocr_calibration_task
+        if ocr_calibration_task is not None and not ocr_calibration_task.done():
+            ocr_calibration_task.cancel()
 
         loop_task = self._loop_task
         if loop_task is not None and asyncio.current_task() is not loop_task:
@@ -907,6 +924,7 @@ class WatchSession:
                 return None
 
             outcome = parse_decision_outcome(raw_decision)
+            decision_completed_monotonic = self._monotonic_clock()
             previous_field = self._match_state.get_field("gameplay_active")
             field_written = self._match_state.set_field(
                 "gameplay_active",
@@ -916,7 +934,7 @@ class WatchSession:
                 frame_sequence=frame_sequence,
                 confidence=outcome.gameplay_active_confidence,
                 min_confidence=self._config.decision_min_confidence,
-                updated_at=self._monotonic_clock(),
+                updated_at=decision_completed_monotonic,
             )
             if field_written:
                 current_field = self._match_state.get_field("gameplay_active")
@@ -925,6 +943,12 @@ class WatchSession:
                 )
                 if field_changed:
                     await self._persist_match_state(stage="state_persist")
+
+            await self._track_multi_match_bootstrap_reset(
+                outcome,
+                frame_sequence=frame_sequence,
+                now_monotonic=decision_completed_monotonic,
+            )
         else:
             outcome = build_fallback_decision_outcome(
                 needs_state_update=self._config.enable_state_updates
@@ -1138,6 +1162,166 @@ class WatchSession:
             )
         )
 
+    async def _track_multi_match_bootstrap_reset(
+        self,
+        outcome: DecisionOutcome,
+        *,
+        frame_sequence: int,
+        now_monotonic: float,
+    ) -> None:
+        """Reset completed match anchors after sustained non-gameplay lobby/menu time."""
+        if outcome.gameplay_active_confidence < self._config.decision_min_confidence:
+            return
+        if outcome.gameplay_active:
+            self._inactive_gameplay_since_monotonic = None
+            return
+
+        if self._inactive_gameplay_since_monotonic is None:
+            self._inactive_gameplay_since_monotonic = now_monotonic
+            return
+
+        reset_threshold = self._config.bootstrap_reset_inactive_seconds
+        if reset_threshold <= 0.0 or not self._bootstrap_completed:
+            return
+
+        inactive_duration = max(
+            0.0, now_monotonic - self._inactive_gameplay_since_monotonic
+        )
+        if inactive_duration < reset_threshold:
+            return
+
+        self._bootstrap_completed = False
+        self._last_bootstrap_result = None
+        self._last_bootstrap_attempt_monotonic = None
+        self._auto_bootstrap_attempts = 0
+        self._empty_in_game_bootstrap_attempts = 0
+        self._inactive_gameplay_since_monotonic = None
+        removed_fields = self._match_state.clear_fields_by_source(StateSource.BOOTSTRAP)
+        if not removed_fields:
+            return
+
+        persisted_paths = await self._persist_match_state(stage="bootstrap_reset")
+        if persisted_paths is None:
+            return
+        markdown_path, _ = persisted_paths
+        self._emit(
+            StateUpdatedEvent(
+                frame_sequence=frame_sequence,
+                notes_markdown=self._match_state.notes_markdown,
+                markdown_path=markdown_path,
+                latency_seconds=0.0,
+                input_tokens=0,
+                output_tokens=0,
+                timestamp_epoch=time.time(),
+                match_state=self._match_state.to_dict(now_monotonic=now_monotonic),
+            )
+        )
+
+    def _should_auto_calibrate_hud_ocr(self, outcome: DecisionOutcome) -> bool:
+        """Check whether this tick should auto-calibrate missing ``hud_regions.json``."""
+        return (
+            self._config.enable_hud_ocr
+            and self._config.enable_auto_hud_ocr_calibration
+            and self._config.enable_state_updates
+            and self._profile.game_slug != DEFAULT_GAME_SLUG
+            and not self._profile.hud_regions
+            and not self._auto_ocr_calibration_attempted
+            and (self._bootstrap_completed or not self._config.enable_match_bootstrap)
+            and outcome.gameplay_active
+            and outcome.gameplay_active_confidence
+            >= self._config.bootstrap_min_gameplay_confidence
+            and not self._stop_signal.is_set()
+            and self._not_paused_signal.is_set()
+            and isinstance(self._model_engine, StructuredJsonCapable)
+        )
+
+    async def _auto_calibrate_hud_ocr(
+        self,
+        *,
+        frame: CapturedFrame,
+        frame_sequence: int,
+    ) -> None:
+        """Auto-calibrate ``hud_regions.json`` once on confirmed live gameplay and hot-mount OCR."""
+        from app.ocr.calibrator import calibrate_hud_regions
+
+        calibration_task = asyncio.create_task(
+            calibrate_hud_regions(
+                frame.image_bgr,
+                profile=self._profile,
+                model_engine=self._model_engine,
+                ocr_callable=self._ocr_callable,
+                max_side=self._config.jpeg_max_side,
+                save_empty=False,
+            ),
+            name=f"watch-auto-ocr-calibration-{frame_sequence}",
+        )
+        self._active_ocr_calibration_task = calibration_task
+        try:
+            calibration_result = await asyncio.wait_for(
+                calibration_task,
+                timeout=self._config.auto_hud_ocr_calibration_timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            if not calibration_task.done():
+                calibration_task.cancel()
+            await asyncio.gather(calibration_task, return_exceptions=True)
+            if self._stop_signal.is_set():
+                return
+            current_task = asyncio.current_task()
+            if current_task is not None and current_task.cancelling() > 0:
+                raise
+            return
+        except TimeoutError:
+            self._auto_ocr_calibration_attempted = True
+            self._record_error(
+                stage="ocr_calibration",
+                message=(
+                    "Auto HUD OCR calibration timed out after "
+                    f"{self._config.auto_hud_ocr_calibration_timeout_seconds:.1f}s."
+                ),
+                recoverable=True,
+            )
+            return
+        except Exception as error:  # noqa: BLE001
+            self._auto_ocr_calibration_attempted = True
+            self._record_error(
+                stage="ocr_calibration",
+                message=f"Auto HUD OCR calibration failed: {error or type(error).__name__}",
+                recoverable=True,
+            )
+            return
+        finally:
+            self._active_ocr_calibration_task = None
+
+        self._auto_ocr_calibration_attempted = True
+        if self._stop_signal.is_set() or not calibration_result.regions:
+            return
+
+        self.reload_profile()
+        if self._hud_ocr_runtime is None:
+            return
+
+        try:
+            immediate_readings = tuple(
+                await asyncio.to_thread(
+                    self._hud_ocr_runtime.read_changed_regions,
+                    frame.image_bgr,
+                )
+            )
+        except Exception as error:  # noqa: BLE001
+            self._record_error(
+                stage="ocr",
+                message=f"Local HUD OCR failed: {error or type(error).__name__}",
+                recoverable=True,
+            )
+            return
+
+        if immediate_readings and not self._stop_signal.is_set():
+            await self._apply_ocr_readings(
+                frame_sequence=frame_sequence,
+                readings=immediate_readings,
+            )
+
     def _should_auto_bootstrap(
         self, outcome: DecisionOutcome, *, now_monotonic: float
     ) -> bool:
@@ -1146,6 +1330,7 @@ class WatchSession:
             not self._config.enable_match_bootstrap
             or not self._config.enable_state_updates
             or self._bootstrap_completed
+            or self._auto_bootstrap_attempts >= _MAX_AUTO_BOOTSTRAP_ATTEMPTS_PER_MATCH
             or self._stop_signal.is_set()
             or not self._not_paused_signal.is_set()
             or not isinstance(self._model_engine, StructuredJsonCapable)
@@ -1249,7 +1434,9 @@ class WatchSession:
 
         updated_monotonic = self._monotonic_clock()
         self._last_bootstrap_attempt_monotonic = updated_monotonic
-        written_count = 0
+        if not force:
+            self._auto_bootstrap_attempts += 1
+        written_field_names: set[str] = set()
         for anchor in result.anchored_fields:
             written = self._match_state.set_field(
                 anchor.field_name,
@@ -1263,12 +1450,33 @@ class WatchSession:
                 force=True,
             )
             if written:
-                written_count += 1
+                written_field_names.add(anchor.field_name)
 
-        self._bootstrap_completed = True
+        written_count = len(written_field_names)
+        removed_draft_fields: list[str] = []
+        if result.is_final_in_game_roster and written_count > 0:
+            removed_draft_fields = self._match_state.clear_fields_by_source(
+                StateSource.BOOTSTRAP,
+                keep_fields=written_field_names,
+            )
+            self._empty_in_game_bootstrap_attempts = 0
+            self._bootstrap_completed = True
+        elif result.is_final_in_game_roster:
+            # Minimal-HUD / single-player games may legitimately have zero durable
+            # text anchors on screen; allow one retry for loading transitions, then
+            # mark bootstrap complete so strong-tier calls do not loop every 60s.
+            self._empty_in_game_bootstrap_attempts += 1
+            if (
+                self._empty_in_game_bootstrap_attempts
+                >= _MAX_EMPTY_IN_GAME_BOOTSTRAP_ATTEMPTS
+            ):
+                self._bootstrap_completed = True
+        else:
+            self._empty_in_game_bootstrap_attempts = 0
+            self._bootstrap_completed = False
         self._last_bootstrap_result = result
 
-        if written_count > 0 or force:
+        if written_count > 0 or removed_draft_fields or force:
             persisted_paths = await self._persist_match_state(stage="bootstrap")
             if persisted_paths is not None:
                 markdown_path, _ = persisted_paths
@@ -1590,6 +1798,18 @@ class WatchSession:
             await self.bootstrap_match(
                 force=False,
                 jpeg_bytes=jpeg_bytes,
+                frame_sequence=frame.sequence,
+            )
+            if self._stop_signal.is_set():
+                return False
+
+        if (
+            not self.has_priority_turn_active
+            and not reply_was_cancelled
+            and self._should_auto_calibrate_hud_ocr(outcome)
+        ):
+            await self._auto_calibrate_hud_ocr(
+                frame=frame,
                 frame_sequence=frame.sequence,
             )
             if self._stop_signal.is_set():

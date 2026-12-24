@@ -72,6 +72,8 @@ def create_speech_provider(settings: Settings) -> SpeechProvider:
 def create_audio_player(
     *,
     fade_out_milliseconds: float = 5.0,
+    pre_roll_milliseconds: float = 80.0,
+    underrun_fade_milliseconds: float = 4.0,
     block_milliseconds: float = 20.0,
 ) -> AudioPlayer:
     """Lazily import and construct the Windows WASAPI Shared ``SoundDevicePlayer``."""
@@ -79,6 +81,8 @@ def create_audio_player(
 
     return SoundDevicePlayer(
         fade_out_milliseconds=fade_out_milliseconds,
+        pre_roll_milliseconds=pre_roll_milliseconds,
+        underrun_fade_milliseconds=underrun_fade_milliseconds,
         block_milliseconds=block_milliseconds,
     )
 

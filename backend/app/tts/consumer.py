@@ -436,6 +436,9 @@ class SpeechConsumer:
             return
 
         if not stale_dropped and job.generation_id == self._generation_id:
+            mark_complete = getattr(self._audio_player, "mark_utterance_complete", None)
+            if callable(mark_complete):
+                mark_complete(generation_id=job.generation_id)
             self._sentences_synthesized += 1
 
     async def aclose(self) -> None:

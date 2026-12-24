@@ -488,6 +488,8 @@ class _ControllerAgentRuntimePort:
         return {
             "ok": True,
             "model": result.model,
+            "match_phase": result.match_phase,
+            "is_final_in_game_roster": result.is_final_in_game_roster,
             "latency_seconds": round(result.latency_seconds, 3),
             "summary_note": result.summary_note,
             "anchored_fields": [
@@ -1463,10 +1465,17 @@ class SessionController:
         self,
         *,
         game_name_hint: str | None,
+        speak_tts: bool = True,
     ) -> str:
         from app.agent.tools import OUTER_AGENT_SYSTEM_PROMPT
 
         sections: list[str] = [OUTER_AGENT_SYSTEM_PROMPT]
+        if speak_tts and not self._preferred_muted:
+            sections.append(
+                "## 语音播报风格提示\n"
+                "本条回复会同步进行实时中文语音朗读：请尽量用简练自然的口语句子回答，"
+                "不要堆砌路径扩展名（.md/.json）、下划线标识符、表格竖线或裸代码符号。"
+            )
         run = self._active_run
         if run is not None and self.is_active:
             session_snapshot = run.session.snapshot()
@@ -1631,6 +1640,7 @@ class SessionController:
                 images, frame_sequence = await self._capture_optional_agent_frame()
                 instructions = self._build_agent_instructions(
                     game_name_hint=request_body.game_name,
+                    speak_tts=request_body.speak_tts,
                 )
                 history_snapshot = tuple(self._conversation_turns)
 

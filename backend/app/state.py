@@ -19,7 +19,7 @@ import re
 import tempfile
 import time
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -697,6 +697,27 @@ class MatchState:
             has_previous_value=has_previous_value,
         )
         return True
+
+    def clear_fields_by_source(
+        self,
+        source: StateSource,
+        *,
+        keep_fields: Collection[str] = (),
+    ) -> list[str]:
+        """Remove stored fields originating from ``source`` except those in ``keep_fields``.
+
+        Returns the list of removed field names in insertion order.
+        """
+        resolved_source = StateSource(source)
+        preserved = {field_name.strip() for field_name in keep_fields if field_name.strip()}
+        removed_fields = [
+            field_name
+            for field_name, record in self.structured_fields.items()
+            if record.source is resolved_source and field_name not in preserved
+        ]
+        for field_name in removed_fields:
+            del self.structured_fields[field_name]
+        return removed_fields
 
     def update_notes(
         self,

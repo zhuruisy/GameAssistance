@@ -383,7 +383,7 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
             _decision_outcome(model_route=ModelRoute.STRONG_ADVICE, model_route_confidence=0.74),
             config=fast_config,
             last_reply_age_seconds=30.0,
-            last_tactical_reply_age_seconds=50.0,
+            last_tactical_reply_age_seconds=80.0,
             last_strong_reply_age_seconds=120.0,
         )
         self.assertIs(one_step.effective_route, ModelRoute.TACTICAL_ADVICE)
@@ -395,7 +395,7 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
             _decision_outcome(model_route=ModelRoute.STRONG_ADVICE, model_route_confidence=0.62),
             config=fast_config,
             last_reply_age_seconds=30.0,
-            last_tactical_reply_age_seconds=50.0,
+            last_tactical_reply_age_seconds=80.0,
             last_strong_reply_age_seconds=120.0,
         )
         self.assertIs(two_steps.effective_route, ModelRoute.FAST_COMPANION)
@@ -406,7 +406,7 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
             _decision_outcome(model_route=ModelRoute.STRONG_ADVICE, model_route_confidence=0.42),
             config=fast_config,
             last_reply_age_seconds=30.0,
-            last_tactical_reply_age_seconds=50.0,
+            last_tactical_reply_age_seconds=80.0,
             last_strong_reply_age_seconds=120.0,
         )
         self.assertIs(silenced.effective_route, ModelRoute.NONE_SILENT)
@@ -571,9 +571,37 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
         self.assertTrue(resolved_dota.was_downgraded)
         self.assertEqual(resolved_dota.reason, "downgraded_tactical_confidence")
 
-        # Plurality split rescue: silent=0.27 wins top-1 by 1%, while
-        # strong=0.25 + tactical=0.26 + fast=0.22 = 0.73 (>= 0.72) and P(advice)=0.51 (>= 0.50).
+        # Plurality split rescue: silent=0.25 wins top-1? Wait: strong=0.29 + tactical=0.30 = 0.59 (>= 0.58)
+        # while silent=0.31 wins plurality alone, total speak=0.73 (>= 0.72) -> rescued to TACTICAL_ADVICE.
         plurality_silent_split = parse_decision_outcome(
+            {
+                "answers": {
+                    **raw_split["answers"],
+                    "model_route": {
+                        "choice": "none_silent",
+                        "confidence": 0.27,
+                        "probabilities": {
+                            "none_silent": 0.27,
+                            "tactical_advice": 0.30,
+                            "strong_advice": 0.29,
+                            "fast_companion": 0.14,
+                        },
+                    },
+                }
+            }
+        )
+        rescued = resolve_effective_route(
+            plurality_silent_split,
+            config=fast_config,
+            last_reply_age_seconds=None,
+            last_tactical_reply_age_seconds=None,
+            last_strong_reply_age_seconds=None,
+        )
+        self.assertIs(rescued.effective_route, ModelRoute.TACTICAL_ADVICE)
+        self.assertEqual(rescued.reason, "promoted_split_majority")
+
+        # Lower advice mass (0.51 < 0.58) with total speak 0.73 (>= 0.72) now favors pure FAST_COMPANION.
+        companion_favored_split = parse_decision_outcome(
             {
                 "answers": {
                     **raw_split["answers"],
@@ -590,15 +618,15 @@ class TestFourRouteCascadeAndNotesGate(unittest.TestCase):
                 }
             }
         )
-        rescued = resolve_effective_route(
-            plurality_silent_split,
+        rescued_companion = resolve_effective_route(
+            companion_favored_split,
             config=fast_config,
             last_reply_age_seconds=None,
             last_tactical_reply_age_seconds=None,
             last_strong_reply_age_seconds=None,
         )
-        self.assertIs(rescued.effective_route, ModelRoute.TACTICAL_ADVICE)
-        self.assertEqual(rescued.reason, "promoted_split_majority")
+        self.assertIs(rescued_companion.effective_route, ModelRoute.FAST_COMPANION)
+        self.assertEqual(rescued_companion.reason, "downgraded_tactical_confidence")
 
     def test_state_update_confidence_and_rate_limit(self) -> None:
         config = SessionConfig.for_pacing(PacingMode.FAST)
