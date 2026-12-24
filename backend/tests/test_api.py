@@ -654,6 +654,7 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(start_2.status_code, 200)
                 start_2_json = start_2.json()
                 self.assertEqual(start_2_json["session_id"], 2)
+                self.assertEqual(start_2_json["target_label"], "Dota 2")
                 self.assertEqual(start_2_json["game_slug"], "dota-2")
                 self.assertFalse(start_2_json["tts"]["enabled"])
                 self.assertEqual(start_2_json["tts"]["status_reason"], "dry_run")
@@ -2452,6 +2453,53 @@ class TestVoicePushToTalkAndHotkeys(unittest.IsolatedAsyncioTestCase):
             self.assertIn("recording", states_seen)
             self.assertIn("transcribing", states_seen)
             self.assertIn("idle", states_seen)
+
+    async def test_hwnd_start_prefers_game_name_for_target_label_with_hwnd_fallback(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            controller = SessionController(
+                settings_loader=_make_test_settings,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _settings: FakeDecisionAndStreamEngine(),
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            transport = httpx2.ASGITransport(app=application)
+
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                with_game_name = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_hwnd": 54321,
+                        "game_name": "The Bazaar",
+                        "dry_run": True,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(with_game_name.status_code, 200)
+                self.assertEqual(with_game_name.json()["target_label"], "The Bazaar")
+                self.assertEqual(with_game_name.json()["game_slug"], "the-bazaar")
+                await client.post("/api/session/stop")
+
+                without_game_name = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_hwnd": 54321,
+                        "dry_run": True,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(without_game_name.status_code, 200)
+                self.assertEqual(
+                    without_game_name.json()["target_label"], "HWND 54321"
+                )
+                self.assertEqual(without_game_name.json()["game_slug"], "default")
+                await controller.shutdown()
 
 
 if __name__ == "__main__":

@@ -74,6 +74,7 @@ export function App({ sessionOptions }: AppProps) {
     ShortcutRegistrationStatusPayload[]
   >([]);
   const [isCapturingShortcut, setIsCapturingShortcut] = useState(false);
+  const [isWindowPickerOpen, setIsWindowPickerOpen] = useState(false);
 
   const hasChatMessages = state.chatMessages.length > 0;
   const [isConnectCardOpen, setIsConnectCardOpen] = useState(!hasChatMessages);
@@ -552,6 +553,8 @@ export function App({ sessionOptions }: AppProps) {
                   <ConnectWindowCard
                     variant="panel"
                     connectionState={state.connectionState}
+                    isDesktopShell={isDesktopShell}
+                    onWindowPickerOpenChange={setIsWindowPickerOpen}
                     defaultPacing={savedValues?.default_pacing ?? "auto"}
                     defaultVideoMode={
                       savedValues?.default_video_mode ?? "dual_frame"
@@ -711,6 +714,8 @@ export function App({ sessionOptions }: AppProps) {
                   connectionState={state.connectionState}
                   open={isConnectCardOpen}
                   onOpenChange={setIsConnectCardOpen}
+                  isDesktopShell={isDesktopShell}
+                  onWindowPickerOpenChange={setIsWindowPickerOpen}
                   defaultPacing={savedValues?.default_pacing ?? "auto"}
                   defaultVideoMode={
                     savedValues?.default_video_mode ?? "dual_frame"
@@ -736,6 +741,7 @@ export function App({ sessionOptions }: AppProps) {
                 active={state.active}
                 isReplyStreaming={state.isReplyStreaming}
                 isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
+                disableEscapeShortcut={isWindowPickerOpen}
                 voice={state.voice}
                 voiceTriggerMode={voiceTriggerMode}
                 shortcutPttLabel={savedValues?.shortcut_ptt ?? null}

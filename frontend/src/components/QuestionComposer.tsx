@@ -119,6 +119,9 @@ export function QuestionComposer({
       if (keyboardEvent.key !== "Escape") {
         return;
       }
+      if (keyboardEvent.defaultPrevented) {
+        return;
+      }
       if (keyboardEvent.isComposing || keyboardEvent.keyCode === 229) {
         return;
       }

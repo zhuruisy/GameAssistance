@@ -1552,8 +1552,8 @@ class SessionController:
 
             target_label = (
                 request_body.window_name
-                if request_body.window_name is not None
-                else f"HWND {request_body.window_hwnd}"
+                or request_body.game_name
+                or f"HWND {request_body.window_hwnd}"
             )
 
             model_engine: Engine | None = None

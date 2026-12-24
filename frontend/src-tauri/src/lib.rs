@@ -1,15 +1,34 @@
 pub mod backend;
 pub mod shortcuts;
+pub mod windows;
 
 use backend::{BackendStatusSnapshot, BackendSupervisor};
 use shortcuts::{
     GlobalShortcutController, ShortcutRegistrationStatus, ShortcutSyncRequest,
 };
 use tauri::{AppHandle, Manager};
+use windows::{CapturableWindowInfo, WindowThumbnailResult};
 
 #[tauri::command]
 fn get_backend_status(supervisor: tauri::State<'_, BackendSupervisor>) -> BackendStatusSnapshot {
     supervisor.status_snapshot()
+}
+
+#[tauri::command]
+fn list_capturable_windows() -> Result<Vec<CapturableWindowInfo>, String> {
+    windows::enumerate_capturable_windows()
+}
+
+#[tauri::command]
+async fn capture_window_thumbnail(
+    hwnd: u64,
+    max_width: Option<u32>,
+) -> Result<WindowThumbnailResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        windows::capture_window_thumbnail(hwnd, max_width)
+    })
+    .await
+    .map_err(|join_error| format!("窗口预览线程异常：{join_error}"))?
 }
 
 #[tauri::command]
@@ -57,6 +76,8 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_backend_status,
+            list_capturable_windows,
+            capture_window_thumbnail,
             sync_global_shortcuts,
             get_global_shortcut_statuses,
             set_global_shortcuts_suspended

@@ -371,7 +371,7 @@ Verification commands:
     npm --prefix frontend run build
     uv --directory backend run python -m unittest discover -s tests
 
-`frontend/src-tauri/` (Tasks 013, 015 & 016, `Tauri v2` + `Rust 2021` + `windows-sys 0.61` + `tauri-plugin-global-shortcut 2.4`):
+`frontend/src-tauri/` (Tasks 013, 015, 016 & 017, `Tauri v2` + `Rust 2021` + `windows-sys 0.61` + `tauri-plugin-global-shortcut 2.4` + `jpeg-encoder 0.6` + `base64 0.22`):
 
 - `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`:
   minimal desktop crate with Rust-managed `tauri-plugin-global-shortcut`
@@ -381,7 +381,7 @@ Verification commands:
   ACL granting `core:default`, `core:window:allow-{set,is}-always-on-top`, plus
   `core:window:allow-{set-size,inner-size,scale-factor}` for the one-click
   Standard (`1080×720`) ↔ Companion Narrow (`420×780`) layout toggle.
-- `src/backend.rs`, `src/shortcuts.rs`, `src/lib.rs`, `src/main.rs`:
+- `src/backend.rs`, `src/shortcuts.rs`, `src/windows.rs`, `src/lib.rs`, `src/main.rs`:
   `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` release
   entry point, background `BackendSupervisor` (`std::net::TcpStream` JSON
   `/api/health` probe for Reuse vs Managed spawn vs foreign-port detection,
@@ -391,14 +391,20 @@ Verification commands:
   fallback), `GlobalShortcutController` (binding validation/dedup, Hold/Toggle
   PTT + Cancel/Mute/TogglePause with OS auto-repeat filtering, key-capture
   suspension, and dedicated worker thread dispatching direct localhost HTTP
-  POSTs to `127.0.0.1:8000` immune to WebView2 background throttling), Tauri
-  commands (`get_backend_status`, `sync_global_shortcuts`,
-  `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **7**
+  POSTs to `127.0.0.1:8000` immune to WebView2 background throttling), local-only
+  click-triggered Win32 window enumerator & RAII GDI thumbnailer
+  (`windows.rs`: `EnumWindows` Z-order + `DWMWA_CLOAKED` +
+  `PROCESS_QUERY_LIMITED_INFORMATION` + `GetWindowPlacement` +
+  `PrintWindow(PW_RENDERFULLCONTENT)` → `StretchBlt(HALFTONE)` → in-memory JPEG
+  data URL with blank-frame detection, never written to disk or exposed to
+  Python/LLMs), Tauri commands (`get_backend_status`, `list_capturable_windows`,
+  `capture_window_thumbnail`, `sync_global_shortcuts`,
+  `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **13**
   Rust unit tests (`cargo test`).
 
-`frontend/` (Tasks 011, 012, 013, 015 & 016, `Vite 8` + `React 19` + `TypeScript` +
-`Tailwind CSS v4` + `@radix-ui/react-collapsible` + `Streamdown` + `Motion`
-`LazyMotion` + `@tauri-apps/api`):
+`frontend/` (Tasks 011, 012, 013, 015, 016 & 017, `Vite 8` + `React 19` + `TypeScript` +
+`Tailwind CSS v4` + `@radix-ui/react-collapsible` + `@radix-ui/react-dialog` +
+`Streamdown` + `Motion` `LazyMotion` + `@tauri-apps/api`):
 
 - `vite.config.ts`, `index.html`, `src/index.css`: dev proxy `/api -> http://127.0.0.1:8000`
   (`strictPort: true`, `clearScreen: false`, `watch.ignored: ["**/src-tauri/**"]`),
@@ -415,20 +421,23 @@ Verification commands:
   Key Test contracts, typed `fetch` client (`GET`/`POST`/`PATCH`, Tauri
   auto-targeting `http://127.0.0.1:8000`), runtime-guarded Tauri desktop bridge
   (Pin + Standard/Compact `LogicalSize` resizing + `get_backend_status` +
-  global shortcut sync/suspend), deterministic reducer, throttled live volume &
-  settings hook, and persistent `EventSource` hook (`1s -> 10s`).
+  local visual window enumeration & thumbnail capture + global shortcut
+  sync/suspend), deterministic reducer, throttled live volume & settings hook,
+  and persistent `EventSource` hook (`1s -> 10s`).
 - `src/components/` & `src/App.tsx`: full-size responsive dark desktop shell
-  (`>= 840px` left workbench sidebar housing Connect card or active session
-  controls + inline live TTS volume slider + permanent `[阵容锚点]`/`[OCR]`
-  Match State Inspector, right `max-w-3xl` `ChatFeed` + `QuestionComposer` with
-  Hold/Toggle Microphone PTT button, live recording/transcribing status bar,
-  and voice-origin `Mic` message badges; `< 840px` collapsing cleanly back into
-  the compact single-column companion layout), `SessionHeader` with Settings
-  toggle and desktop-only Standard ↔ Companion Narrow toggle, missing-key
-  onboarding banner, automatic Tauri global shortcut sync, and main-pane
-  full-page 5-section `components/settings/` (`SettingsView`, `ApiKeysSection`,
-  `VoiceAudioSection`, `ShortcutsVoiceSection`, `ModelsSection`,
-  `GeneralSection`; **24** Vitest tests).
+  (`>= 840px` left workbench sidebar housing Connect card with desktop Discord-style
+  `WindowPickerDialog` thumbnail grid & exact `window_hwnd` handoff or active
+  session controls + inline live TTS volume slider + permanent
+  `[阵容锚点]`/`[OCR]` Match State Inspector, right `max-w-3xl` `ChatFeed` +
+  `QuestionComposer` with Hold/Toggle Microphone PTT button, live
+  recording/transcribing status bar, and voice-origin `Mic` message badges;
+  `< 840px` collapsing cleanly back into the compact single-column companion
+  layout), `SessionHeader` with Settings toggle and desktop-only Standard ↔
+  Companion Narrow toggle, missing-key onboarding banner, automatic Tauri global
+  shortcut sync, and main-pane full-page 5-section `components/settings/`
+  (`SettingsView`, `ApiKeysSection`, `VoiceAudioSection`,
+  `ShortcutsVoiceSection`, `ModelsSection`, `GeneralSection`; **29** Vitest
+  tests).
 
 The FastAPI backend exposes REST session lifecycle controls, unified always-on
 chat (`POST /api/chat` & `POST /api/chat/clear`), Push-to-Talk voice capture &

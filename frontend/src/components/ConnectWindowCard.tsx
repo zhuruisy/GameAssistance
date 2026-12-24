@@ -1,5 +1,8 @@
 import {
+  AlertTriangle,
+  AppWindow,
   ChevronDown,
+  Keyboard,
   Loader2,
   MonitorPlay,
   SlidersHorizontal,
@@ -8,6 +11,11 @@ import {
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiClientError } from "../lib/apiClient";
 import { cn } from "../lib/cn";
+import {
+  isTauriDesktopRuntime,
+  type CapturableWindowInfo,
+  type WindowThumbnailResult,
+} from "../lib/tauriDesktop";
 import type {
   ConnectionState,
   EngineName,
@@ -15,6 +23,7 @@ import type {
   SessionStartRequestPayload,
   VideoEscalationMode,
 } from "../types/events";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import {
   Collapsible,
@@ -22,6 +31,10 @@ import {
   CollapsibleTrigger,
 } from "./ui/collapsible";
 import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
+import {
+  WindowPickerDialog,
+  formatWindowResolution,
+} from "./WindowPickerDialog";
 
 export const RECENT_WINDOWS_STORAGE_KEY = "game_assistance.recent_windows";
 const MAX_RECENT_WINDOWS = 5;
@@ -114,6 +127,13 @@ export interface ConnectWindowCardProps {
   open?: boolean;
   onOpenChange?: (nextOpen: boolean) => void;
   variant?: "collapsible" | "panel";
+  isDesktopShell?: boolean;
+  onWindowPickerOpenChange?: (isOpen: boolean) => void;
+  listCapturableWindows?: () => Promise<CapturableWindowInfo[]>;
+  captureWindowThumbnail?: (
+    hwnd: number,
+    maxWidth?: number,
+  ) => Promise<WindowThumbnailResult>;
   defaultPacing?: PacingRequestOption;
   defaultVideoMode?: VideoEscalationMode;
   defaultEnableTts?: boolean;
@@ -126,6 +146,10 @@ export function ConnectWindowCard({
   open,
   onOpenChange,
   variant = "collapsible",
+  isDesktopShell,
+  onWindowPickerOpenChange,
+  listCapturableWindows,
+  captureWindowThumbnail,
   defaultPacing = "auto",
   defaultVideoMode = "dual_frame",
   defaultEnableTts = true,
@@ -137,6 +161,8 @@ export function ConnectWindowCard({
   const fastModelInputId = useId();
   const ttsSpeedInputId = useId();
 
+  const resolvedDesktopShell = isDesktopShell ?? isTauriDesktopRuntime();
+
   const [internalOpen, setInternalOpen] = useState(true);
   const resolvedOpen = open ?? internalOpen;
   const handleOpenChange = (nextOpen: boolean) => {
@@ -147,6 +173,13 @@ export function ConnectWindowCard({
     }
   };
 
+  const [selectedWindow, setSelectedWindow] =
+    useState<CapturableWindowInfo | null>(null);
+  const [selectedWindowThumbnailUrl, setSelectedWindowThumbnailUrl] = useState<
+    string | null
+  >(null);
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [manualInputOpen, setManualInputOpen] = useState(!resolvedDesktopShell);
   const [windowName, setWindowName] = useState("");
   const [recentWindows, setRecentWindows] = useState<string[]>(() =>
     loadRecentWindows(),
@@ -172,30 +205,53 @@ export function ConnectWindowCard({
     setEnableTts(defaultEnableTts);
   }, [defaultPacing, defaultVideoMode, defaultEnableTts]);
 
+  const handlePickerOpenChange = (nextOpen: boolean) => {
+    setIsPickerOpen(nextOpen);
+    onWindowPickerOpenChange?.(nextOpen);
+  };
+
+  useEffect(() => {
+    return () => {
+      onWindowPickerOpenChange?.(false);
+    };
+  }, [onWindowPickerOpenChange]);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSubmit = async (submitEvent: FormEvent<HTMLFormElement>) => {
-    submitEvent.preventDefault();
-    const trimmedWindowName = windowName.trim();
-    if (!trimmedWindowName) {
-      setErrorMessage("请先输入游戏窗口标题关键字。");
+  const submitSessionStart = async (
+    targetWindow: CapturableWindowInfo | null,
+    manualTitle: string,
+  ): Promise<void> => {
+    const trimmedWindowName = manualTitle.trim();
+    if (!targetWindow && !trimmedWindowName) {
+      setErrorMessage(
+        resolvedDesktopShell
+          ? "请先点选一个游戏窗口，或在下方手动输入窗口标题关键字。"
+          : "请先输入游戏窗口标题关键字。",
+      );
       return;
     }
 
     const requestBody: SessionStartRequestPayload = {
-      window_name: trimmedWindowName,
       pacing,
       video_mode: videoMode,
       enable_tts: enableTts,
       dry_run: dryRun,
     };
-    if (!defaultEnableSessionLog) {
-      requestBody.enable_session_log = false;
+
+    if (targetWindow) {
+      requestBody.window_hwnd = targetWindow.hwnd;
+      requestBody.game_name = gameNameOverride.trim() || targetWindow.title;
+    } else {
+      requestBody.window_name = trimmedWindowName;
+      if (gameNameOverride.trim()) {
+        requestBody.game_name = gameNameOverride.trim();
+      }
     }
 
-    if (gameNameOverride.trim()) {
-      requestBody.game_name = gameNameOverride.trim();
+    if (!defaultEnableSessionLog) {
+      requestBody.enable_session_log = false;
     }
     if (fastModelOverride.trim()) {
       requestBody.fast_model = fastModelOverride.trim();
@@ -216,7 +272,10 @@ export function ConnectWindowCard({
     setIsSubmitting(true);
     try {
       await onStartSession(requestBody);
-      const updatedRecent = saveRecentWindow(trimmedWindowName, recentWindows);
+      const recentTitleToSave = targetWindow
+        ? targetWindow.title
+        : trimmedWindowName;
+      const updatedRecent = saveRecentWindow(recentTitleToSave, recentWindows);
       setRecentWindows(updatedRecent);
     } catch (error) {
       if (error instanceof ApiClientError) {
@@ -231,99 +290,225 @@ export function ConnectWindowCard({
     }
   };
 
+  const handleSubmit = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault();
+    await submitSessionStart(selectedWindow, windowName);
+  };
+
+  const handleSelectPickedWindow = (
+    windowInfo: CapturableWindowInfo,
+    thumbnailDataUrl: string | null,
+  ) => {
+    setSelectedWindow(windowInfo);
+    setSelectedWindowThumbnailUrl(thumbnailDataUrl);
+    setErrorMessage(null);
+  };
+
+  const handleQuickStartPickedWindow = (
+    windowInfo: CapturableWindowInfo,
+    thumbnailDataUrl: string | null,
+  ) => {
+    setSelectedWindow(windowInfo);
+    setSelectedWindowThumbnailUrl(thumbnailDataUrl);
+    setErrorMessage(null);
+    void submitSessionStart(windowInfo, "");
+  };
+
+  const selectedResolutionText = selectedWindow
+    ? formatWindowResolution(selectedWindow.width, selectedWindow.height)
+    : null;
+
+  const manualInputBlock = (
+    <div>
+      <label
+        htmlFor={windowInputId}
+        className="block text-xs font-medium text-foreground"
+      >
+        游戏窗口标题关键字
+      </label>
+      <input
+        id={windowInputId}
+        type="text"
+        required={!selectedWindow && (!resolvedDesktopShell || manualInputOpen)}
+        value={windowName}
+        onChange={(changeEvent) => {
+          setWindowName(changeEvent.target.value);
+          if (selectedWindow) {
+            setSelectedWindow(null);
+            setSelectedWindowThumbnailUrl(null);
+          }
+          if (errorMessage) {
+            setErrorMessage(null);
+          }
+        }}
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder="输入游戏窗口标题关键字，如 Dota 2 或 The Bazaar"
+        className="validated-input mt-1.5 w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+      />
+    </div>
+  );
+
   const formContent = (
     <>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
+        {resolvedDesktopShell
+          ? "点选可见窗口按精确句柄连接；列表仅在打开选窗器时本地扫描，绝不上报给后端或 AI。"
+          : "仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。"}
       </p>
 
       <form onSubmit={handleSubmit} className="mt-3 space-y-3">
-          <div>
-            <label
-              htmlFor={windowInputId}
-              className="block text-xs font-medium text-foreground"
-            >
-              游戏窗口标题关键字
-            </label>
-            <input
-              id={windowInputId}
-              type="text"
-              required
-              value={windowName}
-              onChange={(changeEvent) => {
-                setWindowName(changeEvent.target.value);
-                if (errorMessage) {
-                  setErrorMessage(null);
-                }
-              }}
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder="输入游戏窗口标题关键字，如 Dota 2 或 The Bazaar"
-              className="validated-input mt-1.5 w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-            />
-          </div>
-
-          {recentWindows.length > 0 ? (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-muted-foreground">
-                最近连接
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {recentWindows.map((recentTitle) => (
-                  <span
-                    key={recentTitle}
-                    className="inline-flex items-center rounded-md border border-border bg-muted/50 text-xs text-foreground"
+        {resolvedDesktopShell ? (
+          <div className="space-y-2">
+            {selectedWindow ? (
+              <div className="rounded-lg border border-primary/55 bg-primary/10 p-2.5 space-y-2">
+                {selectedWindowThumbnailUrl ? (
+                  <div className="overflow-hidden rounded-md border border-border/70 bg-black/60">
+                    <img
+                      src={selectedWindowThumbnailUrl}
+                      alt=""
+                      draggable={false}
+                      className="aspect-video max-h-32 w-full object-contain"
+                    />
+                  </div>
+                ) : null}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div
+                      className="truncate text-xs font-semibold text-foreground"
+                      title={selectedWindow.title}
+                    >
+                      {selectedWindow.title}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span className="max-w-[11rem] truncate rounded bg-muted/90 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/85">
+                        {selectedWindow.process_name ?? "受保护进程"}
+                      </span>
+                      {selectedResolutionText ? (
+                        <span className="font-mono tabular-nums text-[10.5px]">
+                          {selectedResolutionText}
+                        </span>
+                      ) : null}
+                      <span className="font-mono tabular-nums text-[10px] text-muted-foreground/80">
+                        HWND {selectedWindow.hwnd}
+                      </span>
+                      {selectedWindow.is_minimized ? (
+                        <Badge
+                          variant="warning"
+                          className="px-1.5 py-0 text-[10px]"
+                        >
+                          已最小化
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="清除已选窗口"
+                    title="清除已选窗口"
+                    onClick={() => {
+                      setSelectedWindow(null);
+                      setSelectedWindowThumbnailUrl(null);
+                    }}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWindowName(recentTitle);
-                        setErrorMessage(null);
-                      }}
-                      className="px-2 py-1 text-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
-                    >
-                      {recentTitle}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`移除常用窗口 ${recentTitle}`}
-                      title={`移除 ${recentTitle}`}
-                      onClick={() =>
-                        setRecentWindows((previous) =>
-                          removeRecentWindow(recentTitle, previous),
-                        )
-                      }
-                      className="inline-flex h-6 w-6 items-center justify-center border-l border-border/70 text-muted-foreground hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {selectedWindow.is_minimized ? (
+                  <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-warning">
+                    <AlertTriangle
+                      className="mt-0.5 h-3 w-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      该窗口当前已最小化，建议先还原窗口再开始观战，避免抓到黑屏。
+                    </span>
+                  </p>
+                ) : null}
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handlePickerOpenChange(true)}
+                  className="h-7 w-full text-xs"
+                >
+                  <AppWindow className="h-3.5 w-3.5" aria-hidden="true" />
+                  更换游戏窗口
+                </Button>
               </div>
-            </div>
-          ) : null}
-
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-foreground">
-              游戏节奏预设
-            </div>
-            <RadioPills
-              name="session-pacing"
-              legend="选择游戏节奏预设"
-              value={pacing}
-              options={PACING_OPTIONS}
-              onChange={(nextPacing) => {
-                hasUserEditedDefaultsReference.current = true;
-                setPacing(nextPacing);
-              }}
-              compact
-            />
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                onClick={() => handlePickerOpenChange(true)}
+                className="w-full justify-center border-primary/40 bg-card hover:border-primary/70 hover:bg-muted/70"
+              >
+                <AppWindow
+                  className="h-4 w-4 text-primary"
+                  aria-hidden="true"
+                />
+                选择游戏窗口
+              </Button>
+            )}
           </div>
+        ) : (
+          manualInputBlock
+        )}
 
+        {recentWindows.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              最近连接
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {recentWindows.map((recentTitle) => (
+                <span
+                  key={recentTitle}
+                  className="inline-flex items-center rounded-md border border-border bg-muted/50 text-xs text-foreground"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedWindow(null);
+                      setSelectedWindowThumbnailUrl(null);
+                      setWindowName(recentTitle);
+                      if (resolvedDesktopShell) {
+                        setManualInputOpen(true);
+                      }
+                      setErrorMessage(null);
+                    }}
+                    className="px-2 py-1 text-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+                  >
+                    {recentTitle}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`移除常用窗口 ${recentTitle}`}
+                    title={`移除 ${recentTitle}`}
+                    onClick={() =>
+                      setRecentWindows((previous) =>
+                        removeRecentWindow(recentTitle, previous),
+                      )
+                    }
+                    className="inline-flex h-6 w-6 items-center justify-center border-l border-border/70 text-muted-foreground hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {resolvedDesktopShell ? (
           <Collapsible
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
+            open={manualInputOpen}
+            onOpenChange={setManualInputOpen}
             className="rounded-md border border-border/80 bg-background/50"
           >
             <CollapsibleTrigger asChild>
@@ -332,179 +517,246 @@ export function ConnectWindowCard({
                 className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
               >
                 <span className="flex items-center gap-1.5">
-                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  高级设置
+                  <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                  或手动输入窗口标题关键字
                 </span>
                 <ChevronDown
                   className={cn(
                     "h-3.5 w-3.5 transition-transform duration-150",
-                    advancedOpen && "rotate-180",
+                    manualInputOpen && "rotate-180",
                   )}
                   aria-hidden="true"
                 />
               </button>
             </CollapsibleTrigger>
-
-            <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3 text-xs">
-              <div>
-                <label
-                  htmlFor={gameNameInputId}
-                  className="block text-xs text-muted-foreground"
-                >
-                  档案名称覆盖（game_name，可选）
-                </label>
-                <input
-                  id={gameNameInputId}
-                  type="text"
-                  value={gameNameOverride}
-                  onChange={(changeEvent) =>
-                    setGameNameOverride(changeEvent.target.value)
-                  }
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="默认沿用窗口关键字"
-                  className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor={fastModelInputId}
-                  className="block text-xs text-muted-foreground"
-                >
-                  陪玩模型覆盖（fast_model，可选）
-                </label>
-                <input
-                  id={fastModelInputId}
-                  type="text"
-                  value={fastModelOverride}
-                  onChange={(changeEvent) =>
-                    setFastModelOverride(changeEvent.target.value)
-                  }
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="如 qwen/qwen3-vl-235b-a22b-instruct"
-                  className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-xs text-muted-foreground">模型引擎</div>
-                <RadioPills
-                  name="session-engine"
-                  legend="选择模型引擎"
-                  value={engineOption}
-                  options={ENGINE_OPTIONS}
-                  onChange={setEngineOption}
-                  compact
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-xs text-muted-foreground">
-                  动态画面升级（video_mode）
-                </div>
-                <RadioPills
-                  name="session-video-mode"
-                  legend="选择动态画面升级模式"
-                  value={videoMode}
-                  options={VIDEO_MODE_OPTIONS}
-                  onChange={(nextMode) => {
-                    hasUserEditedDefaultsReference.current = true;
-                    setVideoMode(nextMode);
-                  }}
-                  compact
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-                <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enableTts}
-                    onChange={(changeEvent) => {
-                      hasUserEditedDefaultsReference.current = true;
-                      setEnableTts(changeEvent.target.checked);
-                    }}
-                    className="h-3.5 w-3.5 rounded border-border"
-                  />
-                  启用本机语音播报（TTS）
-                </label>
-
-                <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dryRun}
-                    onChange={(changeEvent) =>
-                      setDryRun(changeEvent.target.checked)
-                    }
-                    className="h-3.5 w-3.5 rounded border-border"
-                  />
-                  Dry-run（仅决策路由）
-                </label>
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor={ttsSpeedInputId}
-                  className="text-xs text-muted-foreground"
-                >
-                  语音倍速（tts_speed，可选）
-                </label>
-                <input
-                  id={ttsSpeedInputId}
-                  type="number"
-                  min={0.25}
-                  max={4.0}
-                  step={0.05}
-                  value={ttsSpeedText}
-                  onChange={(changeEvent) =>
-                    setTtsSpeedText(changeEvent.target.value)
-                  }
-                  placeholder="1.12"
-                  className="w-24 rounded-md border border-border bg-input px-2 py-1 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-                />
-              </div>
+            <CollapsibleContent className="border-t border-border/70 px-3 py-2.5">
+              {manualInputBlock}
             </CollapsibleContent>
           </Collapsible>
+        ) : null}
 
-          {errorMessage ? (
-            <div
-              role="alert"
-              className="rounded-md border border-destructive/45 bg-destructive/12 px-3 py-2 text-xs leading-relaxed text-destructive"
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-foreground">
+            游戏节奏预设
+          </div>
+          <RadioPills
+            name="session-pacing"
+            legend="选择游戏节奏预设"
+            value={pacing}
+            options={PACING_OPTIONS}
+            onChange={(nextPacing) => {
+              hasUserEditedDefaultsReference.current = true;
+              setPacing(nextPacing);
+            }}
+            compact
+          />
+        </div>
+
+        <Collapsible
+          open={advancedOpen}
+          onOpenChange={setAdvancedOpen}
+          className="rounded-md border border-border/80 bg-background/50"
+        >
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
             >
-              {errorMessage}
+              <span className="flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                高级设置
+              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 transition-transform duration-150",
+                  advancedOpen && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          </CollapsibleTrigger>
+
+          <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3 text-xs">
+            <div>
+              <label
+                htmlFor={gameNameInputId}
+                className="block text-xs text-muted-foreground"
+              >
+                档案名称覆盖（game_name，可选）
+              </label>
+              <input
+                id={gameNameInputId}
+                type="text"
+                value={gameNameOverride}
+                onChange={(changeEvent) =>
+                  setGameNameOverride(changeEvent.target.value)
+                }
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="默认沿用窗口标题"
+                className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+              />
             </div>
-          ) : null}
 
-          {connectionState === "reconnecting" ? (
-            <p className="text-[11px] text-warning">
-              后端事件流正在重连，请确认本地 FastAPI 服务（:8000）已启动。
-            </p>
-          ) : null}
+            <div>
+              <label
+                htmlFor={fastModelInputId}
+                className="block text-xs text-muted-foreground"
+              >
+                陪玩模型覆盖（fast_model，可选）
+              </label>
+              <input
+                id={fastModelInputId}
+                type="text"
+                value={fastModelOverride}
+                onChange={(changeEvent) =>
+                  setFastModelOverride(changeEvent.target.value)
+                }
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="如 qwen/qwen3-vl-235b-a22b-instruct"
+                className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+              />
+            </div>
 
-          <Button
-            type="submit"
-            variant="primary"
-            size="lg"
-            disabled={isSubmitting}
-            className="w-full"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2
-                  className="h-4 w-4 animate-spin"
-                  aria-hidden="true"
+            <div className="space-y-1">
+              <div className="text-xs text-muted-foreground">模型引擎</div>
+              <RadioPills
+                name="session-engine"
+                legend="选择模型引擎"
+                value={engineOption}
+                options={ENGINE_OPTIONS}
+                onChange={setEngineOption}
+                compact
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-xs text-muted-foreground">
+                动态画面升级（video_mode）
+              </div>
+              <RadioPills
+                name="session-video-mode"
+                legend="选择动态画面升级模式"
+                value={videoMode}
+                options={VIDEO_MODE_OPTIONS}
+                onChange={(nextMode) => {
+                  hasUserEditedDefaultsReference.current = true;
+                  setVideoMode(nextMode);
+                }}
+                compact
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+              <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableTts}
+                  onChange={(changeEvent) => {
+                    hasUserEditedDefaultsReference.current = true;
+                    setEnableTts(changeEvent.target.checked);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-border"
                 />
-                正在连接窗口...
-              </>
-            ) : (
-              "开始观战"
-            )}
-          </Button>
+                启用本机语音播报（TTS）
+              </label>
+
+              <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dryRun}
+                  onChange={(changeEvent) =>
+                    setDryRun(changeEvent.target.checked)
+                  }
+                  className="h-3.5 w-3.5 rounded border-border"
+                />
+                Dry-run（仅决策路由）
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={ttsSpeedInputId}
+                className="text-xs text-muted-foreground"
+              >
+                语音倍速（tts_speed，可选）
+              </label>
+              <input
+                id={ttsSpeedInputId}
+                type="number"
+                min={0.25}
+                max={4.0}
+                step={0.05}
+                value={ttsSpeedText}
+                onChange={(changeEvent) =>
+                  setTtsSpeedText(changeEvent.target.value)
+                }
+                placeholder="1.12"
+                className="w-24 rounded-md border border-border bg-input px-2 py-1 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
+              />
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+
+        {errorMessage ? (
+          <div
+            role="alert"
+            className="space-y-2 rounded-md border border-destructive/45 bg-destructive/12 px-3 py-2 text-xs leading-relaxed text-destructive"
+          >
+            <div>{errorMessage}</div>
+            {resolvedDesktopShell && selectedWindow ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => handlePickerOpenChange(true)}
+                className="h-7 text-xs"
+              >
+                重新选择窗口
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {connectionState === "reconnecting" ? (
+          <p className="text-[11px] text-warning">
+            后端事件流正在重连，请确认本地 FastAPI 服务（:8000）已启动。
+          </p>
+        ) : null}
+
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          disabled={isSubmitting}
+          className="w-full"
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              正在连接窗口...
+            </>
+          ) : (
+            "开始观战"
+          )}
+        </Button>
       </form>
+
+      {resolvedDesktopShell ? (
+        <WindowPickerDialog
+          open={isPickerOpen}
+          onOpenChange={handlePickerOpenChange}
+          selectedHwnd={selectedWindow?.hwnd ?? null}
+          isSubmitting={isSubmitting}
+          listCapturableWindows={listCapturableWindows}
+          captureWindowThumbnail={captureWindowThumbnail}
+          onSelectWindow={handleSelectPickedWindow}
+          onQuickStartWindow={handleQuickStartPickedWindow}
+        />
+      ) : null}
     </>
   );
 

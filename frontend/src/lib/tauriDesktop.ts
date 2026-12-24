@@ -30,6 +30,31 @@ export type ShortcutRegistrationState =
   | "conflict"
   | "invalid";
 
+export interface CapturableWindowInfo {
+  readonly hwnd: number;
+  readonly title: string;
+  readonly process_name: string | null;
+  readonly process_id: number;
+  readonly width: number;
+  readonly height: number;
+  readonly is_minimized: boolean;
+  readonly is_likely_utility: boolean;
+}
+
+export type WindowThumbnailStatus =
+  | "ok"
+  | "minimized"
+  | "unavailable"
+  | "blank_frame";
+
+export interface WindowThumbnailResult {
+  readonly hwnd: number;
+  readonly status: WindowThumbnailStatus;
+  readonly data_url: string | null;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface ShortcutSyncRequestPayload {
   readonly shortcut_ptt: string | null;
   readonly shortcut_cancel: string | null;
@@ -158,4 +183,33 @@ export async function setDesktopShortcutsSuspended(
   }
   await invoke<void>("set_global_shortcuts_suspended", { suspended });
   return true;
+}
+
+export async function listDesktopCapturableWindows(
+  targetWindow?: RuntimeWindowLike,
+): Promise<CapturableWindowInfo[]> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return [];
+  }
+  return invoke<CapturableWindowInfo[]>("list_capturable_windows");
+}
+
+export async function captureDesktopWindowThumbnail(
+  hwnd: number,
+  maxWidth = 360,
+  targetWindow?: RuntimeWindowLike,
+): Promise<WindowThumbnailResult> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return {
+      hwnd,
+      status: "unavailable",
+      data_url: null,
+      width: 0,
+      height: 0,
+    };
+  }
+  return invoke<WindowThumbnailResult>("capture_window_thumbnail", {
+    hwnd,
+    maxWidth,
+  });
 }
