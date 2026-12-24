@@ -17,6 +17,12 @@ export const badgeVariants = cva(
           "border-violet-400/40 bg-violet-500/15 text-violet-200",
         ask:
           "border-primary/45 bg-primary/15 text-primary",
+        agent:
+          "border-emerald-400/40 bg-emerald-500/14 text-emerald-200",
+        bootstrap:
+          "border-teal-400/45 bg-teal-500/15 text-teal-200",
+        ocr:
+          "border-cyan-400/40 bg-cyan-500/14 text-cyan-200",
         user:
           "border-border bg-card text-foreground",
         success:

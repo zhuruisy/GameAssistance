@@ -2,6 +2,7 @@ import { SendHorizontal, Square } from "lucide-react";
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CompositionEvent,
@@ -9,46 +10,60 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ApiClientError } from "../lib/apiClient";
-import type { AskTier, SessionAskRequestPayload } from "../types/events";
+import type {
+  AskMode,
+  ChatRequestPayload,
+  ConnectionState,
+} from "../types/events";
 import { Button } from "./ui/button";
 import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
 
-const ASK_TIER_OPTIONS: readonly RadioPillOption<AskTier>[] = [
-  { value: "fast", label: "快答", hint: "Fast" },
-  { value: "medium", label: "战术", hint: "Helium" },
-  { value: "strong", label: "教练", hint: "Neon" },
-];
-
 const POST_COMPOSITION_GUARD_MILLISECONDS = 50;
+const MAX_CHAT_CHARACTERS = 1000;
 
 export interface QuestionComposerProps {
+  connectionState: ConnectionState;
   active: boolean;
   isReplyStreaming: boolean;
   isTtsSpeaking: boolean;
-  onAsk: (requestBody: SessionAskRequestPayload) => Promise<unknown>;
+  onSendChat: (requestBody: ChatRequestPayload) => Promise<unknown>;
   onCancel: () => Promise<unknown>;
 }
 
 export function QuestionComposer({
+  connectionState,
   active,
   isReplyStreaming,
   isTtsSpeaking,
-  onAsk,
+  onSendChat,
   onCancel,
 }: QuestionComposerProps) {
   const textareaId = useId();
   const lastCompositionEndTimestampReference = useRef<number | null>(null);
 
   const [questionText, setQuestionText] = useState("");
-  const [selectedTier, setSelectedTier] = useState<AskTier>("medium");
+  const [selectedInGameMode, setSelectedInGameMode] =
+    useState<AskMode>("medium");
   const [isSending, setIsSending] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
+  const isConnected = connectionState === "connected";
+  const effectiveMode: AskMode = active ? selectedInGameMode : "agent";
   const isSpeakingOrStreaming = isReplyStreaming || isTtsSpeaking;
 
+  const askModeOptions = useMemo<readonly RadioPillOption<AskMode>[]>(
+    () => [
+      { value: "fast", label: "快答", hint: "Fast", disabled: !active },
+      { value: "medium", label: "战术", hint: "Helium", disabled: !active },
+      { value: "strong", label: "教练", hint: "Neon", disabled: !active },
+      { value: "agent", label: "Agent", hint: "工具" },
+    ],
+    [active],
+  );
+
   const triggerCancel = async (): Promise<void> => {
-    if (!active || isCancelling) {
+    if (!isConnected || isCancelling) {
       return;
     }
     setIsCancelling(true);
@@ -61,9 +76,9 @@ export function QuestionComposer({
     }
   };
 
-  // Window-level Escape shortcut to silence speech immediately without typing.
+  // Window-level Escape shortcut to silence speech or cancel agent stream immediately.
   useEffect(() => {
-    if (!active) {
+    if (!isConnected) {
       return;
     }
     const handleWindowKeyDown = (keyboardEvent: globalThis.KeyboardEvent) => {
@@ -79,7 +94,7 @@ export function QuestionComposer({
     return () => {
       window.removeEventListener("keydown", handleWindowKeyDown);
     };
-  }, [active, onCancel]);
+  }, [isConnected, onCancel]);
 
   const handleCompositionEnd = (
     compositionEvent: CompositionEvent<HTMLTextAreaElement>,
@@ -117,7 +132,7 @@ export function QuestionComposer({
   const handleSubmit = async (submitEvent: FormEvent<HTMLFormElement>) => {
     submitEvent.preventDefault();
     const trimmedQuestion = questionText.trim();
-    if (!active || !trimmedQuestion || isSending) {
+    if (!isConnected || !trimmedQuestion || isSending) {
       return;
     }
 
@@ -125,9 +140,9 @@ export function QuestionComposer({
     setQuestionText("");
     setIsSending(true);
     try {
-      await onAsk({
+      await onSendChat({
         text: trimmedQuestion,
-        tier: selectedTier,
+        mode: effectiveMode,
       });
     } catch (error) {
       if (error instanceof ApiClientError) {
@@ -135,23 +150,47 @@ export function QuestionComposer({
       } else if (error instanceof Error && error.message) {
         setComposerError(error.message);
       } else {
-        setComposerError("提问发送失败，请稍后重试。");
+        setComposerError("消息发送失败，请稍后重试。");
       }
     } finally {
       setIsSending(false);
     }
   };
 
+  let placeholderText = "正在连接本地后端服务...";
+  if (isConnected) {
+    if (!active) {
+      placeholderText =
+        "随时闲聊、联网建游戏 Wiki，或直接说「连上 Dota 2 开始观战」...";
+    } else if (effectiveMode === "agent") {
+      placeholderText =
+        "结合当前画面让 Agent 查资料、锁阵容、校准 OCR 或调整观战...";
+    } else {
+      placeholderText =
+        "输入问题看图提问（Enter 打断并发送，Shift+Enter 换行）";
+    }
+  }
+
+  const helperText = !isConnected
+    ? "正在连接本地后端服务 (:8000)..."
+    : active
+      ? "Enter 立即打断并发送 · Shift+Enter 换行 · Esc 闭嘴"
+      : "全时段 Agent 模式 · Enter 发送 · Shift+Enter 换行 · Esc 闭嘴";
+
   return (
     <div className="shrink-0 border-t border-border bg-sidebar/95 px-3 py-2.5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <RadioPills
-          name="ask-tier"
-          legend="选择提问模型档位"
-          value={selectedTier}
-          options={ASK_TIER_OPTIONS}
-          onChange={setSelectedTier}
-          disabled={!active}
+          name="ask-mode"
+          legend="选择回答模式或模型档位"
+          value={effectiveMode}
+          options={askModeOptions}
+          onChange={(nextMode) => {
+            if (active) {
+              setSelectedInGameMode(nextMode);
+            }
+          }}
+          disabled={!isConnected}
           compact
         />
 
@@ -159,7 +198,7 @@ export function QuestionComposer({
           type="button"
           variant={isSpeakingOrStreaming ? "destructive" : "dangerSoft"}
           size="sm"
-          disabled={!active || isCancelling}
+          disabled={!isConnected || isCancelling}
           onClick={() => void triggerCancel()}
           title="立即打断当前回复并停止语音播报（快捷键 Esc）"
           className="h-7 px-2.5 font-medium"
@@ -180,7 +219,7 @@ export function QuestionComposer({
 
       <form onSubmit={handleSubmit} className="flex items-end gap-2">
         <label htmlFor={textareaId} className="sr-only">
-          向陪玩助手看图提问
+          向游戏陪玩助手发送消息
         </label>
         <textarea
           id={textareaId}
@@ -193,14 +232,10 @@ export function QuestionComposer({
           }}
           onCompositionEnd={handleCompositionEnd}
           onKeyDown={handleKeyDown}
-          disabled={!active}
+          disabled={!isConnected}
           rows={1}
-          maxLength={500}
-          placeholder={
-            active
-              ? "输入问题看图提问（Enter 打断并发送，Shift+Enter 换行）"
-              : "请先连接游戏窗口以开启看图提问"
-          }
+          maxLength={MAX_CHAT_CHARACTERS}
+          placeholder={placeholderText}
           className="composer-textarea flex-1 resize-none rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-55"
         />
 
@@ -208,8 +243,8 @@ export function QuestionComposer({
           type="submit"
           variant="primary"
           size="icon"
-          aria-label="发送提问"
-          disabled={!active || isSending || !questionText.trim()}
+          aria-label="发送消息"
+          disabled={!isConnected || isSending || !questionText.trim()}
           className="h-9 w-9 shrink-0"
         >
           <SendHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -217,14 +252,10 @@ export function QuestionComposer({
       </form>
 
       <div className="mt-1.5 flex select-none items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span>
-          {active
-            ? "Enter 立即打断并发送 · Shift+Enter 换行 · Esc 闭嘴"
-            : "请先连接游戏窗口以开启看图提问"}
-        </span>
-        {active && questionText.length > 0 ? (
+        <span>{helperText}</span>
+        {isConnected && questionText.length > 0 ? (
           <span className="font-mono tabular-nums">
-            {questionText.length}/500
+            {questionText.length}/{MAX_CHAT_CHARACTERS}
           </span>
         ) : null}
       </div>

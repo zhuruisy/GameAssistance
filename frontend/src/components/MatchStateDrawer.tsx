@@ -23,6 +23,9 @@ function formatFieldValue(value: unknown): string {
   if (value === null || value === undefined) {
     return "未知";
   }
+  if (Array.isArray(value)) {
+    return value.map((entry) => String(entry)).join(" / ");
+  }
   if (typeof value === "object") {
     try {
       return JSON.stringify(value);
@@ -31,6 +34,37 @@ function formatFieldValue(value: unknown): string {
     }
   }
   return String(value);
+}
+
+function formatSourceLabel(source: string): string {
+  if (source === "bootstrap") {
+    return "阵容锚点";
+  }
+  if (source === "ocr") {
+    return "OCR";
+  }
+  if (source === "decision") {
+    return "路由";
+  }
+  if (source === "vision") {
+    return "视觉";
+  }
+  if (source === "log") {
+    return "日志";
+  }
+  return source;
+}
+
+function getFieldBadgeVariant(
+  source: string,
+): "default" | "bootstrap" | "ocr" {
+  if (source === "bootstrap") {
+    return "bootstrap";
+  }
+  if (source === "ocr") {
+    return "ocr";
+  }
+  return "default";
 }
 
 export function MatchStateDrawer({
@@ -45,9 +79,9 @@ export function MatchStateDrawer({
     : [];
   const hasNotes = notesMarkdown.trim().length > 0;
   const statusSummary =
-    lastStateUpdateFrame !== null
+    lastStateUpdateFrame !== null && lastStateUpdateFrame > 0
       ? `更新于 #${lastStateUpdateFrame}`
-      : hasNotes
+      : structuredEntries.length > 0 || hasNotes
         ? "已载入记忆"
         : "等待首轮提取";
 
@@ -96,18 +130,16 @@ export function MatchStateDrawer({
             {structuredEntries.map(([fieldName, fieldRecord]) => (
               <Badge
                 key={fieldName}
-                variant="default"
-                className="font-mono text-[11px] font-normal"
+                variant={getFieldBadgeVariant(fieldRecord.source)}
+                className="max-w-full whitespace-normal break-words font-mono text-[11px] font-normal"
                 title={`来源: ${fieldRecord.source} | 帧 #${fieldRecord.frame_sequence}`}
               >
-                <span className="text-muted-foreground">
-                  {fieldRecord.label}:
-                </span>
-                <span className="font-medium text-foreground">
+                <span className="opacity-80">{fieldRecord.label}:</span>
+                <span className="font-medium">
                   {formatFieldValue(fieldRecord.value)}
                 </span>
-                <span className="text-[10px] text-muted-foreground">
-                  [{fieldRecord.source}]
+                <span className="text-[10px] opacity-75">
+                  [{formatSourceLabel(fieldRecord.source)}]
                 </span>
               </Badge>
             ))}

@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 from app.config import GeminiResolution
 from app.encode import DEFAULT_MAX_SIDE, DEFAULT_QUALITY
@@ -57,10 +57,11 @@ class ModelRoute(StrEnum):
 
 
 class ReplyOrigin(StrEnum):
-    """Whether a spoken reply was triggered by a heartbeat tick or user question."""
+    """Whether a spoken reply was triggered by a heartbeat tick, direct ask, or outer agent."""
 
     PROACTIVE = "proactive"
     USER_ASK = "user_ask"
+    AGENT_CHAT = "agent_chat"
 
 
 class VideoEscalationMode(StrEnum):
@@ -527,11 +528,11 @@ class StateUpdatedEvent:
 
 @dataclass(frozen=True)
 class UserQuestionEvent:
-    """Emitted immediately when an in-game user question is accepted."""
+    """Emitted immediately when a user question or chat turn is accepted."""
 
     question_id: int
     text: str
-    tier: Tier
+    tier: Tier | Literal["agent"]
     frame_sequence: int | None
     timestamp_epoch: float
 
@@ -550,11 +551,11 @@ class UserAskOutcome:
 
 @dataclass(frozen=True)
 class ReplyStartedEvent:
-    """Emitted right before streaming a companion, strategy, or user-ask reply."""
+    """Emitted right before streaming a companion, strategy, user-ask, or outer-agent reply."""
 
     reply_id: int
     route: ModelRoute
-    tier: Tier
+    tier: Tier | Literal["agent"]
     frame_sequence: int
     timestamp_epoch: float
     scene_age_at_start_seconds: float | None = None
@@ -578,7 +579,7 @@ class ReplyCompletedEvent:
 
     reply_id: int
     route: ModelRoute
-    tier: Tier
+    tier: Tier | Literal["agent"]
     frame_sequence: int
     result: ReplyResult
     timestamp_epoch: float

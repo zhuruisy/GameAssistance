@@ -18,6 +18,13 @@ import httpx2
 import numpy as np
 from pydantic import SecretStr
 
+from app.agent import (
+    AgentRunRequest,
+    AgentStreamEvent,
+    GroundedSearchResult,
+    GroundedWebSearcher,
+    ToolActivityEvent,
+)
 from app.api import SessionController
 from app.capture.base import CaptureConfig, CaptureError, CapturedFrame, ClipResult, EncodedFrame
 from app.config import GeminiResolution, Settings
@@ -334,13 +341,15 @@ class TestApiPackageIsolation(unittest.TestCase):
         backend_root = Path(__file__).resolve().parents[1]
         probe_script = (
             "import json, sys; "
-            "from app.api import SessionController, SessionStartRequest, SessionAskRequest; "
+            "from app.api import ChatRequest, SessionController, SessionStartRequest, SessionAskRequest; "
             "from app.api.controller import SessionConflictError; "
             "from app.api.schemas import MuteRequest; "
+            "import app.agent, app.events; "
             "before = {"
             "'fastapi': 'fastapi' in sys.modules, "
             "'starlette': 'starlette' in sys.modules, "
-            "'uvicorn': 'uvicorn' in sys.modules"
+            "'uvicorn': 'uvicorn' in sys.modules, "
+            "'langchain': 'langchain' in sys.modules"
             "}; "
             "from app.api import router, get_session_controller; "
             "print(json.dumps({'before': before, 'prefix': router.prefix, 'callable': callable(get_session_controller)}))"
@@ -355,7 +364,12 @@ class TestApiPackageIsolation(unittest.TestCase):
         payload = json.loads(completed.stdout.strip())
         self.assertEqual(
             payload["before"],
-            {"fastapi": False, "starlette": False, "uvicorn": False},
+            {
+                "fastapi": False,
+                "starlette": False,
+                "uvicorn": False,
+                "langchain": False,
+            },
         )
         self.assertEqual(payload["prefix"], "/api")
         self.assertTrue(payload["callable"])
@@ -1345,6 +1359,442 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(error_events), 1)
         self.assertEqual(error_events[0]["data"]["payload"]["stage"], "user_ask")
         self.assertIn("[REDACTED]", error_events[0]["data"]["payload"]["message"])
+
+
+class _ScriptedOuterAgentBackend:
+    """Offline ``AgentBackend`` fake invoking real controller tools deterministically."""
+
+    def __init__(
+        self,
+        *,
+        tools: Sequence[Any],
+        recorded_requests: list[AgentRunRequest],
+        tool_calls_to_run: Sequence[tuple[str, dict[str, Any]]] = (),
+        reply_chunks: Sequence[str] = ("收到，", "已经处理好了！"),
+        block_after_first_delta: asyncio.Event | None = None,
+        first_delta_emitted: asyncio.Event | None = None,
+        fail_with: Exception | None = None,
+    ) -> None:
+        self._tool_map = {tool_item.name: tool_item for tool_item in tools}
+        self._recorded_requests = recorded_requests
+        self._tool_calls_to_run = tuple(tool_calls_to_run)
+        self._reply_chunks = tuple(reply_chunks)
+        self._block_after_first_delta = block_after_first_delta
+        self._first_delta_emitted = first_delta_emitted
+        self._fail_with = fail_with
+        self.closed = False
+
+    async def stream(
+        self,
+        request: AgentRunRequest,
+    ) -> AsyncIterator[AgentStreamEvent]:
+        self._recorded_requests.append(request)
+        if self._fail_with is not None:
+            raise self._fail_with
+
+        for index, (tool_name, tool_args) in enumerate(self._tool_calls_to_run, start=1):
+            call_id = f"call-{index}-{tool_name}"
+            yield ToolActivityEvent(
+                call_id=call_id,
+                tool_name=tool_name,
+                status="started",
+                arguments_summary=json.dumps(tool_args, ensure_ascii=False),
+            )
+            tool_item = self._tool_map[tool_name]
+            output = await tool_item.ainvoke(tool_args)
+            yield ToolActivityEvent(
+                call_id=call_id,
+                tool_name=tool_name,
+                status="completed",
+                arguments_summary=json.dumps(tool_args, ensure_ascii=False),
+                result_summary=str(output)[:120],
+                latency_seconds=0.042,
+            )
+
+        emitted: list[str] = []
+        for index, chunk in enumerate(self._reply_chunks):
+            yield TextDelta(text=chunk)
+            emitted.append(chunk)
+            if index == 0 and self._first_delta_emitted is not None:
+                self._first_delta_emitted.set()
+            if index == 0 and self._block_after_first_delta is not None:
+                await self._block_after_first_delta.wait()
+
+        yield ReplyDone(
+            result=ReplyResult(
+                text="".join(emitted),
+                model="fake-langchain-agent",
+                ttft_s=0.05,
+                total_s=0.18,
+                input_tokens=450,
+                output_tokens=30,
+                reasoning_tokens=4,
+            )
+        )
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class TestAlwaysOnChatCoordinator(unittest.IsolatedAsyncioTestCase):
+    """Offline ASGI tests for Task 012 Step 12c unified chat coordinator."""
+
+    async def test_idle_chat_tools_start_watch_tts_and_persistent_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            created_captures: list[FakeCaptureSource] = []
+            created_tts: list[FakeSpeechConsumer] = []
+            recorded_agent_requests: list[AgentRunRequest] = []
+            agent_call_counter = {"count": 0}
+
+            class _WikiReadyEngine(FakeDecisionAndStreamEngine):
+                async def generate_json(
+                    self,
+                    request: EngineRequest,
+                    *,
+                    response_json_schema: Mapping[str, Any] | None = None,
+                ) -> ReplyResult:
+                    del request, response_json_schema
+                    return ReplyResult(
+                        text=json.dumps(
+                            {
+                                "pacing": "fast",
+                                "wiki_markdown": "# Dota 2\n\n顶部为 5v5 英雄栏，己方绿血条。",
+                                "state_template_markdown": "- **玩家与阵营**：英雄名\n- **核心装备**：大件进度",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        model="fake-medium-json",
+                        ttft_s=0.02,
+                        total_s=0.05,
+                        input_tokens=120,
+                        output_tokens=40,
+                        reasoning_tokens=0,
+                    )
+
+            def capture_factory(config: CaptureConfig) -> FakeCaptureSource:
+                capture = FakeCaptureSource(config)
+                created_captures.append(capture)
+                return capture
+
+            def tts_factory(
+                settings: Settings,
+                *,
+                voice: str | None = None,
+                speed: float | None = None,
+                on_error: Any = None,
+            ) -> FakeSpeechConsumer:
+                del settings, on_error
+                consumer = FakeSpeechConsumer(voice=voice, speed=speed)
+                created_tts.append(consumer)
+                return consumer
+
+            def web_searcher_factory(settings: Settings) -> GroundedWebSearcher:
+                async def _fake_search(query: str) -> GroundedSearchResult:
+                    return GroundedSearchResult(
+                        query=query,
+                        summary_markdown="Dota 2 7.38 补丁机制摘要。",
+                        sources=(("Liquipedia", "https://liquipedia.net/dota2"),),
+                        available=True,
+                    )
+
+                return GroundedWebSearcher(settings, search_handler=_fake_search)
+
+            def agent_backend_factory(
+                settings: Settings,
+                *,
+                tools: Sequence[Any] = (),
+                **kwargs: Any,
+            ) -> _ScriptedOuterAgentBackend:
+                del settings, kwargs
+                agent_call_counter["count"] += 1
+                if agent_call_counter["count"] == 1:
+                    return _ScriptedOuterAgentBackend(
+                        tools=tools,
+                        recorded_requests=recorded_agent_requests,
+                        tool_calls_to_run=(
+                            (
+                                "build_or_update_game_wiki",
+                                {"game_name": "Dota 2", "focus_topic": "基础 HUD"},
+                            ),
+                            (
+                                "control_watch_session",
+                                {
+                                    "action": "start",
+                                    "window_name": "Dota 2",
+                                    "pacing": "fast",
+                                },
+                            ),
+                        ),
+                        reply_chunks=("Wiki 建好了，", "也已经连上 Dota 2 开始观战啦！"),
+                    )
+                return _ScriptedOuterAgentBackend(
+                    tools=tools,
+                    recorded_requests=recorded_agent_requests,
+                    reply_chunks=("复盘完毕，这局节奏打得挺稳。",),
+                )
+
+            controller = SessionController(
+                settings_loader=_make_test_settings,
+                capture_factory=capture_factory,
+                engine_factory=lambda _: _WikiReadyEngine(),
+                tts_consumer_factory=tts_factory,
+                agent_backend_factory=agent_backend_factory,
+                web_searcher_factory=web_searcher_factory,
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=application),
+                base_url="http://testserver",
+            ) as client:
+                # Invalid ChatRequest payloads -> 422.
+                for bad_body in (
+                    {"text": "   "},
+                    {"text": "a" * 1001},
+                    {"text": "hi", "mode": "utility"},
+                    {"text": "hi", "unknown_flag": True},
+                ):
+                    bad_res = await client.post("/api/chat", json=bad_body)
+                    self.assertEqual(bad_res.status_code, 422, msg=f"bad_body={bad_body!r}")
+
+                sse_task = asyncio.create_task(client.get("/api/events"))
+                while controller.subscribers_count < 1:
+                    await asyncio.sleep(0.01)
+
+                # Turn 1: IDLE chat builds Dota 2 wiki and starts watching Dota 2 via tools.
+                chat_1 = await client.post(
+                    "/api/chat",
+                    json={"text": "帮我建 Dota 2 Wiki 并连上 Dota 2 开始观战", "mode": "agent"},
+                )
+                self.assertEqual(chat_1.status_code, 200)
+                chat_1_json = chat_1.json()
+                self.assertEqual(chat_1_json["origin"], "agent_chat")
+                self.assertEqual(chat_1_json["question_id"], 1)
+                self.assertEqual(chat_1_json["reply_id"], 1)
+                self.assertFalse(chat_1_json["cancelled"])
+                self.assertEqual(
+                    chat_1_json["text"],
+                    "Wiki 建好了，也已经连上 Dota 2 开始观战啦！",
+                )
+                self.assertTrue((temp_root / "games" / "dota-2" / "wiki.md").is_file())
+                self.assertTrue(controller.is_active)
+                # Idle TTS + active session TTS received spoken events.
+                self.assertGreaterEqual(len(created_tts), 1)
+                self.assertTrue(any(consumer.events_seen >= 2 for consumer in created_tts))
+
+                # Simulate game window closing -> controller returns to IDLE, keeping chat_history.
+                created_captures[0].trigger_window_closed()
+                deadline = time.monotonic() + 3.0
+                while controller.is_active and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                await asyncio.sleep(0.05)
+
+                # Turn 2: Post-match IDLE chat sees Turn 1 in pure-text history and keeps non-colliding IDs.
+                chat_2 = await client.post(
+                    "/api/chat",
+                    json={"text": "帮我复盘刚才那局", "mode": "agent"},
+                )
+                self.assertEqual(chat_2.status_code, 200)
+                self.assertEqual(chat_2.json()["question_id"], 2)
+                self.assertGreater(chat_2.json()["reply_id"], 1)
+                self.assertGreaterEqual(len(recorded_agent_requests[1].history), 2)
+
+                # F5 GET /api/session restores continuous chat_history with tool_activities intact.
+                snapshot_after = (await client.get("/api/session")).json()
+                self.assertEqual(snapshot_after["agent_backend"], "langchain")
+                history = snapshot_after["chat_history"]
+                first_assistant = next(
+                    item for item in history if item["item_id"] == "r-1"
+                )
+                self.assertEqual(first_assistant["origin"], "agent_chat")
+                self.assertEqual(len(first_assistant["tool_activities"]), 2)
+                self.assertEqual(
+                    first_assistant["tool_activities"][0]["tool_name"],
+                    "build_or_update_game_wiki",
+                )
+                self.assertEqual(
+                    first_assistant["tool_activities"][0]["status"],
+                    "completed",
+                )
+
+                # POST /api/chat/clear empties controller chat_history cleanly.
+                clear_res = await client.post("/api/chat/clear")
+                self.assertEqual(clear_res.status_code, 200)
+                self.assertEqual(clear_res.json(), {"cleared": True, "chat_history": []})
+                self.assertEqual((await client.get("/api/session")).json()["chat_history"], [])
+
+                await controller.shutdown()
+                sse_response = await asyncio.wait_for(sse_task, timeout=3.0)
+
+            events, _ = _parse_sse_stream(sse_response.text)
+            event_names = [item["event"] for item in events]
+            for required_event in (
+                "snapshot",
+                "user_message",
+                "reply_started",
+                "tool_activity",
+                "reply_delta",
+                "reply_completed",
+            ):
+                self.assertIn(required_event, event_names)
+
+            tool_events = [
+                item["data"]["payload"]
+                for item in events
+                if item["event"] == "tool_activity"
+            ]
+            self.assertEqual(
+                [(t["tool_name"], t["status"]) for t in tool_events],
+                [
+                    ("build_or_update_game_wiki", "started"),
+                    ("build_or_update_game_wiki", "completed"),
+                    ("control_watch_session", "started"),
+                    ("control_watch_session", "completed"),
+                ],
+            )
+
+    async def test_in_game_chat_routing_agent_vs_direct_ask_and_idle_cancel(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            proactive_first_delta = asyncio.Event()
+            proactive_hold = asyncio.Event()
+            idle_agent_first_delta = asyncio.Event()
+            idle_agent_hold = asyncio.Event()
+            recorded_requests: list[AgentRunRequest] = []
+            created_captures: list[FakeCaptureSource] = []
+
+            class _PreemptableWatchEngine(FakeDecisionAndStreamEngine):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self._calls = 0
+
+                async def stream(
+                    self, request: EngineRequest
+                ) -> AsyncIterator[EngineEvent]:
+                    if request.tier == "utility":
+                        async for item in super().stream(request):
+                            yield item
+                        return
+                    self._calls += 1
+                    if self._calls == 1:
+                        yield TextDelta(text="主动解说中")
+                        proactive_first_delta.set()
+                        await proactive_hold.wait()
+                    else:
+                        yield TextDelta(text="直连快答：直接开雾打肉山！")
+                        yield ReplyDone(
+                            result=ReplyResult(
+                                text="直连快答：直接开雾打肉山！",
+                                model="fake-direct-medium",
+                                ttft_s=0.04,
+                                total_s=0.09,
+                                input_tokens=900,
+                                output_tokens=18,
+                                reasoning_tokens=0,
+                            )
+                        )
+
+            def capture_factory(config: CaptureConfig) -> FakeCaptureSource:
+                capture = FakeCaptureSource(config)
+                created_captures.append(capture)
+                return capture
+
+            agent_turn_index = {"count": 0}
+
+            def agent_backend_factory(
+                settings: Settings,
+                *,
+                tools: Sequence[Any] = (),
+                **kwargs: Any,
+            ) -> _ScriptedOuterAgentBackend:
+                del settings, kwargs
+                agent_turn_index["count"] += 1
+                if agent_turn_index["count"] == 1:
+                    # IDLE turn that will be cancelled mid-stream via POST /api/session/cancel.
+                    return _ScriptedOuterAgentBackend(
+                        tools=tools,
+                        recorded_requests=recorded_requests,
+                        reply_chunks=("正在查资料", "后面不会说完"),
+                        first_delta_emitted=idle_agent_first_delta,
+                        block_after_first_delta=idle_agent_hold,
+                    )
+                return _ScriptedOuterAgentBackend(
+                    tools=tools,
+                    recorded_requests=recorded_requests,
+                    reply_chunks=("带图 Agent 分析：你现在优势很大！",),
+                )
+
+            controller = SessionController(
+                settings_loader=_make_test_settings,
+                capture_factory=capture_factory,
+                engine_factory=lambda _: _PreemptableWatchEngine(),
+                agent_backend_factory=agent_backend_factory,
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=application),
+                base_url="http://testserver",
+            ) as client:
+                # 1. IDLE outer agent cancel via POST /api/session/cancel does not pollute history.
+                idle_chat_task = asyncio.create_task(
+                    client.post(
+                        "/api/chat",
+                        json={"text": "帮我写长攻略", "mode": "agent", "speak_tts": False},
+                    )
+                )
+                await asyncio.wait_for(idle_agent_first_delta.wait(), timeout=2.0)
+                cancel_res = await client.post("/api/session/cancel")
+                self.assertEqual(cancel_res.status_code, 200)
+                self.assertTrue(cancel_res.json()["reply_cancelled"])
+                cancelled_chat = await asyncio.wait_for(idle_chat_task, timeout=2.0)
+                self.assertEqual(cancelled_chat.status_code, 200)
+                self.assertTrue(cancelled_chat.json()["cancelled"])
+                self.assertEqual(len(controller._conversation_turns), 0)
+
+                # 2. Start WatchSession; preempt proactive reply with mode="agent" (attaches live frame!).
+                start_res = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "Dota 2",
+                        "interval_seconds": 60.0,
+                        "enable_motion_gate": False,
+                        "enable_tts": False,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(start_res.status_code, 200)
+                await asyncio.wait_for(proactive_first_delta.wait(), timeout=2.0)
+                created_captures[0].push_frame(7)
+
+                in_game_agent = await client.post(
+                    "/api/chat",
+                    json={"text": "结合画面和工具帮我看看团战", "mode": "agent", "speak_tts": False},
+                )
+                self.assertEqual(in_game_agent.status_code, 200)
+                in_game_agent_json = in_game_agent.json()
+                self.assertEqual(in_game_agent_json["origin"], "agent_chat")
+                self.assertEqual(in_game_agent_json["frame_sequence"], 7)
+                self.assertEqual(len(recorded_requests[-1].images), 1)
+                self.assertEqual(recorded_requests[-1].history, ())  # Cancelled IDLE turn never polluted history!
+
+                # 3. In-game mode="medium" routes to low-latency direct WatchSession.ask().
+                created_captures[0].push_frame(8)
+                direct_ask = await client.post(
+                    "/api/chat",
+                    json={"text": "现在能打肉山吗？", "mode": "medium", "speak_tts": False},
+                )
+                self.assertEqual(direct_ask.status_code, 200)
+                direct_json = direct_ask.json()
+                self.assertEqual(direct_json["origin"], "user_ask")
+                self.assertEqual(direct_json["mode"], "medium")
+                self.assertEqual(direct_json["frame_sequence"], 8)
+                self.assertEqual(direct_json["text"], "直连快答：直接开雾打肉山！")
+
+                await controller.shutdown()
 
 
 if __name__ == "__main__":

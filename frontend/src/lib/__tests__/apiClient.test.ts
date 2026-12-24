@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiClientError,
   askQuestion,
+  clearChat,
   DEFAULT_LOCAL_BACKEND_BASE_URL,
   getConfiguredApiBaseUrl,
   isTauriRuntimeWindow,
   resolveApiUrl,
+  sendChat,
   startSession,
 } from "../apiClient";
 
@@ -114,5 +116,65 @@ describe("apiClient", () => {
       expect(clientError.statusCode).toBe(422);
       expect(clientError.detail).toContain("text:");
     }
+  });
+
+  it("posts always-on chat messages to /api/chat and clears history via /api/chat/clear", async () => {
+    const requests: Array<{ url: string; method: string; body: unknown }> = [];
+    const mockFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requests.push({
+          url,
+          method: init?.method ?? "GET",
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        });
+        if (url.endsWith("/api/chat")) {
+          return new Response(
+            JSON.stringify({
+              question_id: 3,
+              reply_id: 4,
+              mode: "agent",
+              origin: "agent_chat",
+              frame_sequence: null,
+              cancelled: false,
+              text: "已整理好 Dota 2 Wiki。",
+              model: "gemini-4-helium",
+              tool_activities: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ cleared: true, chat_history: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const chatResult = await sendChat(
+      { text: "帮我建 Dota 2 Wiki", mode: "agent", speak_tts: true },
+      { apiBaseUrl: "http://127.0.0.1:8000", fetchImplementation: mockFetch },
+    );
+    expect(chatResult.origin).toBe("agent_chat");
+    expect(chatResult.reply_id).toBe(4);
+
+    const clearResult = await clearChat({
+      apiBaseUrl: "http://127.0.0.1:8000",
+      fetchImplementation: mockFetch,
+    });
+    expect(clearResult).toEqual({ cleared: true, chat_history: [] });
+
+    expect(requests).toEqual([
+      {
+        url: "http://127.0.0.1:8000/api/chat",
+        method: "POST",
+        body: { text: "帮我建 Dota 2 Wiki", mode: "agent", speak_tts: true },
+      },
+      {
+        url: "http://127.0.0.1:8000/api/chat/clear",
+        method: "POST",
+        body: undefined,
+      },
+    ]);
   });
 });

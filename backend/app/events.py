@@ -45,6 +45,7 @@ SSEEventType = Literal[
     "tick_skipped",
     "decision",
     "user_message",
+    "tool_activity",
     "reply_started",
     "reply_delta",
     "reply_completed",
@@ -284,6 +285,7 @@ def serialize_session_snapshot(snapshot: SessionSnapshot) -> dict[str, Any]:
         "recent_turns": [serialize_turn(turn) for turn in snapshot.recent_turns],
         "match_state": _sanitize_json_value(snapshot.match_state),
         "context_markdown": snapshot.context_markdown,
+        "bootstrap_completed": bool(snapshot.bootstrap_completed),
     }
 
 
@@ -345,6 +347,76 @@ def build_tts_status_payload(
     }
 
 
+def build_tool_activity_payload(
+    *,
+    reply_id: int,
+    question_id: int | None,
+    call_id: str,
+    tool_name: str,
+    status: Literal["started", "completed", "failed"],
+    arguments_summary: str = "",
+    result_summary: str | None = None,
+    latency_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Build the normalized JSON payload for an outer-agent ``tool_activity`` SSE event."""
+    _validate_int_minimum(reply_id, parameter_name="reply_id", minimum=1)
+    if question_id is not None:
+        _validate_int_minimum(question_id, parameter_name="question_id", minimum=1)
+    if status not in ("started", "completed", "failed"):
+        raise ValueError(
+            f"status must be 'started', 'completed', or 'failed' (got {status!r})."
+        )
+    return {
+        "reply_id": reply_id,
+        "question_id": question_id,
+        "call_id": str(call_id),
+        "tool_name": str(tool_name),
+        "status": status,
+        "arguments_summary": str(arguments_summary),
+        "result_summary": (
+            str(result_summary) if result_summary is not None else None
+        ),
+        "latency_seconds": _round_optional(
+            latency_seconds,
+            3,
+            parameter_name="latency_seconds",
+        ),
+    }
+
+
+def build_outbound_tool_activity_event(
+    *,
+    event_id: int,
+    reply_id: int,
+    question_id: int | None,
+    call_id: str,
+    tool_name: str,
+    status: Literal["started", "completed", "failed"],
+    arguments_summary: str = "",
+    result_summary: str | None = None,
+    latency_seconds: float | None = None,
+    timestamp_epoch: float | None = None,
+) -> OutboundSSEEvent:
+    """Wrap one ``tool_activity`` payload into an immutable ``OutboundSSEEvent``."""
+    return OutboundSSEEvent(
+        event_id=event_id,
+        event_type="tool_activity",
+        timestamp_epoch=(
+            time.time() if timestamp_epoch is None else timestamp_epoch
+        ),
+        payload=build_tool_activity_payload(
+            reply_id=reply_id,
+            question_id=question_id,
+            call_id=call_id,
+            tool_name=tool_name,
+            status=status,
+            arguments_summary=arguments_summary,
+            result_summary=result_summary,
+            latency_seconds=latency_seconds,
+        ),
+    )
+
+
 def build_controller_snapshot_payload(
     *,
     active: bool,
@@ -352,6 +424,7 @@ def build_controller_snapshot_payload(
     session_snapshot: SessionSnapshot | None = None,
     target_label: str | None = None,
     engine_name: str | None = None,
+    agent_backend: str | None = "langchain",
     models: Mapping[str, Any] | None = None,
     dry_run: bool = False,
     session_log_path: Path | str | None = None,
@@ -402,6 +475,7 @@ def build_controller_snapshot_payload(
         "game_slug": resolved_game_slug,
         "pacing_mode": resolved_pacing_mode,
         "engine": engine_name,
+        "agent_backend": agent_backend,
         "models": _sanitize_json_value(dict(models)) if models is not None else {},
         "dry_run": bool(dry_run),
         "session_log_path": (
@@ -483,6 +557,11 @@ def serialize_session_event(
                 ),
                 "input_tokens": event.input_tokens,
                 "output_tokens": event.output_tokens,
+                "match_state": (
+                    _sanitize_json_value(event.match_state)
+                    if event.match_state is not None
+                    else None
+                ),
             },
         )
 
@@ -691,6 +770,8 @@ __all__ = [
     "SSEEventType",
     "build_controller_snapshot_payload",
     "build_outbound_event_from_session_event",
+    "build_outbound_tool_activity_event",
+    "build_tool_activity_payload",
     "build_tts_status_payload",
     "format_sse_event",
     "format_sse_keepalive",

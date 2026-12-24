@@ -1,5 +1,8 @@
 import type {
   CancelResponsePayload,
+  ChatRequestPayload,
+  ChatResponsePayload,
+  ClearChatResponsePayload,
   ControllerSnapshotPayload,
   HealthResponsePayload,
   MuteRequestPayload,
@@ -266,6 +269,29 @@ export function askQuestion(
     "/api/session/ask",
     "POST",
     requestBody,
+    options,
+  );
+}
+
+export function sendChat(
+  requestBody: ChatRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<ChatResponsePayload> {
+  return requestJson<ChatResponsePayload>(
+    "/api/chat",
+    "POST",
+    requestBody,
+    options,
+  );
+}
+
+export function clearChat(
+  options?: ApiRequestOptions,
+): Promise<ClearChatResponsePayload> {
+  return requestJson<ClearChatResponsePayload>(
+    "/api/chat/clear",
+    "POST",
+    undefined,
     options,
   );
 }

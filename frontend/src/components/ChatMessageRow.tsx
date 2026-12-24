@@ -1,11 +1,12 @@
+import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { m } from "motion/react";
 import { Streamdown } from "streamdown/core";
 import { cn } from "../lib/cn";
 import type { ChatMessageItem } from "../lib/sessionReducer";
 import type {
-  AskTier,
   DecisionEventPayload,
   EngineTier,
+  ToolActivityItem,
 } from "../types/events";
 import { Badge } from "./ui/badge";
 
@@ -15,11 +16,23 @@ export interface ChatMessageRowProps {
   matchingDecision?: DecisionEventPayload | null;
 }
 
-const TIER_SHORT_LABELS: Record<AskTier | EngineTier, string> = {
+const TIER_SHORT_LABELS: Record<EngineTier, string> = {
   fast: "快答",
   medium: "战术",
   strong: "教练",
   utility: "笔记",
+  agent: "Agent",
+};
+
+const TOOL_DISPLAY_LABELS: Record<string, string> = {
+  web_search_game_info: "联网检索游戏资料",
+  build_or_update_game_wiki: "构建/更新游戏 Wiki",
+  read_game_knowledge: "读取本地档案与复盘日志",
+  get_watch_status_and_state: "读取当前观战与局势状态",
+  inspect_live_game_media: "查看实时画面/回放片段",
+  bootstrap_match_roster_and_state: "开局阵容与身份建档",
+  calibrate_game_hud_ocr: "校准 HUD 本地 OCR",
+  control_watch_session: "控制观战会话",
 };
 
 function formatClock(timestampIso: string | null, timestampEpoch: number): string {
@@ -37,6 +50,72 @@ function formatClock(timestampIso: string | null, timestampEpoch: number): strin
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+function renderToolActivityPill(
+  activity: ToolActivityItem,
+  showTelemetry: boolean,
+) {
+  const displayLabel =
+    TOOL_DISPLAY_LABELS[activity.tool_name] ?? activity.tool_name;
+  const summaryText =
+    activity.status === "started"
+      ? activity.arguments_summary
+      : activity.result_summary || activity.arguments_summary;
+
+  return (
+    <div
+      key={activity.call_id}
+      title={`${activity.tool_name}${summaryText ? ` · ${summaryText}` : ""}`}
+      className={cn(
+        "flex items-start justify-between gap-2 rounded-md border px-2 py-1.5 text-xs",
+        activity.status === "failed"
+          ? "border-destructive/40 bg-destructive/10 text-destructive"
+          : "border-border/75 bg-card/65 text-foreground/90",
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-1.5">
+        {activity.status === "started" ? (
+          <Loader2
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+            aria-hidden="true"
+          />
+        ) : activity.status === "failed" ? (
+          <AlertCircle
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive"
+            aria-hidden="true"
+          />
+        ) : (
+          <CheckCircle2
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success"
+            aria-hidden="true"
+          />
+        )}
+
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium leading-snug">{displayLabel}</span>
+            {showTelemetry && TOOL_DISPLAY_LABELS[activity.tool_name] ? (
+              <span className="font-mono text-[10.5px] text-muted-foreground">
+                {activity.tool_name}
+              </span>
+            ) : null}
+          </div>
+          {summaryText ? (
+            <p className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug text-muted-foreground">
+              {summaryText}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      {showTelemetry && activity.latency_seconds !== null ? (
+        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
+          {activity.latency_seconds.toFixed(2)}s
+        </span>
+      ) : null}
+    </div>
+  );
 }
 
 export function ChatMessageRow({
@@ -61,7 +140,7 @@ export function ChatMessageRow({
               <Badge variant="muted" className="font-mono text-[10px]">
                 {TIER_SHORT_LABELS[item.tier]}
               </Badge>
-              {item.frameSequence !== null ? (
+              {item.frameSequence !== null && item.frameSequence > 0 ? (
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                   #{item.frameSequence}
                 </span>
@@ -83,10 +162,15 @@ export function ChatMessageRow({
   }
 
   let roleLabel = "陪玩";
-  let roleVariant: "companion" | "tactical" | "coach" | "ask" = "companion";
+  let roleVariant: "companion" | "tactical" | "coach" | "ask" | "agent" =
+    "companion";
   let leftAccentClass = "border-amber-400/50";
 
-  if (item.origin === "user_ask") {
+  if (item.origin === "agent_chat") {
+    roleLabel = "助手";
+    roleVariant = "agent";
+    leftAccentClass = "border-emerald-400/65";
+  } else if (item.origin === "user_ask") {
     roleLabel = "问答";
     roleVariant = "ask";
     leftAccentClass = "border-primary/80";
@@ -103,6 +187,7 @@ export function ChatMessageRow({
   const isStreaming = item.status === "streaming";
   const isCancelled = item.status === "cancelled";
   const hasVisibleText = item.text.trim().length > 0;
+  const hasToolActivities = item.toolActivities.length > 0;
 
   return (
     <m.article
@@ -115,7 +200,7 @@ export function ChatMessageRow({
         <div className="flex select-none flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant={roleVariant}>{roleLabel}</Badge>
-            {item.origin === "user_ask" ? (
+            {item.origin === "user_ask" || item.origin === "agent_chat" ? (
               <Badge variant="muted" className="font-mono text-[10px]">
                 {TIER_SHORT_LABELS[item.tier]}
               </Badge>
@@ -135,11 +220,20 @@ export function ChatMessageRow({
           ) : null}
         </div>
 
+        {/* Intentionally omit aria-live on streaming tool pills to avoid screen-reader churn. */}
+        {hasToolActivities ? (
+          <div className="mt-2 space-y-1.5" aria-label="工具调用过程">
+            {item.toolActivities.map((activity) =>
+              renderToolActivityPill(activity, showTelemetry),
+            )}
+          </div>
+        ) : null}
+
         {isCancelled && !hasVisibleText ? (
           <p className="mt-1.5 text-xs italic text-muted-foreground">
             [开口前已打断]
           </p>
-        ) : (
+        ) : isStreaming && !hasVisibleText && hasToolActivities ? null : (
           <div
             className={cn(
               "prose-chat mt-1.5 text-[13.5px] text-foreground",

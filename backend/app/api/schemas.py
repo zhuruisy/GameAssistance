@@ -111,7 +111,41 @@ class SessionAskRequest(BaseModel):
         return stripped
 
 
+ChatMode = Literal["fast", "medium", "strong", "agent"]
+
+
+class ChatRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/chat`` (always-on IDLE & in-game chat)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    mode: ChatMode = "agent"
+    game_name: str | None = None
+    speak_tts: bool = True
+
+    @field_validator("text")
+    @classmethod
+    def _validate_chat_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("text must not be empty.")
+        if len(stripped) > 1000:
+            raise ValueError("text must be at most 1000 characters.")
+        return stripped
+
+    @field_validator("game_name")
+    @classmethod
+    def _normalize_game_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
 __all__ = [
+    "ChatMode",
+    "ChatRequest",
     "MuteRequest",
     "SessionAskRequest",
     "SessionStartRequest",

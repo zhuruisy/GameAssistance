@@ -113,9 +113,40 @@ describe("useWatchSession", () => {
     expect(calculateReconnectDelayMilliseconds(8)).toBe(10000);
   });
 
-  it("registers all 12 named SSE listeners, streams preemptive user_ask, survives window_closed -> Session #2, and backs off on reconnect", async () => {
+  it("registers all 13 named SSE listeners, streams tool_activity & preemptive user_ask, keeps history across window_closed -> Session #2, exposes sendChat/clearChat, and backs off on reconnect", async () => {
     vi.useFakeTimers();
     const createdSources: MockEventSource[] = [];
+    const fetchCalls: Array<{ url: string; body: unknown }> = [];
+    const mockFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        fetchCalls.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        });
+        if (url.endsWith("/api/chat")) {
+          return new Response(
+            JSON.stringify({
+              question_id: 2,
+              reply_id: 3,
+              mode: "agent",
+              origin: "agent_chat",
+              frame_sequence: null,
+              cancelled: false,
+              text: "收到。",
+              model: "gemini-4-helium",
+              tool_activities: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ cleared: true, chat_history: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
     const eventSourceFactory = (url: string): EventSourceLike => {
       const source = new MockEventSource(url);
       createdSources.push(source);
@@ -126,6 +157,7 @@ describe("useWatchSession", () => {
       useWatchSession({
         apiBaseUrl: "http://127.0.0.1:8000",
         eventSourceFactory,
+        fetchImplementation: mockFetch,
         initialReconnectDelayMilliseconds: 1000,
         maxReconnectDelayMilliseconds: 10000,
       }),
@@ -136,7 +168,8 @@ describe("useWatchSession", () => {
     expect(firstSource.url).toBe("http://127.0.0.1:8000/api/events");
     expect(result.current.state.connectionState).toBe("connecting");
 
-    // Verify all 12 named SSE event listeners were registered explicitly.
+    // Verify all 13 named SSE event listeners (including tool_activity) were registered explicitly.
+    expect(ALL_SSE_EVENT_TYPES).toHaveLength(13);
     for (const eventType of ALL_SSE_EVENT_TYPES) {
       expect(firstSource.listeners.has(eventType as SSEEventType)).toBe(true);
     }
@@ -304,6 +337,21 @@ describe("useWatchSession", () => {
       });
     });
     expect(result.current.state.active).toBe(true);
+    expect(result.current.state.chatMessages).toHaveLength(3);
+
+    // sendChat & clearChat actions work directly against /api/chat and /api/chat/clear.
+    await act(async () => {
+      await result.current.actions.sendChat({ text: "复盘一下刚才那波", mode: "agent" });
+    });
+    expect(fetchCalls[0]).toEqual({
+      url: "http://127.0.0.1:8000/api/chat",
+      body: { text: "复盘一下刚才那波", mode: "agent" },
+    });
+
+    await act(async () => {
+      await result.current.actions.clearChat();
+    });
+    expect(fetchCalls[1].url).toBe("http://127.0.0.1:8000/api/chat/clear");
     expect(result.current.state.chatMessages).toHaveLength(0);
 
     // Simulate backend restart -> exponential backoff 1000ms -> 2000ms -> reconnect succeeds.

@@ -123,6 +123,8 @@ class WatchSession:
         owns_engine: bool = False,
         monotonic_clock: Callable[[], float] = time.monotonic,
         ocr_callable: OcrCallable | None = None,
+        reply_id_allocator: Callable[[], int] | None = None,
+        question_id_allocator: Callable[[], int] | None = None,
     ) -> None:
         self._capture_source = capture_source
         self._model_engine = model_engine
@@ -131,6 +133,8 @@ class WatchSession:
         self._owns_engine = owns_engine
         self._monotonic_clock = monotonic_clock
         self._ocr_callable = ocr_callable
+        self._reply_id_allocator = reply_id_allocator
+        self._question_id_allocator = question_id_allocator
 
         self._profile = load_game_profile(
             self._config.game_name,
@@ -157,6 +161,7 @@ class WatchSession:
         self._next_reply_id = 1
         self._next_question_id = 1
         self._pending_user_asks = 0
+        self._external_turns_active = 0
         self._reply_turn_lock = asyncio.Lock()
         self._cancelled_reply_ids: set[int] = set()
         self._active_state_task: asyncio.Task[ReplyResult] | None = None
@@ -210,6 +215,57 @@ class WatchSession:
     def status(self) -> SessionStatus:
         """Current lifecycle status of the session."""
         return self._status
+
+    @property
+    def capture_source(self) -> CaptureSource:
+        """Underlying continuous capture source owned or borrowed by this session."""
+        return self._capture_source
+
+    @property
+    def model_engine(self) -> Engine:
+        """Underlying vision/decision engine used by this session."""
+        return self._model_engine
+
+    @property
+    def has_priority_turn_active(self) -> bool:
+        """Return ``True`` while a direct user ask or outer agent turn has priority."""
+        return self._pending_user_asks > 0 or self._external_turns_active > 0
+
+    def begin_external_turn(self) -> None:
+        """Suppress background heartbeat replies while an outer agent turn is active."""
+        self._external_turns_active += 1
+
+    def end_external_turn(self) -> None:
+        """Release one outer-agent priority turn without blocking."""
+        if self._external_turns_active > 0:
+            self._external_turns_active -= 1
+
+    def append_external_turn_pair(
+        self,
+        user_text: str,
+        assistant_text: str,
+    ) -> None:
+        """Record a completed outer-agent Q&A pair in ``_recent_turns`` for shared context."""
+        cleaned_user = user_text.strip()
+        cleaned_assistant = assistant_text.strip()
+        if cleaned_user:
+            self._recent_turns.append(Turn(role="user", text=cleaned_user))
+        if cleaned_assistant:
+            self._recent_turns.append(Turn(role="assistant", text=cleaned_assistant))
+
+    def _allocate_reply_id(self) -> int:
+        if self._reply_id_allocator is not None:
+            return self._reply_id_allocator()
+        allocated = self._next_reply_id
+        self._next_reply_id += 1
+        return allocated
+
+    def _allocate_question_id(self) -> int:
+        if self._question_id_allocator is not None:
+            return self._question_id_allocator()
+        allocated = self._next_question_id
+        self._next_question_id += 1
+        return allocated
 
     def _rebuild_hud_ocr_runtime(self) -> None:
         """Initialize or clear ``HudOcrRuntime`` according to ``_profile.hud_regions``."""
@@ -471,10 +527,8 @@ class WatchSession:
                 ):
                     raise RuntimeError("WatchSession is not active.")
 
-                question_id = self._next_question_id
-                self._next_question_id += 1
-                reply_id = self._next_reply_id
-                self._next_reply_id += 1
+                question_id = self._allocate_question_id()
+                reply_id = self._allocate_reply_id()
 
                 self._emit(
                     UserQuestionEvent(
@@ -727,8 +781,7 @@ class WatchSession:
             return None, False
 
         if reply_id is None:
-            reply_id = self._next_reply_id
-            self._next_reply_id += 1
+            reply_id = self._allocate_reply_id()
         reply_task = asyncio.create_task(
             self._consume_reply_stream(
                 reply_id=reply_id,
@@ -1373,7 +1426,7 @@ class WatchSession:
         if not self._check_capture_alive():
             return False
 
-        if self._pending_user_asks > 0:
+        if self.has_priority_turn_active:
             return self._check_capture_alive() and not self._stop_signal.is_set()
 
         try:
@@ -1446,7 +1499,7 @@ class WatchSession:
                 readings=ocr_readings,
             )
 
-        if self._pending_user_asks > 0:
+        if self.has_priority_turn_active:
             return self._check_capture_alive() and not self._stop_signal.is_set()
 
         decision_monotonic = self._monotonic_clock()
@@ -1460,7 +1513,7 @@ class WatchSession:
             return False
         if evaluated is None:
             return self._check_capture_alive()
-        if self._pending_user_asks > 0:
+        if self.has_priority_turn_active:
             return self._check_capture_alive() and not self._stop_signal.is_set()
         outcome, route_resolution = evaluated
 
@@ -1469,13 +1522,13 @@ class WatchSession:
         effective_route = route_resolution.effective_route
         if (
             effective_route is not ModelRoute.NONE_SILENT
-            and self._pending_user_asks == 0
+            and not self.has_priority_turn_active
             and not self._stop_signal.is_set()
             and self._not_paused_signal.is_set()
         ):
             async with self._reply_turn_lock:
                 if (
-                    self._pending_user_asks == 0
+                    not self.has_priority_turn_active
                     and not self._stop_signal.is_set()
                     and self._not_paused_signal.is_set()
                 ):
@@ -1528,7 +1581,7 @@ class WatchSession:
             return False
 
         if (
-            self._pending_user_asks == 0
+            not self.has_priority_turn_active
             and not reply_was_cancelled
             and self._should_auto_bootstrap(
                 outcome, now_monotonic=self._monotonic_clock()
@@ -1543,7 +1596,7 @@ class WatchSession:
                 return False
 
         if (
-            self._pending_user_asks == 0
+            not self.has_priority_turn_active
             and not reply_was_cancelled
             and not reply_failed
             and self._should_update_notes(

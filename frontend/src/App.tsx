@@ -33,6 +33,26 @@ export function App({ sessionOptions }: AppProps) {
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
 
+  const hasChatMessages = state.chatMessages.length > 0;
+  const [isConnectCardOpen, setIsConnectCardOpen] = useState(!hasChatMessages);
+  const previousHasChatMessagesReference = useRef(hasChatMessages);
+  const previousActiveReference = useRef(state.active);
+
+  useEffect(() => {
+    const hadMessages = previousHasChatMessagesReference.current;
+    const wasActive = previousActiveReference.current;
+    previousHasChatMessagesReference.current = hasChatMessages;
+    previousActiveReference.current = state.active;
+
+    if (!hadMessages && hasChatMessages) {
+      setIsConnectCardOpen(false);
+    } else if (hadMessages && !hasChatMessages) {
+      setIsConnectCardOpen(true);
+    } else if (wasActive && !state.active) {
+      setIsConnectCardOpen(!hasChatMessages);
+    }
+  }, [hasChatMessages, state.active]);
+
   useEffect(() => {
     if (!isDesktopShell) {
       return;
@@ -141,6 +161,17 @@ export function App({ sessionOptions }: AppProps) {
     }
   };
 
+  const handleClearChat = async (): Promise<void> => {
+    setIsControlBusy(true);
+    try {
+      await actions.clearChat();
+    } catch {
+      // Handled gracefully by SSE state.
+    } finally {
+      setIsControlBusy(false);
+    }
+  };
+
   const shouldShowMatchStateDrawer =
     state.active ||
     state.notesMarkdown.trim().length > 0 ||
@@ -166,8 +197,12 @@ export function App({ sessionOptions }: AppProps) {
             showAlwaysOnTopToggle={isDesktopShell}
             isAlwaysOnTop={isAlwaysOnTop}
             isAlwaysOnTopBusy={isAlwaysOnTopBusy}
+            canClearChat={
+              hasChatMessages && state.connectionState === "connected"
+            }
             onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
             onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+            onClearChat={() => void handleClearChat()}
             onToggleMute={() => void handleToggleMute()}
             onPauseOrResume={() => void handlePauseOrResume()}
             onStop={() => void handleStop()}
@@ -269,28 +304,30 @@ export function App({ sessionOptions }: AppProps) {
           ) : null}
 
           <main className="flex min-h-0 flex-1 flex-col">
-            {state.active ? (
-              <ChatFeed
-                messages={state.chatMessages}
-                showTelemetry={showTelemetry}
-                lastDecision={state.lastDecision}
-                isPaused={state.status === "paused"}
+            {!state.active ? (
+              <ConnectWindowCard
+                connectionState={state.connectionState}
+                open={isConnectCardOpen}
+                onOpenChange={setIsConnectCardOpen}
+                onStartSession={actions.startSession}
               />
-            ) : (
-              <div className="flex-1 overflow-y-auto">
-                <ConnectWindowCard
-                  connectionState={state.connectionState}
-                  onStartSession={actions.startSession}
-                />
-              </div>
-            )}
+            ) : null}
+
+            <ChatFeed
+              active={state.active}
+              messages={state.chatMessages}
+              showTelemetry={showTelemetry}
+              lastDecision={state.lastDecision}
+              isPaused={state.status === "paused"}
+            />
           </main>
 
           <QuestionComposer
+            connectionState={state.connectionState}
             active={state.active}
             isReplyStreaming={state.isReplyStreaming}
             isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
-            onAsk={actions.askQuestion}
+            onSendChat={actions.sendChat}
             onCancel={actions.cancelReply}
           />
         </div>

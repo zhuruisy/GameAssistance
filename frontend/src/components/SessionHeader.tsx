@@ -5,6 +5,7 @@ import {
   PinOff,
   Play,
   Square,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -33,8 +34,10 @@ export interface SessionHeaderProps {
   showAlwaysOnTopToggle?: boolean;
   isAlwaysOnTop?: boolean;
   isAlwaysOnTopBusy?: boolean;
+  canClearChat?: boolean;
   onToggleTelemetry: () => void;
   onToggleAlwaysOnTop?: () => void;
+  onClearChat?: () => void;
   onToggleMute: () => void;
   onPauseOrResume: () => void;
   onStop: () => void;
@@ -47,7 +50,7 @@ const PACING_LABELS: Record<PacingMode, string> = {
 };
 
 const TTS_DISABLED_REASONS: Record<string, string> = {
-  idle: "尚未开始观战",
+  idle: "语音待命（发送消息或开始观战时自动按需唤醒）",
   dry_run: "Dry-run 模式下未启用语音",
   disabled_by_request: "本次会话已手动关闭语音",
   missing_api_key: "未配置 OPENROUTER_API_KEY，已降级为纯文字",
@@ -114,8 +117,10 @@ export function SessionHeader({
   showAlwaysOnTopToggle = false,
   isAlwaysOnTop = false,
   isAlwaysOnTopBusy = false,
+  canClearChat = false,
   onToggleTelemetry,
   onToggleAlwaysOnTop,
+  onClearChat,
   onToggleMute,
   onPauseOrResume,
   onStop,
@@ -195,6 +200,21 @@ export function SessionHeader({
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden @[440px]:inline">遥测</span>
           </Button>
+
+          {canClearChat && onClearChat ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="清空对话"
+              title="清空当前对话历史"
+              disabled={isControlBusy}
+              onClick={onClearChat}
+              className="h-8 min-w-8 px-2 text-muted-foreground hover:text-foreground"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden @[440px]:inline">清空</span>
+            </Button>
+          ) : null}
 
           <Button
             variant={tts.muted ? "dangerSoft" : "ghost"}

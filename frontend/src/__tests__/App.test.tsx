@@ -216,7 +216,7 @@ describe("App interactive workflow", () => {
     window.localStorage.clear();
   });
 
-  it("renders ConnectWindowCard when idle, persists recent windows in localStorage, switches pacing pills in one click, and starts session", async () => {
+  it("renders collapsible ConnectWindowCard and enabled IDLE Agent composer, persists recent windows in localStorage, and starts session", async () => {
     window.localStorage.setItem(
       RECENT_WINDOWS_STORAGE_KEY,
       JSON.stringify(["The Bazaar"]),
@@ -264,12 +264,22 @@ describe("App interactive workflow", () => {
       });
     });
 
+    // ConnectWindowCard starts expanded when there are no chat messages yet.
+    const connectTrigger = screen.getByRole("button", {
+      name: /连接游戏窗口开始观战/,
+    });
+    expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
+
     // Recent window chip loaded from localStorage.
     expect(screen.getByRole("button", { name: "The Bazaar" })).toBeInTheDocument();
 
-    // Composer is disabled with friendly helper when idle.
-    const composerTextarea = screen.getByLabelText("向陪玩助手看图提问");
-    expect(composerTextarea).toBeDisabled();
+    // Composer is enabled in IDLE (locked to Agent mode; direct vision tiers disabled).
+    const composerTextarea = screen.getByLabelText("向游戏陪玩助手发送消息");
+    expect(composerTextarea).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Agent/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /快答/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /战术/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /教练/ })).toBeDisabled();
 
     // Enter a new window title and switch pacing to "快节奏" in one click.
     const windowInput = screen.getByLabelText("游戏窗口标题关键字");
@@ -302,7 +312,7 @@ describe("App interactive workflow", () => {
     expect(storedRecent).toEqual(["Dota 2", "The Bazaar"]);
   });
 
-  it("enforces Chinese IME triple guards on Enter, submits with selected Ask Tier pill without cancelling on typing, and cancels via button & Escape", async () => {
+  it("enforces Chinese IME triple guards on Enter, submits via /api/chat with 4 in-game mode pills, and cancels via button & Escape", async () => {
     const sources: TestEventSource[] = [];
     const fetchCalls: Array<{ url: string; body: unknown }> = [];
     const mockFetch = vi.fn(
@@ -310,16 +320,18 @@ describe("App interactive workflow", () => {
         const url = String(input);
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         fetchCalls.push({ url, body });
-        if (url.endsWith("/api/session/ask")) {
+        if (url.endsWith("/api/chat")) {
           return new Response(
             JSON.stringify({
               question_id: 1,
               reply_id: 3,
+              mode: (body as { mode?: string } | undefined)?.mode ?? "strong",
+              origin: "user_ask",
               frame_sequence: 142,
-              tier: "strong",
               cancelled: false,
               text: "先出 BKB 最稳。",
               model: "gemini-4-neon",
+              tool_activities: [],
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
@@ -359,8 +371,14 @@ describe("App interactive workflow", () => {
       });
     });
 
-    const textarea = screen.getByLabelText("向陪玩助手看图提问");
+    const textarea = screen.getByLabelText("向游戏陪玩助手发送消息");
     expect(textarea).toBeEnabled();
+
+    // All 4 in-game pills are enabled when active.
+    expect(screen.getByRole("radio", { name: /快答/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /战术/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /教练/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Agent/ })).toBeEnabled();
 
     // Typing never calls /api/session/cancel.
     fireEvent.change(textarea, { target: { value: "先出BKB还是林肯？" } });
@@ -408,7 +426,7 @@ describe("App interactive workflow", () => {
     });
     expect(fetchCalls).toHaveLength(0);
 
-    // Switch Ask Tier to "教练 Neon" ("strong") in one click, then press clean Enter (> 50ms later).
+    // Switch mode to "教练 Neon" ("strong") in one click, then press clean Enter (> 50ms later).
     fireEvent.click(screen.getByRole("radio", { name: /教练/ }));
     const cleanEnter = new KeyboardEvent("keydown", {
       key: "Enter",
@@ -424,16 +442,28 @@ describe("App interactive workflow", () => {
       expect(fetchCalls).toHaveLength(1);
     });
     expect(fetchCalls[0]).toEqual({
-      url: "/api/session/ask",
-      body: { text: "先出BKB还是林肯？", tier: "strong" },
+      url: "/api/chat",
+      body: { text: "先出BKB还是林肯？", mode: "strong" },
+    });
+
+    // Switch to "Agent 工具" in-game and submit.
+    fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
+    fireEvent.change(textarea, { target: { value: "帮我锁一下开局阵容" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => {
+      expect(fetchCalls).toHaveLength(2);
+    });
+    expect(fetchCalls[1]).toEqual({
+      url: "/api/chat",
+      body: { text: "帮我锁一下开局阵容", mode: "agent" },
     });
 
     // Click "■ 闭嘴" button -> triggers POST /api/session/cancel.
     fireEvent.click(screen.getByRole("button", { name: /闭嘴/ }));
     await waitFor(() => {
-      expect(fetchCalls).toHaveLength(2);
+      expect(fetchCalls).toHaveLength(3);
     });
-    expect(fetchCalls[1].url).toBe("/api/session/cancel");
+    expect(fetchCalls[2].url).toBe("/api/session/cancel");
 
     // Window-level Escape shortcut -> triggers POST /api/session/cancel.
     const escapeEvent = new KeyboardEvent("keydown", {
@@ -444,9 +474,9 @@ describe("App interactive workflow", () => {
       window.dispatchEvent(escapeEvent);
     });
     await waitFor(() => {
-      expect(fetchCalls).toHaveLength(3);
+      expect(fetchCalls).toHaveLength(4);
     });
-    expect(fetchCalls[2].url).toBe("/api/session/cancel");
+    expect(fetchCalls[3].url).toBe("/api/session/cancel");
 
     // Escape during IME composition is ignored.
     const composingEscape = new KeyboardEvent("keydown", {
@@ -457,7 +487,7 @@ describe("App interactive workflow", () => {
     act(() => {
       window.dispatchEvent(composingEscape);
     });
-    expect(fetchCalls).toHaveLength(3);
+    expect(fetchCalls).toHaveLength(4);
   });
 
   it("toggles MatchStateDrawer via Radix Collapsible and SessionHeader aria-pressed Telemetry & Mute buttons", async () => {
@@ -532,5 +562,290 @@ describe("App interactive workflow", () => {
     await waitFor(() => {
       expect(muteButton).toHaveAttribute("aria-pressed", "true");
     });
+  });
+
+  it("auto-collapses ConnectWindowCard on IDLE chat, renders live tool_activity pills, supports IDLE cancel & clearChat, and highlights bootstrap/OCR fields in MatchStateDrawer", async () => {
+    const sources: TestEventSource[] = [];
+    const fetchCalls: Array<{ url: string; body: unknown }> = [];
+    const mockFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        fetchCalls.push({ url, body });
+        if (url.endsWith("/api/chat")) {
+          return new Response(
+            JSON.stringify({
+              question_id: 1,
+              reply_id: 1,
+              mode: "agent",
+              origin: "agent_chat",
+              frame_sequence: null,
+              cancelled: false,
+              text: "已帮你联网整理好 Dota 2 Wiki！",
+              model: "gemini-4-helium",
+              tool_activities: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/session/cancel")) {
+          return new Response(
+            JSON.stringify({ reply_cancelled: true, tts_interrupted: false }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/chat/clear")) {
+          return new Response(
+            JSON.stringify({ cleared: true, chat_history: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 200 });
+      },
+    ) as unknown as typeof fetch;
+
+    render(
+      <App
+        sessionOptions={{
+          apiBaseUrl: "",
+          eventSourceFactory: (url) => {
+            const source = new TestEventSource(url);
+            sources.push(source);
+            return source;
+          },
+          fetchImplementation: mockFetch,
+        }}
+      />,
+    );
+
+    act(() => {
+      sources[0].emitOpen();
+      sources[0].emitNamedEvent({
+        event_id: 1,
+        event_type: "snapshot",
+        timestamp_epoch: 1000,
+        timestamp_iso: null,
+        payload: makeSnapshot({ agent_backend: "langchain" }),
+      });
+    });
+
+    const connectTrigger = screen.getByRole("button", {
+      name: /连接游戏窗口开始观战/,
+    });
+    expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
+
+    // Send IDLE chat message -> posts to /api/chat with mode="agent".
+    const textarea = screen.getByLabelText("向游戏陪玩助手发送消息");
+    fireEvent.change(textarea, {
+      target: { value: "帮我联网建一个 Dota 2 wiki" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+
+    await waitFor(() => {
+      expect(fetchCalls).toHaveLength(1);
+    });
+    expect(fetchCalls[0]).toEqual({
+      url: "/api/chat",
+      body: { text: "帮我联网建一个 Dota 2 wiki", mode: "agent" },
+    });
+
+    // Stream user_message + reply_started + tool_activity(started -> completed) + reply_completed.
+    act(() => {
+      sources[0].emitNamedEvent({
+        event_id: 2,
+        event_type: "user_message",
+        timestamp_epoch: 1001,
+        timestamp_iso: null,
+        payload: {
+          question_id: 1,
+          text: "帮我联网建一个 Dota 2 wiki",
+          tier: "agent",
+          frame_sequence: null,
+        },
+      });
+      sources[0].emitNamedEvent({
+        event_id: 3,
+        event_type: "reply_started",
+        timestamp_epoch: 1001.1,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 1,
+          origin: "agent_chat",
+          question_id: 1,
+          route: "tactical_advice",
+          tier: "agent",
+          frame_sequence: 0,
+          scene_age_at_start_seconds: null,
+          media_count: 0,
+          used_video_escalation: false,
+        },
+      });
+      sources[0].emitNamedEvent({
+        event_id: 4,
+        event_type: "tool_activity",
+        timestamp_epoch: 1001.2,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 1,
+          question_id: 1,
+          call_id: "call-wiki-1",
+          tool_name: "build_or_update_game_wiki",
+          status: "started",
+          arguments_summary: "game_name=Dota 2",
+          result_summary: null,
+          latency_seconds: null,
+        },
+      });
+    });
+
+    // ConnectWindowCard auto-collapsed to 1-line bar as soon as first message arrived!
+    expect(connectTrigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("构建/更新游戏 Wiki")).toBeInTheDocument();
+    expect(screen.getByText("game_name=Dota 2")).toBeInTheDocument();
+
+    // Can still manually expand/collapse the connect bar in 1 click.
+    fireEvent.click(connectTrigger);
+    expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(connectTrigger);
+    expect(connectTrigger).toHaveAttribute("aria-expanded", "false");
+
+    // Complete tool & reply, plus stream bootstrap/ocr match_state.
+    act(() => {
+      sources[0].emitNamedEvent({
+        event_id: 5,
+        event_type: "tool_activity",
+        timestamp_epoch: 1002.6,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 1,
+          question_id: 1,
+          call_id: "call-wiki-1",
+          tool_name: "build_or_update_game_wiki",
+          status: "completed",
+          arguments_summary: "game_name=Dota 2",
+          result_summary: "已写入 games/dota-2/wiki.md",
+          latency_seconds: 1.42,
+        },
+      });
+      sources[0].emitNamedEvent({
+        event_id: 6,
+        event_type: "reply_completed",
+        timestamp_epoch: 1003.0,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 1,
+          origin: "agent_chat",
+          question_id: 1,
+          route: "tactical_advice",
+          tier: "agent",
+          frame_sequence: 0,
+          model: "gemini-4-helium",
+          text: "已帮你联网整理好 Dota 2 Wiki！",
+          media_count: 0,
+          used_video_escalation: false,
+          llm_ttft_seconds: 0.3,
+          llm_total_seconds: 1.9,
+          scene_age_at_start_seconds: null,
+          scene_to_first_text_seconds: null,
+          scene_to_done_seconds: null,
+          context_notes_markdown: "",
+          tokens: {
+            input_tokens: 300,
+            output_tokens: 20,
+            reasoning_tokens: 0,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            image_tokens: 0,
+          },
+        },
+      });
+      sources[0].emitNamedEvent({
+        event_id: 7,
+        event_type: "state_updated",
+        timestamp_epoch: 1004.0,
+        timestamp_iso: null,
+        payload: {
+          frame_sequence: 20,
+          notes_markdown: "- 阵容已锁定",
+          markdown_path: "games/dota-2/current_state.md",
+          latency_seconds: 1.1,
+          input_tokens: 500,
+          output_tokens: 30,
+          match_state: {
+            game_slug: "dota-2",
+            max_notes_chars: 260,
+            structured_fields: {
+              allied_heroes: {
+                value: ["风暴之灵", "水晶室女"],
+                label: "我方阵容",
+                source: "bootstrap",
+                priority: 4,
+                frame_sequence: 20,
+                confidence: 0.99,
+                updated_at_epoch: 1004,
+                updated_at_iso: null,
+                age_seconds: 0,
+                has_previous_value: false,
+                previous_value: null,
+              },
+              gold: {
+                value: 2450,
+                label: "当前金钱",
+                source: "ocr",
+                priority: 3,
+                frame_sequence: 20,
+                confidence: 0.98,
+                updated_at_epoch: 1004,
+                updated_at_iso: null,
+                age_seconds: 0,
+                has_previous_value: false,
+                previous_value: null,
+              },
+            },
+            notes: {
+              markdown: "- 阵容已锁定",
+              frame_sequence: 20,
+              updated_at_epoch: 1004,
+              updated_at_iso: null,
+              age_seconds: 0,
+            },
+          },
+        },
+      });
+    });
+
+    expect(screen.getByText("已写入 games/dota-2/wiki.md")).toBeInTheDocument();
+    expect(screen.getByText("已帮你联网整理好 Dota 2 Wiki！")).toBeInTheDocument();
+
+    // Turning on telemetry reveals raw tool name and latency.
+    fireEvent.click(screen.getByRole("button", { name: "显示遥测信息" }));
+    expect(screen.getByText("build_or_update_game_wiki")).toBeInTheDocument();
+    expect(screen.getByText("1.42s")).toBeInTheDocument();
+
+    // Expand MatchStateDrawer to verify bootstrap array formatting & OCR source pills.
+    fireEvent.click(screen.getByRole("button", { name: /局势记忆/ }));
+    expect(screen.getByText("风暴之灵 / 水晶室女")).toBeInTheDocument();
+    expect(screen.getByText("[阵容锚点]")).toBeInTheDocument();
+    expect(screen.getByText("2450")).toBeInTheDocument();
+    expect(screen.getByText("[OCR]")).toBeInTheDocument();
+
+    // Escape in IDLE triggers POST /api/session/cancel.
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    await waitFor(() => {
+      expect(fetchCalls).toHaveLength(2);
+    });
+    expect(fetchCalls[1].url).toBe("/api/session/cancel");
+
+    // Clicking "清空对话" calls POST /api/chat/clear and re-expands ConnectWindowCard.
+    fireEvent.click(screen.getByRole("button", { name: "清空对话" }));
+    await waitFor(() => {
+      expect(fetchCalls).toHaveLength(3);
+      expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
+    });
+    expect(fetchCalls[2].url).toBe("/api/chat/clear");
   });
 });

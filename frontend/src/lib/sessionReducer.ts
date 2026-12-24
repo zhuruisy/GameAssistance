@@ -1,5 +1,5 @@
 import type {
-  AskTier,
+  AskMode,
   ChatHistoryItem,
   ConnectionState,
   ControllerSnapshotPayload,
@@ -12,6 +12,8 @@ import type {
   ReplyTokensPayload,
   SessionSnapshotPayload,
   SessionStatus,
+  ToolActivityEventPayload,
+  ToolActivityItem,
   TTSStatusPayload,
   TurnPayload,
   TypedSSEEnvelope,
@@ -22,7 +24,7 @@ export interface UserChatMessageItem {
   kind: "user";
   questionId: number;
   text: string;
-  tier: AskTier;
+  tier: AskMode;
   frameSequence: number | null;
   timestampEpoch: number;
   timestampIso: string | null;
@@ -45,6 +47,7 @@ export interface AssistantChatMessageItem {
   sceneToDoneSeconds: number | null;
   llmTotalSeconds: number | null;
   tokens: ReplyTokensPayload | null;
+  toolActivities: ToolActivityItem[];
   timestampEpoch: number;
   timestampIso: string | null;
 }
@@ -71,6 +74,7 @@ export interface WatchSessionState {
   gameSlug: string | null;
   pacingMode: PacingMode | null;
   engine: string | null;
+  agentBackend: string | null;
   models: Record<string, string | null>;
   dryRun: boolean;
   sessionLogPath: string | null;
@@ -113,6 +117,9 @@ export type WatchSessionAction =
     }
   | {
       type: "dismiss_error";
+    }
+  | {
+      type: "clear_chat";
     };
 
 export const DEFAULT_TTS_STATUS: TTSStatusPayload = {
@@ -138,6 +145,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     gameSlug: null,
     pacingMode: null,
     engine: null,
+    agentBackend: null,
     models: {},
     dryRun: false,
     sessionLogPath: null,
@@ -187,6 +195,9 @@ function mapChatHistoryItem(item: ChatHistoryItem): ChatMessageItem {
     sceneToDoneSeconds: null,
     llmTotalSeconds: item.llm_total_seconds,
     tokens: null,
+    toolActivities: item.tool_activities
+      ? item.tool_activities.map((activity) => ({ ...activity }))
+      : [],
     timestampEpoch: item.timestamp_epoch,
     timestampIso: item.timestamp_iso,
   };
@@ -227,20 +238,53 @@ function mapFallbackRecentTurns(
       sceneToDoneSeconds: null,
       llmTotalSeconds: null,
       tokens: null,
+      toolActivities: [],
       timestampEpoch: baseEpoch,
       timestampIso: null,
     };
   });
 }
 
-function findStreamingReplyId(chatMessages: ChatMessageItem[]): number | null {
+function findStreamingAssistantMessage(
+  chatMessages: ChatMessageItem[],
+): AssistantChatMessageItem | null {
   for (let index = chatMessages.length - 1; index >= 0; index -= 1) {
     const item = chatMessages[index];
     if (item.kind === "assistant" && item.status === "streaming") {
-      return item.replyId;
+      return item;
     }
   }
   return null;
+}
+
+function findStreamingReplyId(chatMessages: ChatMessageItem[]): number | null {
+  const streamingItem = findStreamingAssistantMessage(chatMessages);
+  return streamingItem ? streamingItem.replyId : null;
+}
+
+function upsertToolActivity(
+  activities: ToolActivityItem[],
+  incoming: ToolActivityItem,
+): ToolActivityItem[] {
+  const existingIndex = activities.findIndex(
+    (entry) => entry.call_id === incoming.call_id,
+  );
+  if (existingIndex === -1) {
+    return [...activities, incoming];
+  }
+  const updated = activities.slice();
+  updated[existingIndex] = incoming;
+  return updated;
+}
+
+function describeToolActivityPulse(payload: ToolActivityEventPayload): string {
+  if (payload.status === "started") {
+    return `正在调用工具：${payload.tool_name}...`;
+  }
+  if (payload.status === "failed") {
+    return `工具调用失败：${payload.tool_name}`;
+  }
+  return `工具已完成：${payload.tool_name}`;
 }
 
 function describeSnapshotActivityPulse(payload: ControllerSnapshotPayload): string {
@@ -366,9 +410,7 @@ function applySnapshotPayload(
       payload.session.recent_turns,
       payload.session.started_at_epoch,
     );
-  } else if (!payload.active && payload.session === null) {
-    nextMessages = [];
-  } else if (sessionChanged) {
+  } else if (Array.isArray(payload.chat_history)) {
     nextMessages = [];
   } else {
     nextMessages = state.chatMessages;
@@ -409,6 +451,7 @@ function applySnapshotPayload(
     gameSlug: payload.game_slug,
     pacingMode: payload.pacing_mode,
     engine: payload.engine,
+    agentBackend: payload.agent_backend ?? state.agentBackend,
     models: payload.models ?? {},
     dryRun: payload.dry_run,
     sessionLogPath: payload.session_log_path,
@@ -458,6 +501,16 @@ export function watchSessionReducer(
     };
   }
 
+  if (action.type === "clear_chat") {
+    return {
+      ...state,
+      chatMessages: [],
+      isReplyStreaming: false,
+      activeReplyId: null,
+      activityPulse: state.active ? state.activityPulse : "对话已清空",
+    };
+  }
+
   if (action.type === "set_error") {
     return {
       ...state,
@@ -488,6 +541,15 @@ export function watchSessionReducer(
       const isActiveStatus =
         status === "running" || status === "paused" || status === "stopping";
       const isFreshSessionStart = status === "running" && reason === "started";
+      const streamingAssistant = findStreamingAssistantMessage(
+        state.chatMessages,
+      );
+      const keepAgentStream =
+        streamingAssistant !== null &&
+        streamingAssistant.origin === "agent_chat";
+      const shouldResetStreamingState =
+        (status === "stopped" || status === "idle" || isFreshSessionStart) &&
+        !keepAgentStream;
 
       return {
         ...state,
@@ -495,7 +557,7 @@ export function watchSessionReducer(
         active: isActiveStatus,
         status,
         activityPulse: describeStatusActivityPulse(status, reason),
-        chatMessages: isFreshSessionStart ? [] : state.chatMessages,
+        chatMessages: state.chatMessages,
         matchState: isFreshSessionStart ? null : state.matchState,
         notesMarkdown: isFreshSessionStart ? "" : state.notesMarkdown,
         lastStateUpdateFrame: isFreshSessionStart
@@ -504,14 +566,10 @@ export function watchSessionReducer(
         lastFrameSequence: isFreshSessionStart ? null : state.lastFrameSequence,
         lastDecision: isFreshSessionStart ? null : state.lastDecision,
         lastError: isFreshSessionStart ? null : state.lastError,
-        isReplyStreaming:
-          status === "stopped" || status === "idle" || isFreshSessionStart
-            ? false
-            : state.isReplyStreaming,
-        activeReplyId:
-          status === "stopped" || status === "idle" || isFreshSessionStart
-            ? null
-            : state.activeReplyId,
+        isReplyStreaming: shouldResetStreamingState
+          ? false
+          : state.isReplyStreaming,
+        activeReplyId: shouldResetStreamingState ? null : state.activeReplyId,
       };
     }
 
@@ -549,22 +607,70 @@ export function watchSessionReducer(
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
+      const nextPulse =
+        payload.tier === "agent"
+          ? state.active
+            ? "Agent 正在结合画面思考..."
+            : "助手正在思考..."
+          : "正在看图思考你的问题...";
       return {
         ...state,
         lastEventId: nextEventId,
         lastFrameSequence:
-          payload.frame_sequence !== null
+          payload.frame_sequence !== null && payload.frame_sequence > 0
             ? payload.frame_sequence
             : state.lastFrameSequence,
         chatMessages: upsertMessage(state.chatMessages, userMessage),
-        activityPulse: "正在看图思考你的问题...",
+        activityPulse: nextPulse,
+      };
+    }
+
+    case "tool_activity": {
+      const payload = envelope.payload;
+      const targetItemId = `r-${payload.reply_id}`;
+      const targetIndex = state.chatMessages.findIndex(
+        (entry) => entry.itemId === targetItemId,
+      );
+      let nextMessages = state.chatMessages;
+      if (targetIndex !== -1) {
+        const targetItem = state.chatMessages[targetIndex];
+        if (targetItem.kind === "assistant") {
+          const activityItem: ToolActivityItem = {
+            call_id: payload.call_id,
+            tool_name: payload.tool_name,
+            status: payload.status,
+            arguments_summary: payload.arguments_summary,
+            result_summary: payload.result_summary,
+            latency_seconds: payload.latency_seconds,
+          };
+          nextMessages = state.chatMessages.slice();
+          nextMessages[targetIndex] = {
+            ...targetItem,
+            toolActivities: upsertToolActivity(
+              targetItem.toolActivities,
+              activityItem,
+            ),
+          };
+        }
+      }
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        chatMessages: nextMessages,
+        activityPulse: describeToolActivityPulse(payload),
       };
     }
 
     case "reply_started": {
       const payload = envelope.payload;
+      const targetItemId = `r-${payload.reply_id}`;
+      const existing = state.chatMessages.find(
+        (entry) => entry.itemId === targetItemId,
+      );
+      const existingAssistant =
+        existing && existing.kind === "assistant" ? existing : null;
       const assistantMessage: AssistantChatMessageItem = {
-        itemId: `r-${payload.reply_id}`,
+        itemId: targetItemId,
         kind: "assistant",
         replyId: payload.reply_id,
         origin: payload.origin,
@@ -572,7 +678,7 @@ export function watchSessionReducer(
         route: payload.route,
         tier: payload.tier,
         frameSequence: payload.frame_sequence,
-        text: "",
+        text: existingAssistant ? existingAssistant.text : "",
         status: "streaming",
         model: null,
         usedVideoEscalation: payload.used_video_escalation,
@@ -580,11 +686,16 @@ export function watchSessionReducer(
         sceneToDoneSeconds: null,
         llmTotalSeconds: null,
         tokens: null,
+        toolActivities: existingAssistant
+          ? existingAssistant.toolActivities
+          : [],
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
       let nextPulse = "陪玩正在发言...";
-      if (payload.origin === "user_ask") {
+      if (payload.origin === "agent_chat") {
+        nextPulse = "助手正在回复...";
+      } else if (payload.origin === "user_ask") {
         nextPulse = "正在回答你的问题...";
       } else if (payload.route === "strong_advice") {
         nextPulse = "教练正在发言...";
@@ -594,7 +705,10 @@ export function watchSessionReducer(
       return {
         ...state,
         lastEventId: nextEventId,
-        lastFrameSequence: payload.frame_sequence,
+        lastFrameSequence:
+          payload.frame_sequence > 0
+            ? payload.frame_sequence
+            : state.lastFrameSequence,
         chatMessages: upsertMessage(state.chatMessages, assistantMessage),
         isReplyStreaming: true,
         activeReplyId: payload.reply_id,
@@ -641,6 +755,8 @@ export function watchSessionReducer(
       const existing = state.chatMessages.find(
         (entry) => entry.itemId === targetItemId,
       );
+      const existingAssistant =
+        existing && existing.kind === "assistant" ? existing : null;
       const completedItem: AssistantChatMessageItem = {
         itemId: targetItemId,
         kind: "assistant",
@@ -658,23 +774,37 @@ export function watchSessionReducer(
         sceneToDoneSeconds: payload.scene_to_done_seconds,
         llmTotalSeconds: payload.llm_total_seconds,
         tokens: payload.tokens,
+        toolActivities: existingAssistant
+          ? existingAssistant.toolActivities
+          : [],
         timestampEpoch:
           existing?.timestampEpoch ?? envelope.timestamp_epoch,
         timestampIso: existing?.timestampIso ?? envelope.timestamp_iso,
       };
       const nextMessages = upsertMessage(state.chatMessages, completedItem);
       const remainingStreamingId = findStreamingReplyId(nextMessages);
+      let nextPulse: string;
+      if (payload.origin === "agent_chat") {
+        nextPulse =
+          state.active && payload.frame_sequence > 0
+            ? `助手已回复 (#${payload.frame_sequence})`
+            : "助手已回复";
+      } else if (payload.origin === "user_ask") {
+        nextPulse = `已回答提问 (#${payload.frame_sequence})`;
+      } else {
+        nextPulse = `监听中 (#${payload.frame_sequence})`;
+      }
       return {
         ...state,
         lastEventId: nextEventId,
-        lastFrameSequence: payload.frame_sequence,
+        lastFrameSequence:
+          payload.frame_sequence > 0
+            ? payload.frame_sequence
+            : state.lastFrameSequence,
         chatMessages: nextMessages,
         isReplyStreaming: remainingStreamingId !== null,
         activeReplyId: remainingStreamingId,
-        activityPulse:
-          payload.origin === "user_ask"
-            ? `已回答提问 (#${payload.frame_sequence})`
-            : `监听中 (#${payload.frame_sequence})`,
+        activityPulse: nextPulse,
       };
     }
 
@@ -709,16 +839,20 @@ export function watchSessionReducer(
 
     case "state_updated": {
       const payload = envelope.payload;
-      const nextMatchState: MatchStatePayload = state.matchState
+      const baseMatchState = payload.match_state ?? state.matchState;
+      const nextMatchState: MatchStatePayload = baseMatchState
         ? {
-            ...state.matchState,
+            ...baseMatchState,
             notes: {
-              ...state.matchState.notes,
+              ...baseMatchState.notes,
               markdown: payload.notes_markdown,
               frame_sequence: payload.frame_sequence,
-              updated_at_epoch: envelope.timestamp_epoch,
-              updated_at_iso: envelope.timestamp_iso,
-              age_seconds: 0,
+              updated_at_epoch:
+                baseMatchState.notes.updated_at_epoch ??
+                envelope.timestamp_epoch,
+              updated_at_iso:
+                baseMatchState.notes.updated_at_iso ?? envelope.timestamp_iso,
+              age_seconds: baseMatchState.notes.age_seconds ?? 0,
             },
           }
         : {
@@ -739,7 +873,10 @@ export function watchSessionReducer(
         matchState: nextMatchState,
         notesMarkdown: payload.notes_markdown,
         lastStateUpdateFrame: payload.frame_sequence,
-        lastFrameSequence: payload.frame_sequence,
+        lastFrameSequence:
+          payload.frame_sequence > 0
+            ? payload.frame_sequence
+            : state.lastFrameSequence,
         activityPulse: `已刷新局势记忆 (#${payload.frame_sequence})`,
       };
     }

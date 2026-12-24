@@ -497,7 +497,7 @@ describe("watchSessionReducer", () => {
     expect(dismissed.lastError).toBeNull();
   });
 
-  it("handles window_closed and resets chat history cleanly when Session #2 starts", () => {
+  it("keeps chatMessages continuous across window_closed -> Session #2 start while resetting match state, and clears via clear_chat", () => {
     let state = createInitialWatchSessionState();
     state = watchSessionReducer(state, {
       type: "sse_event",
@@ -514,12 +514,30 @@ describe("watchSessionReducer", () => {
         },
       },
     });
-    expect(state.chatMessages).toHaveLength(1);
-
     state = watchSessionReducer(state, {
       type: "sse_event",
       envelope: {
         event_id: 2,
+        event_type: "state_updated",
+        timestamp_epoch: 101,
+        timestamp_iso: null,
+        payload: {
+          frame_sequence: 5,
+          notes_markdown: "- 第一局局势笔记",
+          markdown_path: "games/dota-2/current_state.md",
+          latency_seconds: 0.9,
+          input_tokens: 400,
+          output_tokens: 20,
+        },
+      },
+    });
+    expect(state.chatMessages).toHaveLength(1);
+    expect(state.notesMarkdown).toBe("- 第一局局势笔记");
+
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 3,
         event_type: "session_status",
         timestamp_epoch: 105,
         timestamp_iso: null,
@@ -531,11 +549,11 @@ describe("watchSessionReducer", () => {
     expect(state.activityPulse).toBe("游戏窗口已关闭，观战已自动结束");
     expect(state.chatMessages).toHaveLength(1);
 
-    // Session #2 starts on the same persistent stream -> fresh chat list.
+    // Session #2 starts on the same persistent stream -> match state resets, chat history persists.
     state = watchSessionReducer(state, {
       type: "sse_event",
       envelope: {
-        event_id: 3,
+        event_id: 4,
         event_type: "session_status",
         timestamp_epoch: 110,
         timestamp_iso: null,
@@ -544,6 +562,290 @@ describe("watchSessionReducer", () => {
     });
     expect(state.active).toBe(true);
     expect(state.status).toBe("running");
+    expect(state.chatMessages).toHaveLength(1);
+    expect(state.notesMarkdown).toBe("");
+    expect(state.matchState).toBeNull();
+    expect(state.lastFrameSequence).toBeNull();
+
+    // Explicit clear_chat empties controller-lifetime history cleanly.
+    state = watchSessionReducer(state, { type: "clear_chat" });
     expect(state.chatMessages).toHaveLength(0);
+    expect(state.isReplyStreaming).toBe(false);
+  });
+
+  it("streams IDLE agent_chat with tool_activity pills, preserves streaming across control_watch_session start, hydrates F5 idle tool history, and syncs bootstrap/ocr match_state", () => {
+    let state = createInitialWatchSessionState();
+
+    // F5 refresh in IDLE restores persisted chat_history including tool_activities.
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 1,
+        event_type: "snapshot",
+        timestamp_epoch: 1000,
+        timestamp_iso: null,
+        payload: makeSnapshotPayload({
+          active: false,
+          status: "idle",
+          agent_backend: "langchain",
+          chat_history: [
+            {
+              item_id: "q-1",
+              kind: "user",
+              question_id: 1,
+              text: "帮我查一下新版本装备",
+              tier: "agent",
+              frame_sequence: null,
+              timestamp_epoch: 990,
+              timestamp_iso: null,
+            },
+            {
+              item_id: "r-1",
+              kind: "assistant",
+              reply_id: 1,
+              origin: "agent_chat",
+              question_id: 1,
+              route: "tactical_advice",
+              tier: "agent",
+              frame_sequence: 0,
+              text: "已经帮你查完。",
+              status: "completed",
+              model: "gemini-4-helium",
+              used_video_escalation: false,
+              scene_to_first_text_seconds: null,
+              llm_total_seconds: 1.5,
+              tool_activities: [
+                {
+                  call_id: "call-prev-1",
+                  tool_name: "web_search_game_info",
+                  status: "completed",
+                  arguments_summary: "Dota 2 新版本装备",
+                  result_summary: "找到 3 条来源",
+                  latency_seconds: 0.92,
+                },
+              ],
+              timestamp_epoch: 991,
+              timestamp_iso: null,
+            },
+          ],
+        }),
+      },
+    });
+    expect(state.agentBackend).toBe("langchain");
+    expect(state.chatMessages).toHaveLength(2);
+    expect(state.chatMessages[1]).toMatchObject({
+      itemId: "r-1",
+      origin: "agent_chat",
+      toolActivities: [
+        expect.objectContaining({
+          call_id: "call-prev-1",
+          tool_name: "web_search_game_info",
+          status: "completed",
+        }),
+      ],
+    });
+
+    // Next agent_chat turn starts in IDLE and calls control_watch_session(start) mid-turn.
+    const liveEnvelopes: TypedSSEEnvelope[] = [
+      {
+        event_id: 2,
+        event_type: "user_message",
+        timestamp_epoch: 1005,
+        timestamp_iso: null,
+        payload: {
+          question_id: 2,
+          text: "连上 Dota 2 开始观战",
+          tier: "agent",
+          frame_sequence: null,
+        },
+      },
+      {
+        event_id: 3,
+        event_type: "reply_started",
+        timestamp_epoch: 1005.1,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 2,
+          origin: "agent_chat",
+          question_id: 2,
+          route: "tactical_advice",
+          tier: "agent",
+          frame_sequence: 0,
+          scene_age_at_start_seconds: null,
+          media_count: 0,
+          used_video_escalation: false,
+        },
+      },
+      {
+        event_id: 4,
+        event_type: "tool_activity",
+        timestamp_epoch: 1005.2,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 2,
+          question_id: 2,
+          call_id: "call-start-1",
+          tool_name: "control_watch_session",
+          status: "started",
+          arguments_summary: "action=start, window_name=Dota 2",
+          result_summary: null,
+          latency_seconds: null,
+        },
+      },
+      {
+        event_id: 5,
+        event_type: "session_status",
+        timestamp_epoch: 1005.5,
+        timestamp_iso: null,
+        payload: { status: "running", reason: "started" },
+      },
+      {
+        event_id: 6,
+        event_type: "tool_activity",
+        timestamp_epoch: 1005.8,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 2,
+          question_id: 2,
+          call_id: "call-start-1",
+          tool_name: "control_watch_session",
+          status: "completed",
+          arguments_summary: "action=start, window_name=Dota 2",
+          result_summary: "已连接到 Dota 2",
+          latency_seconds: 0.6,
+        },
+      },
+      {
+        event_id: 7,
+        event_type: "reply_delta",
+        timestamp_epoch: 1006.0,
+        timestamp_iso: null,
+        payload: { reply_id: 2, text: "已连上 Dota 2，开看！" },
+      },
+      {
+        event_id: 8,
+        event_type: "reply_completed",
+        timestamp_epoch: 1006.2,
+        timestamp_iso: null,
+        payload: {
+          reply_id: 2,
+          origin: "agent_chat",
+          question_id: 2,
+          route: "tactical_advice",
+          tier: "agent",
+          frame_sequence: 0,
+          model: "gemini-4-helium",
+          text: "已连上 Dota 2，开看！",
+          media_count: 0,
+          used_video_escalation: false,
+          llm_ttft_seconds: 0.2,
+          llm_total_seconds: 1.1,
+          scene_age_at_start_seconds: null,
+          scene_to_first_text_seconds: null,
+          scene_to_done_seconds: null,
+          context_notes_markdown: "",
+          tokens: {
+            input_tokens: 400,
+            output_tokens: 12,
+            reasoning_tokens: 0,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            image_tokens: 0,
+          },
+        },
+      },
+    ];
+
+    for (const envelope of liveEnvelopes) {
+      state = watchSessionReducer(state, { type: "sse_event", envelope });
+      if (envelope.event_id === 5) {
+        // Mid-turn session_status(started) must keep the agent turn streaming & messages intact.
+        expect(state.active).toBe(true);
+        expect(state.isReplyStreaming).toBe(true);
+        expect(state.activeReplyId).toBe(2);
+      }
+    }
+
+    expect(state.chatMessages).toHaveLength(4);
+    expect(state.lastFrameSequence).toBeNull();
+    expect(state.chatMessages[3]).toMatchObject({
+      itemId: "r-2",
+      origin: "agent_chat",
+      status: "completed",
+      text: "已连上 Dota 2，开看！",
+      toolActivities: [
+        {
+          call_id: "call-start-1",
+          tool_name: "control_watch_session",
+          status: "completed",
+          result_summary: "已连接到 Dota 2",
+          latency_seconds: 0.6,
+        },
+      ],
+    });
+
+    // state_updated with full match_state hydrates bootstrap & ocr structured_fields directly.
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 9,
+        event_type: "state_updated",
+        timestamp_epoch: 1010,
+        timestamp_iso: null,
+        payload: {
+          frame_sequence: 15,
+          notes_markdown: "- 开局对线期",
+          markdown_path: "games/dota-2/current_state.md",
+          latency_seconds: 1.2,
+          input_tokens: 700,
+          output_tokens: 55,
+          match_state: {
+            game_slug: "dota-2",
+            max_notes_chars: 260,
+            structured_fields: {
+              allied_heroes: {
+                value: ["风暴之灵", "水晶室女"],
+                label: "我方阵容",
+                source: "bootstrap",
+                priority: 4,
+                frame_sequence: 15,
+                confidence: 0.98,
+                updated_at_epoch: 1010,
+                updated_at_iso: null,
+                age_seconds: 0,
+                has_previous_value: false,
+                previous_value: null,
+              },
+              gold: {
+                value: 2450,
+                label: "当前金钱",
+                source: "ocr",
+                priority: 3,
+                frame_sequence: 15,
+                confidence: 0.99,
+                updated_at_epoch: 1010,
+                updated_at_iso: null,
+                age_seconds: 0,
+                has_previous_value: false,
+                previous_value: null,
+              },
+            },
+            notes: {
+              markdown: "- 开局对线期",
+              frame_sequence: 15,
+              updated_at_epoch: 1010,
+              updated_at_iso: null,
+              age_seconds: 0,
+            },
+          },
+        },
+      },
+    });
+
+    expect(state.matchState?.structured_fields.allied_heroes.source).toBe(
+      "bootstrap",
+    );
+    expect(state.matchState?.structured_fields.gold.value).toBe(2450);
+    expect(state.lastStateUpdateFrame).toBe(15);
   });
 });

@@ -19,12 +19,13 @@ export type ModelRoute =
   | "tactical_advice"
   | "strong_advice";
 
-export type ReplyOrigin = "proactive" | "user_ask";
+export type ReplyOrigin = "proactive" | "user_ask" | "agent_chat";
 export type AskTier = "fast" | "medium" | "strong";
-export type EngineTier = "utility" | AskTier;
+export type AskMode = AskTier | "agent";
+export type EngineTier = "utility" | AskMode;
 export type EngineName = "gemini" | "openrouter" | "openai";
 export type VideoEscalationMode = "off" | "dual_frame" | "mp4";
-export type StateSource = "vision" | "decision" | "ocr" | "log";
+export type StateSource = "vision" | "decision" | "ocr" | "bootstrap" | "log";
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
 
 export type SSEEventType =
@@ -33,6 +34,7 @@ export type SSEEventType =
   | "tick_skipped"
   | "decision"
   | "user_message"
+  | "tool_activity"
   | "reply_started"
   | "reply_delta"
   | "reply_completed"
@@ -47,6 +49,7 @@ export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
   "tick_skipped",
   "decision",
   "user_message",
+  "tool_activity",
   "reply_started",
   "reply_delta",
   "reply_completed",
@@ -55,6 +58,22 @@ export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
   "tts_status",
   "session_error",
 ] as const;
+
+export type ToolActivityStatus = "started" | "completed" | "failed";
+
+export interface ToolActivityItem {
+  call_id: string;
+  tool_name: string;
+  status: ToolActivityStatus;
+  arguments_summary: string;
+  result_summary: string | null;
+  latency_seconds: number | null;
+}
+
+export interface ToolActivityEventPayload extends ToolActivityItem {
+  reply_id: number;
+  question_id: number | null;
+}
 
 export interface OutboundSSEEnvelope<TPayload = unknown> {
   event_id: number;
@@ -143,6 +162,7 @@ export interface SessionSnapshotPayload {
   recent_turns: TurnPayload[];
   match_state: MatchStatePayload;
   context_markdown: string;
+  bootstrap_completed?: boolean;
 }
 
 export interface TTSStatsPayload {
@@ -172,7 +192,7 @@ export interface UserChatHistoryItem {
   kind: "user";
   question_id: number;
   text: string;
-  tier: AskTier;
+  tier: AskMode;
   frame_sequence: number | null;
   timestamp_epoch: number;
   timestamp_iso: string | null;
@@ -193,6 +213,7 @@ export interface AssistantChatHistoryItem {
   used_video_escalation: boolean;
   scene_to_first_text_seconds: number | null;
   llm_total_seconds: number | null;
+  tool_activities?: ToolActivityItem[];
   timestamp_epoch: number;
   timestamp_iso: string | null;
 }
@@ -207,6 +228,7 @@ export interface ControllerSnapshotPayload {
   game_slug: string | null;
   pacing_mode: PacingMode | null;
   engine: EngineName | string | null;
+  agent_backend?: string | null;
   models: Record<string, string | null>;
   dry_run: boolean;
   session_log_path: string | null;
@@ -241,7 +263,7 @@ export interface DecisionEventPayload {
 export interface UserMessageEventPayload {
   question_id: number;
   text: string;
-  tier: AskTier;
+  tier: AskMode;
   frame_sequence: number | null;
 }
 
@@ -303,6 +325,7 @@ export interface StateUpdatedEventPayload {
   latency_seconds: number;
   input_tokens: number;
   output_tokens: number;
+  match_state?: MatchStatePayload | null;
 }
 
 export interface SessionErrorEventPayload {
@@ -322,6 +345,9 @@ export type TypedSSEEnvelope =
   | (OutboundSSEEnvelope<DecisionEventPayload> & { event_type: "decision" })
   | (OutboundSSEEnvelope<UserMessageEventPayload> & {
       event_type: "user_message";
+    })
+  | (OutboundSSEEnvelope<ToolActivityEventPayload> & {
+      event_type: "tool_activity";
     })
   | (OutboundSSEEnvelope<ReplyStartedEventPayload> & {
       event_type: "reply_started";
@@ -393,4 +419,28 @@ export interface CancelResponsePayload {
 
 export interface MuteRequestPayload {
   muted?: boolean | null;
+}
+
+export interface ChatRequestPayload {
+  text: string;
+  mode?: AskMode;
+  game_name?: string | null;
+  speak_tts?: boolean;
+}
+
+export interface ChatResponsePayload {
+  question_id: number;
+  reply_id: number;
+  mode: AskMode;
+  origin: ReplyOrigin;
+  frame_sequence: number | null;
+  cancelled: boolean;
+  text: string;
+  model: string | null;
+  tool_activities: ToolActivityItem[];
+}
+
+export interface ClearChatResponsePayload {
+  cleared: boolean;
+  chat_history: ChatHistoryItem[];
 }

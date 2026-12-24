@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import {
   askQuestion as askQuestionRequest,
   cancelReply as cancelReplyRequest,
+  clearChat as clearChatRequest,
   pauseSession as pauseSessionRequest,
   resolveApiUrl,
   resumeSession as resumeSessionRequest,
+  sendChat as sendChatRequest,
   setMute as setMuteRequest,
   startSession as startSessionRequest,
   stopSession as stopSessionRequest,
@@ -17,6 +19,9 @@ import {
 import {
   ALL_SSE_EVENT_TYPES,
   type CancelResponsePayload,
+  type ChatRequestPayload,
+  type ChatResponsePayload,
+  type ClearChatResponsePayload,
   type ControllerSnapshotPayload,
   type MuteRequestPayload,
   type SessionAskRequestPayload,
@@ -61,6 +66,8 @@ export interface WatchSessionActions {
   askQuestion: (
     requestBody: SessionAskRequestPayload,
   ) => Promise<SessionAskResponsePayload>;
+  sendChat: (requestBody: ChatRequestPayload) => Promise<ChatResponsePayload>;
+  clearChat: () => Promise<ClearChatResponsePayload>;
   dismissError: () => void;
 }
 
@@ -295,6 +302,19 @@ export function useWatchSession(
     [requestOptions],
   );
 
+  const sendChat = useCallback(
+    async (requestBody: ChatRequestPayload) => {
+      return sendChatRequest(requestBody, requestOptions);
+    },
+    [requestOptions],
+  );
+
+  const clearChat = useCallback(async () => {
+    const result = await clearChatRequest(requestOptions);
+    dispatch({ type: "clear_chat" });
+    return result;
+  }, [requestOptions]);
+
   const dismissError = useCallback(() => {
     dispatch({ type: "dismiss_error" });
   }, []);
@@ -309,6 +329,8 @@ export function useWatchSession(
       cancelReply,
       setMute,
       askQuestion,
+      sendChat,
+      clearChat,
       dismissError,
     },
   };

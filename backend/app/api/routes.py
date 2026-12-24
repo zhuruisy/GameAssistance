@@ -13,7 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
 from app.api.controller import SessionConflictError, SessionController
-from app.api.schemas import MuteRequest, SessionAskRequest, SessionStartRequest
+from app.api.schemas import (
+    ChatRequest,
+    MuteRequest,
+    SessionAskRequest,
+    SessionStartRequest,
+)
 from app.capture import CaptureError
 from app.engines import EngineError
 
@@ -137,6 +142,39 @@ async def ask_question(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(error),
         ) from None
+
+
+@router.post("/chat")
+async def chat_with_assistant(
+    request_body: ChatRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Always-on chat endpoint routing IDLE/agent mode to LangChain and in-game tiers to WatchSession."""
+    try:
+        return await controller.chat(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except (CaptureError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+    except (EngineError, TimeoutError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/chat/clear")
+async def clear_chat_history(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Clear controller-lifetime chat history and text conversation turns."""
+    return await controller.clear_chat()
 
 
 @router.post("/session/mute")

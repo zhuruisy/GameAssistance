@@ -111,17 +111,31 @@ export function removeRecentWindow(
 
 export interface ConnectWindowCardProps {
   connectionState: ConnectionState;
+  open?: boolean;
+  onOpenChange?: (nextOpen: boolean) => void;
   onStartSession: (requestBody: SessionStartRequestPayload) => Promise<unknown>;
 }
 
 export function ConnectWindowCard({
   connectionState,
+  open,
+  onOpenChange,
   onStartSession,
 }: ConnectWindowCardProps) {
   const windowInputId = useId();
   const gameNameInputId = useId();
   const fastModelInputId = useId();
   const ttsSpeedInputId = useId();
+
+  const [internalOpen, setInternalOpen] = useState(true);
+  const resolvedOpen = open ?? internalOpen;
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (onOpenChange) {
+      onOpenChange(nextOpen);
+    } else {
+      setInternalOpen(nextOpen);
+    }
+  };
 
   const [windowName, setWindowName] = useState("");
   const [recentWindows, setRecentWindows] = useState<string[]>(() =>
@@ -196,24 +210,44 @@ export function ConnectWindowCard({
   return (
     <section
       aria-label="连接游戏窗口"
-      className="mx-auto w-full max-w-md px-3 py-5"
+      className="shrink-0 border-b border-border bg-card/55"
     >
-      <div className="rounded-lg border border-border bg-card/85 p-4">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-primary/35 bg-primary/15 text-primary">
-            <MonitorPlay className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-foreground">
-              连接游戏窗口开始观战
-            </h2>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
-            </p>
-          </div>
-        </div>
+      <Collapsible open={resolvedOpen} onOpenChange={handleOpenChange}>
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <MonitorPlay
+                className="h-3.5 w-3.5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span className="font-medium text-foreground">
+                连接游戏窗口开始观战
+              </span>
+              {!resolvedOpen ? (
+                <span className="truncate text-[11px] text-muted-foreground">
+                  · 点击展开连接面板
+                </span>
+              ) : null}
+            </span>
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+                resolvedOpen && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+        </CollapsibleTrigger>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+        <CollapsibleContent className="max-h-[58vh] overflow-y-auto border-t border-border/65 bg-background/65 px-3 py-3">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。
+          </p>
+
+          <form onSubmit={handleSubmit} className="mt-3 space-y-3">
           <div>
             <label
               htmlFor={windowInputId}
@@ -473,8 +507,9 @@ export function ConnectWindowCard({
               "开始观战"
             )}
           </Button>
-        </form>
-      </div>
+          </form>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }

@@ -16,6 +16,8 @@ from app.events import (
     OutboundSSEEvent,
     build_controller_snapshot_payload,
     build_outbound_event_from_session_event,
+    build_outbound_tool_activity_event,
+    build_tool_activity_payload,
     build_tts_status_payload,
     format_sse_event,
     format_sse_keepalive,
@@ -746,6 +748,118 @@ class TestSSEFramingAndValidation(unittest.TestCase):
         self.assertEqual(format_sse_keepalive("   \r\n  "), ":\n\n")
         with self.assertRaises(TypeError):
             format_sse_keepalive(123)  # type: ignore[arg-type]
+
+
+class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
+    """Verify the 13th SSE event (tool_activity), match_state delta, and agent_backend."""
+
+    def test_known_sse_event_types_has_thirteen_named_events(self) -> None:
+        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 13)
+        self.assertIn("tool_activity", KNOWN_SSE_EVENT_TYPES)
+
+    def test_tool_activity_payload_and_single_line_sse_framing(self) -> None:
+        started_payload = build_tool_activity_payload(
+            reply_id=3,
+            question_id=2,
+            call_id="call-web-1",
+            tool_name="web_search_game_info",
+            status="started",
+            arguments_summary='query="Dota 2 7.38 BKB"',
+        )
+        self.assertEqual(
+            started_payload,
+            {
+                "reply_id": 3,
+                "question_id": 2,
+                "call_id": "call-web-1",
+                "tool_name": "web_search_game_info",
+                "status": "started",
+                "arguments_summary": 'query="Dota 2 7.38 BKB"',
+                "result_summary": None,
+                "latency_seconds": None,
+            },
+        )
+
+        completed_outbound = build_outbound_tool_activity_event(
+            event_id=14,
+            reply_id=3,
+            question_id=2,
+            call_id="call-web-1",
+            tool_name="web_search_game_info",
+            status="completed",
+            arguments_summary='query="Dota 2 7.38 BKB"',
+            result_summary="7.38 补丁说明：BKB 冷却微调。",
+            latency_seconds=1.23456,
+            timestamp_epoch=1766430100.0,
+        )
+        frame = format_sse_event(completed_outbound)
+        parsed_id, parsed_event, parsed_envelope = _parse_single_sse_frame(frame)
+        self.assertEqual(parsed_id, "14")
+        self.assertEqual(parsed_event, "tool_activity")
+        self.assertEqual(parsed_envelope["payload"]["latency_seconds"], 1.235)
+        self.assertEqual(parsed_envelope["payload"]["status"], "completed")
+
+        with self.assertRaises(ValueError):
+            build_tool_activity_payload(
+                reply_id=0,
+                question_id=None,
+                call_id="c1",
+                tool_name="web_search_game_info",
+                status="started",
+            )
+        with self.assertRaises(ValueError):
+            build_tool_activity_payload(
+                reply_id=1,
+                question_id=None,
+                call_id="c1",
+                tool_name="web_search_game_info",
+                status="unknown",  # type: ignore[arg-type]
+            )
+
+    def test_state_updated_serializes_match_state_and_snapshot_has_agent_backend(
+        self,
+    ) -> None:
+        match_state = MatchState(game_slug="dota-2")
+        match_state.set_field(
+            "allied_roster",
+            "幽鬼、拉比克、马尔斯、宙斯、巫医",
+            label="己方阵容",
+            source=StateSource.BOOTSTRAP,
+            frame_sequence=5,
+            confidence=0.95,
+            updated_at=10.0,
+            updated_at_epoch=1766430100.0,
+        )
+        match_state.set_field(
+            "gold",
+            2450,
+            label="金币",
+            source=StateSource.OCR,
+            frame_sequence=6,
+            confidence=0.98,
+            updated_at=12.0,
+            updated_at_epoch=1766430102.0,
+        )
+        _, _, payload = serialize_session_event(
+            StateUpdatedEvent(
+                frame_sequence=6,
+                notes_markdown="- 己方天辉推中",
+                markdown_path=Path("games") / "dota-2" / "current_state.md",
+                latency_seconds=0.45,
+                input_tokens=0,
+                output_tokens=0,
+                timestamp_epoch=1766430102.0,
+                match_state=match_state.to_dict(now_monotonic=12.0),
+            )
+        )
+        self.assertIsInstance(payload["match_state"], dict)
+        fields = payload["match_state"]["structured_fields"]
+        self.assertEqual(fields["allied_roster"]["source"], "bootstrap")
+        self.assertEqual(fields["gold"]["source"], "ocr")
+        self.assertEqual(fields["gold"]["value"], 2450)
+
+        idle_snapshot = build_controller_snapshot_payload(active=False)
+        self.assertEqual(idle_snapshot["agent_backend"], "langchain")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import { ChatMessageRow } from "./ChatMessageRow";
 import { Button } from "./ui/button";
 
 export interface ChatFeedProps {
+  active: boolean;
   messages: ChatMessageItem[];
   showTelemetry: boolean;
   lastDecision: DecisionEventPayload | null;
@@ -16,6 +17,7 @@ export interface ChatFeedProps {
 const STICKY_BOTTOM_THRESHOLD_PIXELS = 48;
 
 export function ChatFeed({
+  active,
   messages,
   showTelemetry,
   lastDecision,
@@ -26,6 +28,12 @@ export function ChatFeed({
 
   const lastMessage = messages[messages.length - 1];
   const lastMessageTextLength = lastMessage?.text.length ?? 0;
+  const lastMessageToolCount =
+    lastMessage?.kind === "assistant" ? lastMessage.toolActivities.length : 0;
+  const lastToolStatus =
+    lastMessage?.kind === "assistant" && lastMessage.toolActivities.length > 0
+      ? lastMessage.toolActivities[lastMessage.toolActivities.length - 1].status
+      : "";
 
   const scrollToBottom = useCallback(() => {
     const container = scrollContainerReference.current;
@@ -54,7 +62,13 @@ export function ChatFeed({
     if (container) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [isPinnedToBottom, messages.length, lastMessageTextLength]);
+  }, [
+    isPinnedToBottom,
+    messages.length,
+    lastMessageTextLength,
+    lastMessageToolCount,
+    lastToolStatus,
+  ]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -70,12 +84,18 @@ export function ChatFeed({
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <p className="mt-3 text-sm font-medium text-foreground">
-              {isPaused ? "自动观战已暂停" : "正在安静盯着游戏画面"}
+              {!active
+                ? "随时开始聊天或准备新游戏档案"
+                : isPaused
+                  ? "自动观战已暂停"
+                  : "正在安静盯着游戏画面"}
             </p>
             <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
-              {isPaused
-                ? "你可以随时在下方输入问题，按下 Enter 附带当前截图直接提问。"
-                : "出现精彩操作或局势转折时会自动开口；你也可以随时输入问题按 Enter 看图提问。"}
+              {!active
+                ? "可以直接聊玩法、让我联网生成游戏 Wiki，或在上方连接游戏窗口开始观战。"
+                : isPaused
+                  ? "你可以随时在下方输入问题，选档位看图快答或切到 Agent 调用工具。"
+                  : "出现精彩操作或局势转折时会自动开口；你也可以随时输入问题或让 Agent 锁阵容、校准 OCR。"}
             </p>
           </div>
         ) : (

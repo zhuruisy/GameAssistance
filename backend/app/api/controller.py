@@ -1,10 +1,19 @@
 """Framework-free server-lifetime ``SessionController`` and SSE fan-out hub.
 
 This module intentionally does **not** import FastAPI, Starlette, or Uvicorn.
-It orchestrates repeated ``WatchSession`` lifecycles, optional local
-``SpeechConsumer`` TTS playback, incremental ``SessionRecorder`` checkpoints,
-bounded per-session UI ``chat_history``, and cross-session persistent SSE
-event broadcasting.
+It acts as the unified coordinator for both:
+
+1. **Inner Watch Loop (``WatchSession``):** continuous game capture, L0/L1
+   gating, proactive commentary, Match Bootstrap, local HUD OCR, and
+   ultra-low-latency direct screenshot asks (``fast`` / ``medium`` / ``strong``).
+2. **Outer Interactive Agent (``LangChainAgentBackend``):** always-on chat in
+   both ``IDLE`` and active states, live ``tool_activity`` SSE pills, grounded
+   web search / Wiki building, post-match log review, and privacy-safe watch
+   session control.
+
+Conversation history (``chat_history`` and text-only ``conversation_turns``)
+and persistent SSE subscribers live on the controller across repeated
+``IDLE -> start -> window_closed -> post-match review`` cycles.
 """
 
 from __future__ import annotations
@@ -16,24 +25,44 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from app.api.schemas import SessionAskRequest, SessionStartRequest
+from app.agent import (
+    AgentBackend,
+    AgentRunRequest,
+    ToolActivityEvent,
+    create_agent_backend,
+)
+from app.api.schemas import ChatRequest, SessionAskRequest, SessionStartRequest
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
 from app.config import EngineName, Settings, load_settings
-from app.engines import Engine, EngineError, create_engine, describe_configured_models
+from app.encode import encode_jpeg
+from app.engines import (
+    Engine,
+    EngineError,
+    ReplyDone,
+    ReplyResult,
+    TextDelta,
+    Turn,
+    create_engine,
+    describe_configured_models,
+)
 from app.events import (
     OutboundSSEEvent,
     build_controller_snapshot_payload,
     build_outbound_event_from_session_event,
+    build_outbound_tool_activity_event,
     build_tts_status_payload,
     format_sse_event,
     format_sse_keepalive,
 )
+from app.ocr.types import OcrCallable
 from app.session import (
     SESSIONS_LOG_DIR,
+    ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyOrigin,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -57,6 +86,7 @@ from app.tts import TTSError, create_tts_consumer
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
 DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE = 256
 DEFAULT_CHAT_HISTORY_MAX_ITEMS = 100
+DEFAULT_CONVERSATION_TURNS_MAX = 16
 _TTS_TASK_SHUTDOWN_TIMEOUT_SECONDS = 2.0
 
 
@@ -148,6 +178,41 @@ def _put_outbound_nowait(
         subscriber_queue.put_nowait(item)
 
 
+def _put_tts_event_nowait(
+    event_queue: asyncio.Queue[SessionEvent | None],
+    item: SessionEvent | None,
+) -> None:
+    """Push one ``SessionEvent`` onto a bounded TTS queue without blocking."""
+    try:
+        event_queue.put_nowait(item)
+        return
+    except asyncio.QueueFull:
+        pass
+
+    try:
+        dropped = event_queue.get_nowait()
+        if dropped is None:
+            with contextlib.suppress(asyncio.QueueFull):
+                event_queue.put_nowait(None)
+            return
+    except asyncio.QueueEmpty:
+        pass
+
+    with contextlib.suppress(asyncio.QueueFull):
+        event_queue.put_nowait(item)
+
+
+async def _consume_event_queue(
+    event_queue: asyncio.Queue[SessionEvent | None],
+) -> AsyncIterator[SessionEvent]:
+    """Yield ``SessionEvent`` items from ``event_queue`` until a ``None`` sentinel arrives."""
+    while True:
+        item = await event_queue.get()
+        if item is None:
+            break
+        yield item
+
+
 @dataclass
 class _SessionRun:
     """Per-session runtime state managed by ``SessionController``."""
@@ -162,13 +227,12 @@ class _SessionRun:
     speech_consumer: Any | None = None
     tts_enabled: bool = False
     tts_status_reason: str = "idle"
+    external_tts_queue: asyncio.Queue[SessionEvent | None] | None = None
     session_recorder: SessionRecorder | None = None
     event_pump_task: asyncio.Task[None] | None = None
     tts_task: asyncio.Task[None] | None = None
     final_snapshot_payload: dict[str, Any] | None = None
-    chat_history: deque[dict[str, Any]] = field(
-        default_factory=lambda: deque(maxlen=DEFAULT_CHAT_HISTORY_MAX_ITEMS)
-    )
+    question_texts_by_id: dict[int, str] = field(default_factory=dict)
 
 
 def _find_reply_history_item(
@@ -183,12 +247,38 @@ def _find_reply_history_item(
     return None
 
 
+def _upsert_tool_activity_history(
+    chat_history: deque[dict[str, Any]],
+    *,
+    reply_id: int,
+    activity_payload: dict[str, Any],
+) -> None:
+    """Attach or update one ``tool_activity`` record on the matching assistant item."""
+    entry = _find_reply_history_item(chat_history, reply_id)
+    if entry is None:
+        return
+    activities = entry.setdefault("tool_activities", [])
+    activity_record = {
+        "call_id": activity_payload["call_id"],
+        "tool_name": activity_payload["tool_name"],
+        "status": activity_payload["status"],
+        "arguments_summary": activity_payload["arguments_summary"],
+        "result_summary": activity_payload["result_summary"],
+        "latency_seconds": activity_payload["latency_seconds"],
+    }
+    for index, existing in enumerate(activities):
+        if existing.get("call_id") == activity_record["call_id"]:
+            activities[index] = activity_record
+            return
+    activities.append(activity_record)
+
+
 def _record_chat_history_event(
     chat_history: deque[dict[str, Any]],
     event: SessionEvent,
     outbound: OutboundSSEEvent,
 ) -> None:
-    """Update a session run's bounded UI chat history from one ``WatchSession`` event."""
+    """Update the controller's bounded UI chat history from one ``SessionEvent``."""
     envelope = outbound.to_dict()
     timestamp_epoch = envelope["timestamp_epoch"]
     timestamp_iso = envelope["timestamp_iso"]
@@ -225,6 +315,7 @@ def _record_chat_history_event(
                 "used_video_escalation": event.used_video_escalation,
                 "scene_to_first_text_seconds": None,
                 "llm_total_seconds": None,
+                "tool_activities": [],
                 "timestamp_epoch": timestamp_epoch,
                 "timestamp_iso": timestamp_iso,
             }
@@ -257,13 +348,188 @@ def _record_chat_history_event(
             entry["text"] = event.partial_text
 
 
-class SessionController:
-    """Server-lifetime manager bridging repeated ``WatchSession`` runs and SSE clients.
+def _clone_chat_history(
+    chat_history: deque[dict[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    """Return a shallow JSON-safe snapshot copy of ``chat_history`` entries."""
+    cloned: list[dict[str, Any]] = []
+    for entry in chat_history:
+        copied = dict(entry)
+        if "tool_activities" in copied and isinstance(copied["tool_activities"], list):
+            copied["tool_activities"] = [
+                dict(activity) for activity in copied["tool_activities"]
+            ]
+        cloned.append(copied)
+    return tuple(cloned)
 
-    SSE subscribers connected to ``GET /api/events`` live on this controller
-    rather than on any single ``WatchSession`` so UI tabs remain connected
-    across repeated ``start -> pause/resume/cancel/mute -> stop / window_closed
-    -> start`` cycles.
+
+class _ControllerAgentRuntimePort:
+    """``AgentRuntimePort`` adapter exposing controller and active watch capabilities to tools."""
+
+    def __init__(self, controller: SessionController) -> None:
+        self._controller = controller
+
+    @property
+    def games_directory(self) -> Path:
+        return self._controller._resolved_games_directory()
+
+    @property
+    def model_engine(self) -> Engine | None:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return None
+        return run.session.model_engine
+
+    def get_status_and_state(self) -> dict[str, Any]:
+        return self._controller.snapshot_payload()
+
+    def read_latest_session_log_summary(
+        self,
+        *,
+        game_slug: str | None = None,
+    ) -> dict[str, Any] | None:
+        run = self._controller._active_run
+        if run is not None and run.session_recorder is not None:
+            with contextlib.suppress(Exception):
+                run.session_recorder.flush()
+        from app.agent.tools import summarize_latest_session_log
+
+        return summarize_latest_session_log(
+            self._controller._resolved_sessions_log_directory(),
+            game_slug=game_slug,
+        )
+
+    async def start_watch(
+        self,
+        *,
+        window_name: str,
+        game_name: str | None = None,
+        pacing: str = "auto",
+    ) -> dict[str, Any]:
+        normalized_pacing: Literal["auto", "fast", "balanced", "strategy"] = (
+            pacing
+            if pacing in ("auto", "fast", "balanced", "strategy")
+            else "auto"
+        )
+        start_request = SessionStartRequest(
+            window_name=window_name,
+            game_name=game_name,
+            pacing=normalized_pacing,
+        )
+        snapshot = await self._controller.start(start_request)
+        self._controller._guard_active_run_if_agent_turn_in_progress()
+        return snapshot
+
+    async def stop_watch(self) -> dict[str, Any]:
+        return await self._controller.stop(reason="agent_stop")
+
+    async def pause_watch(self) -> dict[str, Any]:
+        return await self._controller.pause()
+
+    async def resume_watch(self) -> dict[str, Any]:
+        return await self._controller.resume()
+
+    async def set_mute(self, *, muted: bool) -> dict[str, Any]:
+        return await self._controller.mute(muted=muted)
+
+    def get_live_frame_jpeg(self) -> bytes | None:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return None
+        try:
+            frame = run.session.capture_source.latest_frame()
+        except CaptureError:
+            return None
+        if frame is None:
+            return None
+        return encode_jpeg(
+            frame.image_bgr,
+            max_side=run.session.config.jpeg_max_side,
+            quality=run.session.config.jpeg_quality,
+        )
+
+    def get_live_frame_bgr(self) -> Any | None:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return None
+        try:
+            frame = run.session.capture_source.latest_frame()
+        except CaptureError:
+            return None
+        return frame.image_bgr if frame is not None else None
+
+    async def get_recent_mp4(self, *, duration_seconds: float = 8.0) -> bytes | None:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return None
+        try:
+            clip = await run.session.capture_source.recent_mp4(duration_seconds)
+        except (CaptureError, NotImplementedError):
+            return None
+        if clip.frame_count < 1 or not clip.mp4_bytes:
+            return None
+        return clip.mp4_bytes
+
+    async def bootstrap_match(self, *, force: bool = True) -> dict[str, Any]:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return {
+                "ok": False,
+                "reason": "no_active_session",
+                "message": "当前没有运行中的观战会话，请先连接游戏窗口。",
+            }
+        result = await run.session.bootstrap_match(force=force)
+        if result is None:
+            return {
+                "ok": False,
+                "reason": "bootstrap_failed",
+                "message": "开局建档未能完成，请稍后重试。",
+            }
+        return {
+            "ok": True,
+            "model": result.model,
+            "latency_seconds": round(result.latency_seconds, 3),
+            "summary_note": result.summary_note,
+            "anchored_fields": [
+                {
+                    "field_name": field_item.field_name,
+                    "label": field_item.label,
+                    "value": field_item.value,
+                    "confidence": round(field_item.confidence, 3),
+                }
+                for field_item in result.anchored_fields
+            ],
+        }
+
+    def reload_active_profile(
+        self,
+        *,
+        game_slug: str | None = None,
+    ) -> dict[str, Any]:
+        run = self._controller._active_run
+        if run is None or not self._controller.is_active:
+            return {"reloaded": False, "game_slug": game_slug}
+        if game_slug and slugify_game_name(game_slug) != run.session.profile.game_slug:
+            return {
+                "reloaded": False,
+                "game_slug": run.session.profile.game_slug,
+            }
+        updated_profile = run.session.reload_profile()
+        return {
+            "reloaded": True,
+            "game_slug": updated_profile.game_slug,
+            "has_custom_wiki": updated_profile.has_custom_wiki,
+            "hud_regions_count": len(updated_profile.hud_regions),
+        }
+
+
+class SessionController:
+    """Server-lifetime coordinator bridging ``WatchSession``, Outer Agent, TTS, and SSE.
+
+    SSE subscribers connected to ``GET /api/events`` and conversation history
+    live on this controller rather than on any single ``WatchSession`` so UI
+    tabs stay continuous across ``IDLE -> start -> window_closed -> post-match
+    review -> start`` cycles.
     """
 
     def __init__(
@@ -273,6 +539,9 @@ class SessionController:
         capture_factory: Callable[[CaptureConfig], CaptureSource] = ProcessCapture,
         engine_factory: Callable[[Settings], Engine] = create_engine,
         tts_consumer_factory: Callable[..., Any] = create_tts_consumer,
+        agent_backend_factory: Callable[..., AgentBackend] = create_agent_backend,
+        web_searcher_factory: Callable[[Settings], Any] | None = None,
+        ocr_callable: OcrCallable | None = None,
         keepalive_interval_seconds: float = DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
         subscriber_queue_maxsize: int = DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE,
         games_directory: Path | None = None,
@@ -293,18 +562,61 @@ class SessionController:
         self._capture_factory = capture_factory
         self._engine_factory = engine_factory
         self._tts_consumer_factory = tts_consumer_factory
+        self._agent_backend_factory = agent_backend_factory
+        self._web_searcher_factory = web_searcher_factory
+        self._ocr_callable = ocr_callable
         self._keepalive_interval_seconds = float(keepalive_interval_seconds)
         self._subscriber_queue_maxsize = subscriber_queue_maxsize
         self._games_directory = games_directory
         self._sessions_log_directory = sessions_log_directory
 
         self._lifecycle_lock = asyncio.Lock()
+        self._agent_turn_lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[OutboundSSEEvent | None]] = set()
         self._next_event_id = 0
         self._next_session_id = 0
+        self._next_reply_id = 1
+        self._next_question_id = 1
+
         self._active_run: _SessionRun | None = None
         self._preferred_muted = False
         self._shutdown_called = False
+
+        # Controller-lifetime conversation history surviving across sessions.
+        self._chat_history: deque[dict[str, Any]] = deque(
+            maxlen=DEFAULT_CHAT_HISTORY_MAX_ITEMS
+        )
+        self._conversation_turns: deque[Turn] = deque(
+            maxlen=DEFAULT_CONVERSATION_TURNS_MAX
+        )
+
+        # Outer-agent turn tracking & cancellation fencing.
+        self._runtime_port = _ControllerAgentRuntimePort(self)
+        self._active_agent_task: asyncio.Task[tuple[ReplyResult | None, list[dict[str, Any]]]] | None = None
+        self._active_agent_reply_id: int | None = None
+        self._cancelled_agent_reply_ids: set[int] = set()
+        self._guarded_external_sessions: set[WatchSession] = set()
+
+        # On-demand idle TTS consumer (used for IDLE outer-agent chat replies).
+        self._idle_speech_consumer: Any | None = None
+        self._idle_tts_queue: asyncio.Queue[SessionEvent | None] | None = None
+        self._idle_tts_task: asyncio.Task[None] | None = None
+        self._idle_tts_enabled = False
+        self._idle_tts_status_reason = "idle"
+
+    def _resolved_games_directory(self) -> Path:
+        return (
+            self._games_directory
+            if self._games_directory is not None
+            else GAMES_DIR
+        )
+
+    def _resolved_sessions_log_directory(self) -> Path:
+        return (
+            self._sessions_log_directory
+            if self._sessions_log_directory is not None
+            else SESSIONS_LOG_DIR
+        )
 
     @property
     def subscribers_count(self) -> int:
@@ -329,6 +641,27 @@ class SessionController:
     def _allocate_event_id(self) -> int:
         self._next_event_id += 1
         return self._next_event_id
+
+    def _allocate_reply_id(self) -> int:
+        allocated = self._next_reply_id
+        self._next_reply_id += 1
+        return allocated
+
+    def _allocate_question_id(self) -> int:
+        allocated = self._next_question_id
+        self._next_question_id += 1
+        return allocated
+
+    def _guard_active_run_if_agent_turn_in_progress(self) -> None:
+        """Suppress heartbeat ticks on a newly started session while an agent turn is active."""
+        if self._active_agent_task is None or self._active_agent_task.done():
+            return
+        run = self._active_run
+        if run is None:
+            return
+        if run.session not in self._guarded_external_sessions:
+            run.session.begin_external_turn()
+            self._guarded_external_sessions.add(run.session)
 
     def _broadcast_outbound(self, outbound: OutboundSSEEvent) -> OutboundSSEEvent:
         if self._shutdown_called:
@@ -356,9 +689,18 @@ class SessionController:
 
     def _build_run_tts_status(self, run: _SessionRun | None) -> dict[str, Any]:
         if run is None:
+            if self._idle_tts_enabled and self._idle_speech_consumer is not None:
+                consumer = self._idle_speech_consumer
+                return build_tts_status_payload(
+                    enabled=True,
+                    status_reason=self._idle_tts_status_reason,
+                    muted=bool(consumer.is_muted),
+                    config=getattr(consumer, "config", None),
+                    stats=consumer.stats(),
+                )
             return build_tts_status_payload(
                 enabled=False,
-                status_reason="idle",
+                status_reason=self._idle_tts_status_reason,
                 muted=self._preferred_muted,
             )
         if not run.tts_enabled or run.speech_consumer is None:
@@ -382,12 +724,15 @@ class SessionController:
         *,
         active: bool | None = None,
     ) -> dict[str, Any]:
+        serialized_history = _clone_chat_history(self._chat_history)
         if run is None:
             return build_controller_snapshot_payload(
                 active=False,
+                agent_backend="langchain",
                 tts_status=self._build_run_tts_status(None),
                 subscribers_count=len(self._subscribers),
                 last_event_id=self._next_event_id,
+                chat_history=serialized_history,
             )
         session_snapshot = run.session.snapshot()
         resolved_active = (
@@ -407,13 +752,14 @@ class SessionController:
             session_snapshot=session_snapshot,
             target_label=run.target_label,
             engine_name=run.engine_name,
+            agent_backend="langchain",
             models=run.models_summary,
             dry_run=run.dry_run,
             session_log_path=log_path,
             tts_status=self._build_run_tts_status(run),
             subscribers_count=len(self._subscribers),
             last_event_id=self._next_event_id,
-            chat_history=tuple(dict(entry) for entry in run.chat_history),
+            chat_history=serialized_history,
         )
 
     def health_payload(self) -> dict[str, Any]:
@@ -494,6 +840,159 @@ class SessionController:
 
         return speech_consumer, True, "active"
 
+    async def _ensure_idle_tts_consumer(self, settings: Settings) -> Any | None:
+        """Lazily initialize an on-demand ``SpeechConsumer`` for ``IDLE`` outer-agent chat."""
+        if self._idle_speech_consumer is not None:
+            return self._idle_speech_consumer
+        if (
+            self._tts_consumer_factory is create_tts_consumer
+            and settings.openrouter_api_key is None
+        ):
+            self._idle_tts_enabled = False
+            self._idle_tts_status_reason = "missing_api_key"
+            return None
+
+        def on_idle_tts_error(message: str) -> None:
+            sanitized = _redact_secrets(message, settings)
+            self._broadcast_event(
+                "session_error",
+                {
+                    "stage": "tts",
+                    "message": sanitized,
+                    "recoverable": True,
+                },
+            )
+            if self._active_run is None:
+                self._broadcast_event("tts_status", self._build_run_tts_status(None))
+
+        try:
+            speech_consumer = self._tts_consumer_factory(
+                settings,
+                on_error=on_idle_tts_error,
+            )
+        except TTSError as error:
+            self._idle_tts_enabled = False
+            self._idle_tts_status_reason = (
+                "missing_api_key"
+                if "OPENROUTER_API_KEY" in str(error)
+                else "tts_unavailable"
+            )
+            return None
+
+        try:
+            speech_consumer.warmup_player()
+        except TTSError:
+            with contextlib.suppress(Exception):
+                await speech_consumer.aclose()
+            self._idle_tts_enabled = False
+            self._idle_tts_status_reason = "audio_device_unavailable"
+            return None
+
+        if self._preferred_muted:
+            await speech_consumer.set_muted(True)
+
+        event_queue: asyncio.Queue[SessionEvent | None] = asyncio.Queue(maxsize=256)
+        tts_task = asyncio.create_task(
+            speech_consumer.run(_consume_event_queue(event_queue)),
+            name="api-idle-tts-consumer",
+        )
+        self._idle_speech_consumer = speech_consumer
+        self._idle_tts_queue = event_queue
+        self._idle_tts_task = tts_task
+        self._idle_tts_enabled = True
+        self._idle_tts_status_reason = "active"
+        await asyncio.sleep(0)
+        self._broadcast_event("tts_status", self._build_run_tts_status(None))
+        return speech_consumer
+
+    async def _teardown_idle_tts_consumer(self) -> None:
+        """Close the on-demand idle ``SpeechConsumer`` if running."""
+        consumer = self._idle_speech_consumer
+        event_queue = self._idle_tts_queue
+        tts_task = self._idle_tts_task
+        self._idle_speech_consumer = None
+        self._idle_tts_queue = None
+        self._idle_tts_task = None
+        self._idle_tts_enabled = False
+        self._idle_tts_status_reason = "idle"
+
+        if event_queue is not None:
+            _put_tts_event_nowait(event_queue, None)
+        if tts_task is not None and not tts_task.done():
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(tts_task),
+                    timeout=_TTS_TASK_SHUTDOWN_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                tts_task.cancel()
+                await asyncio.gather(tts_task, return_exceptions=True)
+            except BaseException:
+                await asyncio.gather(tts_task, return_exceptions=True)
+        if consumer is not None:
+            with contextlib.suppress(Exception):
+                await consumer.aclose()
+
+    async def _interrupt_all_tts(self, *, reason: str) -> bool:
+        """Interrupt active-session TTS and/or idle TTS playback."""
+        interrupted = False
+        run = self._active_run
+        if run is not None and run.speech_consumer is not None:
+            if await run.speech_consumer.interrupt(reason=reason):
+                interrupted = True
+        if self._idle_speech_consumer is not None:
+            if await self._idle_speech_consumer.interrupt(reason=reason):
+                interrupted = True
+        return interrupted
+
+    async def _merged_run_tts_events(
+        self,
+        run: _SessionRun,
+    ) -> AsyncIterator[SessionEvent]:
+        """Merge ``run.session.events()`` and outer-agent TTS events into one stream."""
+        merged_queue: asyncio.Queue[SessionEvent | None] = asyncio.Queue(maxsize=256)
+        external_queue = run.external_tts_queue
+
+        async def _forward_session() -> None:
+            try:
+                async for event in run.session.events():
+                    _put_tts_event_nowait(merged_queue, event)
+            finally:
+                _put_tts_event_nowait(merged_queue, None)
+
+        async def _forward_external() -> None:
+            if external_queue is None:
+                return
+            while True:
+                event = await external_queue.get()
+                if event is None:
+                    break
+                _put_tts_event_nowait(merged_queue, event)
+
+        session_forwarder = asyncio.create_task(
+            _forward_session(),
+            name=f"api-tts-forward-session-{run.session_id}",
+        )
+        external_forwarder = asyncio.create_task(
+            _forward_external(),
+            name=f"api-tts-forward-external-{run.session_id}",
+        )
+        try:
+            while True:
+                event = await merged_queue.get()
+                if event is None:
+                    break
+                yield event
+        finally:
+            for task in (session_forwarder, external_forwarder):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                session_forwarder,
+                external_forwarder,
+                return_exceptions=True,
+            )
+
     async def _pump_session_events(self, run: _SessionRun) -> None:
         """Forward all ``WatchSession`` events to SSE subscribers and clean up on exit."""
         try:
@@ -518,7 +1017,28 @@ class SessionController:
                             timestamp_epoch=outbound.timestamp_epoch,
                             payload={**outbound.payload, "message": redacted_message},
                         )
-                _record_chat_history_event(run.chat_history, event, outbound)
+
+                if isinstance(event, UserQuestionEvent):
+                    run.question_texts_by_id[event.question_id] = event.text
+                elif isinstance(event, ReplyCompletedEvent):
+                    cleaned_reply = event.result.text.strip()
+                    if cleaned_reply:
+                        if (
+                            event.origin is ReplyOrigin.USER_ASK
+                            and event.question_id is not None
+                        ):
+                            question_text = run.question_texts_by_id.pop(
+                                event.question_id, ""
+                            ).strip()
+                            if question_text:
+                                self._conversation_turns.append(
+                                    Turn(role="user", text=question_text)
+                                )
+                        self._conversation_turns.append(
+                            Turn(role="assistant", text=cleaned_reply)
+                        )
+
+                _record_chat_history_event(self._chat_history, event, outbound)
                 self._broadcast_outbound(outbound)
         finally:
             await self._cleanup_run_after_stream(run)
@@ -526,6 +1046,9 @@ class SessionController:
     async def _cleanup_run_after_stream(self, run: _SessionRun) -> None:
         """Finalize TTS, recorder, and detach ``run`` once its event stream ends."""
         try:
+            if run.external_tts_queue is not None:
+                _put_tts_event_nowait(run.external_tts_queue, None)
+
             if run.tts_task is not None and not run.tts_task.done():
                 try:
                     await asyncio.wait_for(
@@ -590,6 +1113,9 @@ class SessionController:
                 if self._active_run is existing_run:
                     self._active_run = None
 
+            # Release any idle TTS audio stream before opening the session's TTS stream.
+            await self._teardown_idle_tts_consumer()
+
             base_settings = self._settings_loader()
             settings = _apply_request_settings_overrides(base_settings, request_body)
             models_summary: dict[str, Any] = dict(describe_configured_models(settings))
@@ -605,11 +1131,7 @@ class SessionController:
                 or DEFAULT_GAME_SLUG
             )
             game_slug = slugify_game_name(raw_game_name)
-            games_dir = (
-                self._games_directory
-                if self._games_directory is not None
-                else GAMES_DIR
-            )
+            games_dir = self._resolved_games_directory()
             profile = load_game_profile(game_slug, games_directory=games_dir)
             pacing_mode = resolve_pacing_mode(request_body.pacing, profile)
 
@@ -662,6 +1184,9 @@ class SessionController:
                     session_config,
                     owns_capture=True,
                     owns_engine=True,
+                    ocr_callable=self._ocr_callable,
+                    reply_id_allocator=self._allocate_reply_id,
+                    question_id_allocator=self._allocate_question_id,
                 )
 
                 speech_consumer, tts_enabled, tts_status_reason = (
@@ -675,11 +1200,7 @@ class SessionController:
 
                 session_recorder: SessionRecorder | None = None
                 if request_body.enable_session_log:
-                    sessions_dir = (
-                        self._sessions_log_directory
-                        if self._sessions_log_directory is not None
-                        else SESSIONS_LOG_DIR
-                    )
+                    sessions_dir = self._resolved_sessions_log_directory()
                     log_path = default_session_log_path(
                         game_slug=session.profile.game_slug,
                         sessions_directory=sessions_dir,
@@ -694,6 +1215,11 @@ class SessionController:
                     )
 
                 self._next_session_id += 1
+                external_tts_queue: asyncio.Queue[SessionEvent | None] | None = (
+                    asyncio.Queue(maxsize=256)
+                    if speech_consumer is not None
+                    else None
+                )
                 run = _SessionRun(
                     session_id=self._next_session_id,
                     session=session,
@@ -705,6 +1231,7 @@ class SessionController:
                     speech_consumer=speech_consumer,
                     tts_enabled=tts_enabled,
                     tts_status_reason=tts_status_reason,
+                    external_tts_queue=external_tts_queue,
                     session_recorder=session_recorder,
                 )
 
@@ -715,16 +1242,18 @@ class SessionController:
                 run.event_pump_task = event_pump_task
                 if speech_consumer is not None:
                     tts_task = asyncio.create_task(
-                        speech_consumer.run(session.events()),
+                        speech_consumer.run(self._merged_run_tts_events(run)),
                         name=f"api-tts-consumer-{run.session_id}",
                     )
                     run.tts_task = tts_task
 
-                # Yield once so both subscribers register on session.events()
-                # before session.start() emits the initial RUNNING status event.
+                # Yield twice so both _pump_session_events and the merged TTS
+                # forwarder register on session.events() before session.start().
+                await asyncio.sleep(0)
                 await asyncio.sleep(0)
 
                 self._active_run = run
+                self._guard_active_run_if_agent_turn_in_progress()
                 try:
                     await session.start()
                 except CaptureError as error:
@@ -823,31 +1352,59 @@ class SessionController:
                 run.session.resume()
             return self._build_snapshot_for_run(run)
 
+    async def _cancel_active_agent_turn(self) -> bool:
+        """Cancel any in-flight outer agent stream without cancelling the current task."""
+        agent_task = self._active_agent_task
+        reply_id = self._active_agent_reply_id
+        if (
+            agent_task is None
+            or agent_task.done()
+            or reply_id is None
+            or asyncio.current_task() is agent_task
+        ):
+            return False
+
+        self._cancelled_agent_reply_ids.add(reply_id)
+        agent_task.cancel()
+        try:
+            await agent_task
+        except asyncio.CancelledError:
+            if agent_task.cancelled():
+                return True
+            self._cancelled_agent_reply_ids.discard(reply_id)
+            raise
+        except Exception:
+            self._cancelled_agent_reply_ids.discard(reply_id)
+            return False
+
+        self._cancelled_agent_reply_ids.discard(reply_id)
+        return False
+
     async def cancel(self) -> dict[str, bool]:
-        """Unified interrupt cancelling any in-flight reply and trailing TTS playback."""
+        """Unified interrupt cancelling watch reply, outer agent stream, and TTS."""
+        agent_cancelled = await self._cancel_active_agent_turn()
+
         run = self._active_run
-        if run is None or run.session.status not in (
+        session_cancelled = False
+        if run is not None and run.session.status in (
             SessionStatus.RUNNING,
             SessionStatus.PAUSED,
         ):
-            return {
-                "reply_cancelled": False,
-                "tts_interrupted": False,
-            }
+            session_cancelled = await run.session.cancel_reply()
 
-        reply_cancelled = await run.session.cancel_reply()
-        tts_interrupted = (
-            await run.speech_consumer.interrupt(reason="user_cancel")
-            if run.speech_consumer is not None
-            else False
-        )
+        tts_interrupted = await self._interrupt_all_tts(reason="user_cancel")
         return {
-            "reply_cancelled": bool(reply_cancelled),
+            "reply_cancelled": bool(agent_cancelled or session_cancelled),
             "tts_interrupted": bool(tts_interrupted),
         }
 
-    async def ask(self, request_body: SessionAskRequest) -> dict[str, Any]:
-        """Preempt any ongoing reply/TTS and answer a user question with the live frame."""
+    async def _run_direct_session_ask(
+        self,
+        *,
+        question_text: str,
+        tier: Literal["fast", "medium", "strong"],
+    ) -> dict[str, Any]:
+        """Delegate a direct screenshot-grounded question onto the active ``WatchSession``."""
         run = self._active_run
         if run is None or run.session.status not in (
             SessionStatus.RUNNING,
@@ -857,13 +1414,14 @@ class SessionController:
                 "No active watch session. Start watching a game window before asking."
             )
 
+        await self._cancel_active_agent_turn()
         if run.speech_consumer is not None:
             await run.speech_consumer.interrupt(reason="user_ask")
 
         try:
             outcome = await run.session.ask(
-                request_body.text,
-                tier=request_body.tier,
+                question_text,
+                tier=tier,
             )
         except RuntimeError as error:
             raise SessionConflictError(str(error)) from None
@@ -881,7 +1439,7 @@ class SessionController:
             raise TimeoutError(redacted) from None
 
         # Yield once so _pump_session_events drains final reply events into
-        # run.chat_history and SSE subscriber queues before the HTTP response returns.
+        # controller chat_history and SSE subscriber queues before returning.
         await asyncio.sleep(0)
 
         return {
@@ -894,6 +1452,456 @@ class SessionController:
             "model": outcome.result.model if outcome.result is not None else None,
         }
 
+    async def ask(self, request_body: SessionAskRequest) -> dict[str, Any]:
+        """Preempt any ongoing reply/TTS and answer a user question with the live frame."""
+        return await self._run_direct_session_ask(
+            question_text=request_body.text,
+            tier=request_body.tier,
+        )
+
+    def _build_agent_instructions(
+        self,
+        *,
+        game_name_hint: str | None,
+    ) -> str:
+        from app.agent.tools import OUTER_AGENT_SYSTEM_PROMPT
+
+        sections: list[str] = [OUTER_AGENT_SYSTEM_PROMPT]
+        run = self._active_run
+        if run is not None and self.is_active:
+            session_snapshot = run.session.snapshot()
+            sections.append(
+                "## 当前运行时上下文\n"
+                f"- 观战状态：`{session_snapshot.status.value}`（窗口：`{run.target_label}`，游戏：`{session_snapshot.game_slug}`）\n"
+                f"- 开局阵容锚点锁死：`{'已完成' if session_snapshot.bootstrap_completed else '尚未完成'}`\n"
+                f"- 实时画面帧已随本轮消息附上（如有需要可再调用 `inspect_live_game_media` 看最新单帧或回看最近录屏）。\n\n"
+                f"{session_snapshot.context_markdown.strip()}"
+            )
+        else:
+            hint_line = (
+                f"- 玩家提及/当前倾向的游戏：`{game_name_hint}`\n"
+                if game_name_hint
+                else ""
+            )
+            sections.append(
+                "## 当前运行时上下文\n"
+                "- 观战状态：`idle`（当前未连接游戏窗口，处于全时段自由聊天/开局前准备/赛后复盘模式）。\n"
+                f"{hint_line}"
+                "- 如需启动观战，必须先确认玩家明确提供的游戏窗口标题，再调用 `control_watch_session(action=\"start\")`。"
+            )
+        return "\n\n".join(sections)
+
+    async def _capture_optional_agent_frame(
+        self,
+    ) -> tuple[tuple[bytes, ...], int | None]:
+        """Capture a fresh JPEG frame off-thread when a watch session is active."""
+        run = self._active_run
+        if run is None or not self.is_active:
+            return (), None
+        try:
+            frame = run.session.capture_source.latest_frame()
+        except CaptureError:
+            return (), None
+        if frame is None:
+            return (), None
+        try:
+            jpeg_bytes = await asyncio.to_thread(
+                encode_jpeg,
+                frame.image_bgr,
+                max_side=run.session.config.jpeg_max_side,
+                quality=run.session.config.jpeg_quality,
+            )
+        except (RuntimeError, ValueError):
+            return (), None
+        return (jpeg_bytes,), frame.sequence
+
+    def _emit_controller_session_event(
+        self,
+        event: SessionEvent,
+        *,
+        settings: Settings | None = None,
+    ) -> OutboundSSEEvent:
+        """Broadcast one controller-originated ``SessionEvent`` and update ``chat_history``."""
+        outbound = build_outbound_event_from_session_event(
+            event,
+            event_id=self._allocate_event_id(),
+        )
+        if isinstance(event, SessionErrorEvent) and settings is not None:
+            redacted = _redact_secrets(outbound.payload["message"], settings)
+            if redacted != outbound.payload["message"]:
+                outbound = OutboundSSEEvent(
+                    event_id=outbound.event_id,
+                    event_type=outbound.event_type,
+                    timestamp_epoch=outbound.timestamp_epoch,
+                    payload={**outbound.payload, "message": redacted},
+                )
+        _record_chat_history_event(self._chat_history, event, outbound)
+        return self._broadcast_outbound(outbound)
+
+    async def _emit_agent_tts_event(
+        self,
+        event: SessionEvent,
+        *,
+        speak_tts: bool,
+        settings: Settings,
+        started_event: ReplyStartedEvent,
+        started_tts_targets: set[int],
+    ) -> None:
+        """Forward outer-agent reply events to active-session TTS or lazy idle TTS."""
+        if not speak_tts or self._preferred_muted:
+            return
+
+        run = self._active_run
+        if (
+            run is not None
+            and run.tts_enabled
+            and run.external_tts_queue is not None
+            and run.speech_consumer is not None
+        ):
+            target_queue = run.external_tts_queue
+            target_id = id(target_queue)
+            if target_id not in started_tts_targets and not isinstance(
+                event, ReplyStartedEvent
+            ):
+                _put_tts_event_nowait(target_queue, started_event)
+            started_tts_targets.add(target_id)
+            _put_tts_event_nowait(target_queue, event)
+            return
+
+        if run is None:
+            idle_consumer = await self._ensure_idle_tts_consumer(settings)
+            if idle_consumer is not None and self._idle_tts_queue is not None:
+                target_queue = self._idle_tts_queue
+                target_id = id(target_queue)
+                if target_id not in started_tts_targets and not isinstance(
+                    event, ReplyStartedEvent
+                ):
+                    _put_tts_event_nowait(target_queue, started_event)
+                started_tts_targets.add(target_id)
+                _put_tts_event_nowait(target_queue, event)
+
+    async def chat(self, request_body: ChatRequest) -> dict[str, Any]:
+        """Handle always-on ``POST /api/chat`` across ``IDLE`` and active sessions."""
+        if self._shutdown_called:
+            raise SessionConflictError("Server is shutting down.")
+
+        # In-game fast/medium/strong direct single-shot vision path.
+        if self.is_active and request_body.mode in ("fast", "medium", "strong"):
+            ask_result = await self._run_direct_session_ask(
+                question_text=request_body.text,
+                tier=request_body.mode,
+            )
+            return {
+                "question_id": ask_result["question_id"],
+                "reply_id": ask_result["reply_id"],
+                "mode": request_body.mode,
+                "origin": ReplyOrigin.USER_ASK.value,
+                "frame_sequence": ask_result["frame_sequence"],
+                "cancelled": ask_result["cancelled"],
+                "text": ask_result["text"],
+                "model": ask_result["model"],
+                "tool_activities": [],
+            }
+
+        # Outer LangChain Agent path (IDLE or in-game mode="agent").
+        await self._cancel_active_agent_turn()
+        active_run = self._active_run
+        if active_run is not None and active_run.session.status in (
+            SessionStatus.RUNNING,
+            SessionStatus.PAUSED,
+        ):
+            await active_run.session.cancel_reply()
+        await self._interrupt_all_tts(reason="agent_chat")
+
+        async with self._agent_turn_lock:
+            settings = self._settings_loader()
+            guarded_sessions = self._guarded_external_sessions
+            guarded_sessions.clear()
+
+            current_run = self._active_run
+            if current_run is not None and self.is_active:
+                current_run.session.begin_external_turn()
+                guarded_sessions.add(current_run.session)
+
+            searcher: Any | None = None
+            agent_backend: AgentBackend | None = None
+            try:
+                question_id = self._allocate_question_id()
+                reply_id = self._allocate_reply_id()
+                images, frame_sequence = await self._capture_optional_agent_frame()
+                instructions = self._build_agent_instructions(
+                    game_name_hint=request_body.game_name,
+                )
+                history_snapshot = tuple(self._conversation_turns)
+
+                from app.agent.tools import build_agent_tools
+                from app.agent.wiki import GroundedWebSearcher
+
+                searcher = (
+                    self._web_searcher_factory(settings)
+                    if self._web_searcher_factory is not None
+                    else GroundedWebSearcher(settings)
+                )
+                tools = build_agent_tools(
+                    self._runtime_port,
+                    settings=settings,
+                    searcher=searcher,
+                    engine_factory=self._engine_factory,
+                    ocr_callable=self._ocr_callable,
+                )
+                agent_backend = self._agent_backend_factory(
+                    settings,
+                    tools=tools,
+                )
+
+                now_epoch = time.time()
+                user_event = UserQuestionEvent(
+                    question_id=question_id,
+                    text=request_body.text,
+                    tier="agent",
+                    frame_sequence=frame_sequence,
+                    timestamp_epoch=now_epoch,
+                )
+                self._emit_controller_session_event(user_event, settings=settings)
+
+                started_event = ReplyStartedEvent(
+                    reply_id=reply_id,
+                    route=ModelRoute.TACTICAL_ADVICE,
+                    tier="agent",
+                    frame_sequence=frame_sequence or 0,
+                    timestamp_epoch=time.time(),
+                    media_count=len(images),
+                    used_video_escalation=False,
+                    origin=ReplyOrigin.AGENT_CHAT,
+                    question_id=question_id,
+                )
+                self._emit_controller_session_event(started_event, settings=settings)
+
+                started_tts_targets: set[int] = set()
+                await self._emit_agent_tts_event(
+                    started_event,
+                    speak_tts=request_body.speak_tts,
+                    settings=settings,
+                    started_event=started_event,
+                    started_tts_targets=started_tts_targets,
+                )
+
+                agent_request = AgentRunRequest(
+                    instructions=instructions,
+                    user_text=request_body.text,
+                    history=history_snapshot,
+                    images=images,
+                    mime_type="image/jpeg",
+                    tools=tools,
+                )
+
+                async def _consume_agent_stream() -> tuple[
+                    ReplyResult | None, list[dict[str, Any]]
+                ]:
+                    partial_chunks: list[str] = []
+                    recorded_activities: list[dict[str, Any]] = []
+                    completed_result: ReplyResult | None = None
+                    try:
+                        async for agent_event in agent_backend.stream(agent_request):
+                            if isinstance(agent_event, ToolActivityEvent):
+                                outbound_tool = build_outbound_tool_activity_event(
+                                    event_id=self._allocate_event_id(),
+                                    reply_id=reply_id,
+                                    question_id=question_id,
+                                    call_id=agent_event.call_id,
+                                    tool_name=agent_event.tool_name,
+                                    status=agent_event.status,
+                                    arguments_summary=agent_event.arguments_summary,
+                                    result_summary=agent_event.result_summary,
+                                    latency_seconds=agent_event.latency_seconds,
+                                )
+                                _upsert_tool_activity_history(
+                                    self._chat_history,
+                                    reply_id=reply_id,
+                                    activity_payload=outbound_tool.payload,
+                                )
+                                recorded_activities.append(dict(outbound_tool.payload))
+                                self._broadcast_outbound(outbound_tool)
+                            elif isinstance(agent_event, TextDelta):
+                                partial_chunks.append(agent_event.text)
+                                delta_event = ReplyTextDeltaEvent(
+                                    reply_id=reply_id,
+                                    text=agent_event.text,
+                                )
+                                self._emit_controller_session_event(
+                                    delta_event,
+                                    settings=settings,
+                                )
+                                await self._emit_agent_tts_event(
+                                    delta_event,
+                                    speak_tts=request_body.speak_tts,
+                                    settings=settings,
+                                    started_event=started_event,
+                                    started_tts_targets=started_tts_targets,
+                                )
+                            elif isinstance(agent_event, ReplyDone):
+                                completed_result = agent_event.result
+                    except asyncio.CancelledError:
+                        cancelled_event = ReplyCancelledEvent(
+                            reply_id=reply_id,
+                            partial_text="".join(partial_chunks),
+                            timestamp_epoch=time.time(),
+                        )
+                        self._emit_controller_session_event(
+                            cancelled_event,
+                            settings=settings,
+                        )
+                        await self._emit_agent_tts_event(
+                            cancelled_event,
+                            speak_tts=request_body.speak_tts,
+                            settings=settings,
+                            started_event=started_event,
+                            started_tts_targets=started_tts_targets,
+                        )
+                        raise
+                    except (EngineError, TimeoutError) as error:
+                        cancelled_event = ReplyCancelledEvent(
+                            reply_id=reply_id,
+                            partial_text="".join(partial_chunks),
+                            timestamp_epoch=time.time(),
+                        )
+                        self._emit_controller_session_event(
+                            cancelled_event,
+                            settings=settings,
+                        )
+                        await self._emit_agent_tts_event(
+                            cancelled_event,
+                            speak_tts=request_body.speak_tts,
+                            settings=settings,
+                            started_event=started_event,
+                            started_tts_targets=started_tts_targets,
+                        )
+                        redacted_message = _redact_secrets(
+                            str(error) or "Outer agent request failed.",
+                            settings,
+                        )
+                        self._emit_controller_session_event(
+                            SessionErrorEvent(
+                                stage="agent_chat",
+                                message=redacted_message,
+                                recoverable=True,
+                                timestamp_epoch=time.time(),
+                            ),
+                            settings=settings,
+                        )
+                        if isinstance(error, TimeoutError):
+                            raise TimeoutError(redacted_message) from None
+                        raise EngineError(redacted_message) from None
+
+                    if completed_result is None:
+                        raise EngineError(
+                            "Outer agent stream ended without a final ReplyDone event."
+                        )
+
+                    completed_event = ReplyCompletedEvent(
+                        reply_id=reply_id,
+                        route=ModelRoute.TACTICAL_ADVICE,
+                        tier="agent",
+                        frame_sequence=frame_sequence or 0,
+                        result=completed_result,
+                        timestamp_epoch=time.time(),
+                        media_count=len(images),
+                        used_video_escalation=False,
+                        origin=ReplyOrigin.AGENT_CHAT,
+                        question_id=question_id,
+                    )
+                    self._emit_controller_session_event(
+                        completed_event,
+                        settings=settings,
+                    )
+                    await self._emit_agent_tts_event(
+                        completed_event,
+                        speak_tts=request_body.speak_tts,
+                        settings=settings,
+                        started_event=started_event,
+                        started_tts_targets=started_tts_targets,
+                    )
+
+                    cleaned_text = completed_result.text.strip()
+                    if cleaned_text:
+                        self._conversation_turns.append(
+                            Turn(role="user", text=request_body.text)
+                        )
+                        self._conversation_turns.append(
+                            Turn(role="assistant", text=cleaned_text)
+                        )
+                        active_after = self._active_run
+                        if active_after is not None and self.is_active:
+                            active_after.session.append_external_turn_pair(
+                                request_body.text,
+                                cleaned_text,
+                            )
+
+                    return completed_result, recorded_activities
+
+                agent_task = asyncio.create_task(
+                    _consume_agent_stream(),
+                    name=f"api-agent-chat-{reply_id}",
+                )
+                self._active_agent_task = agent_task
+                self._active_agent_reply_id = reply_id
+
+                was_cancelled = False
+                final_result: ReplyResult | None = None
+                recorded_activities: list[dict[str, Any]] = []
+                try:
+                    final_result, recorded_activities = await agent_task
+                except asyncio.CancelledError:
+                    if reply_id in self._cancelled_agent_reply_ids:
+                        was_cancelled = True
+                    else:
+                        if not agent_task.done():
+                            agent_task.cancel()
+                            await asyncio.gather(agent_task, return_exceptions=True)
+                        raise
+                finally:
+                    if self._active_agent_task is agent_task:
+                        self._active_agent_task = None
+                    if self._active_agent_reply_id == reply_id:
+                        self._active_agent_reply_id = None
+                    self._cancelled_agent_reply_ids.discard(reply_id)
+
+                # Yield twice so queued TTS events drain through forwarder tasks before returning.
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+                return {
+                    "question_id": question_id,
+                    "reply_id": reply_id,
+                    "mode": "agent",
+                    "origin": ReplyOrigin.AGENT_CHAT.value,
+                    "frame_sequence": frame_sequence,
+                    "cancelled": was_cancelled,
+                    "text": final_result.text if final_result is not None else "",
+                    "model": final_result.model if final_result is not None else None,
+                    "tool_activities": recorded_activities,
+                }
+            finally:
+                for guarded_session in tuple(guarded_sessions):
+                    guarded_session.end_external_turn()
+                guarded_sessions.clear()
+                if agent_backend is not None:
+                    with contextlib.suppress(Exception):
+                        await agent_backend.aclose()
+                if searcher is not None and hasattr(searcher, "aclose"):
+                    with contextlib.suppress(Exception):
+                        await searcher.aclose()
+
+    async def clear_chat(self) -> dict[str, Any]:
+        """Clear controller-lifetime ``chat_history`` and text-only ``conversation_turns``."""
+        await self._cancel_active_agent_turn()
+        self._chat_history.clear()
+        self._conversation_turns.clear()
+        return {
+            "cleared": True,
+            "chat_history": [],
+        }
+
     async def mute(self, muted: bool | None = None) -> dict[str, Any]:
         """Toggle or explicitly set TTS mute and broadcast ``tts_status`` to all clients."""
         async with self._lifecycle_lock:
@@ -903,6 +1911,13 @@ class SessionController:
                     new_muted = await run.speech_consumer.toggle_mute()
                 else:
                     await run.speech_consumer.set_muted(muted)
+                    new_muted = bool(muted)
+                self._preferred_muted = bool(new_muted)
+            elif run is None and self._idle_speech_consumer is not None:
+                if muted is None:
+                    new_muted = await self._idle_speech_consumer.toggle_mute()
+                else:
+                    await self._idle_speech_consumer.set_muted(muted)
                     new_muted = bool(muted)
                 self._preferred_muted = bool(new_muted)
             else:
@@ -966,8 +1981,10 @@ class SessionController:
             self._subscribers.discard(subscriber_queue)
 
     async def shutdown(self) -> None:
-        """Stop any active session and cleanly close all open SSE streams."""
+        """Cancel active outer agent turns, stop any session, close TTS, and close SSE."""
+        await self._cancel_active_agent_turn()
         await self.stop(reason="server_shutdown")
+        await self._teardown_idle_tts_consumer()
         self._shutdown_called = True
         for subscriber_queue in tuple(self._subscribers):
             _put_outbound_nowait(subscriber_queue, None)
@@ -975,6 +1992,7 @@ class SessionController:
 
 __all__ = [
     "DEFAULT_CHAT_HISTORY_MAX_ITEMS",
+    "DEFAULT_CONVERSATION_TURNS_MAX",
     "DEFAULT_KEEPALIVE_INTERVAL_SECONDS",
     "DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE",
     "SessionConflictError",

@@ -21,7 +21,13 @@ from app.api.controller import (
     SessionConflictError,
     SessionController,
 )
-from app.api.schemas import MuteRequest, SessionAskRequest, SessionStartRequest
+from app.api.schemas import (
+    ChatMode,
+    ChatRequest,
+    MuteRequest,
+    SessionAskRequest,
+    SessionStartRequest,
+)
 
 if TYPE_CHECKING:
     from app.api.routes import get_session_controller, router
@@ -44,6 +50,8 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "ChatMode",
+    "ChatRequest",
     "DEFAULT_CHAT_HISTORY_MAX_ITEMS",
     "DEFAULT_KEEPALIVE_INTERVAL_SECONDS",
     "DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE",
