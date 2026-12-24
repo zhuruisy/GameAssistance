@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -60,20 +61,25 @@ interface AppContentProps {
   state: WatchSessionState;
   actions: WatchSessionActions;
   appSettings: UseAppSettingsResult;
+  isDesktopShell: boolean;
+  backendStatus: BackendStatusSnapshot | null;
 }
 
-function AppContent({ state, actions, appSettings }: AppContentProps) {
+function AppContent({
+  state,
+  actions,
+  appSettings,
+  isDesktopShell,
+  backendStatus,
+}: AppContentProps) {
   const { language, setLanguage, t } = useI18n();
   const sidebarVolumeId = useId();
   const isWideLayout = useMediaQuery("(min-width: 840px)");
-  const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
   const [desktopLayoutMode, setDesktopLayoutMode] =
     useState<DesktopWindowLayoutMode>(() => loadSavedDesktopLayoutMode());
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [isAlwaysOnTopBusy, setIsAlwaysOnTopBusy] = useState(false);
   const hasUserToggledAlwaysOnTopReference = useRef(false);
-  const [backendStatus, setBackendStatus] =
-    useState<BackendStatusSnapshot | null>(null);
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
   const [activeView, setActiveView] = useState<"chat" | "settings">("chat");
@@ -135,41 +141,6 @@ function AppContent({ state, actions, appSettings }: AppContentProps) {
       isDisposed = true;
     };
   }, [isDesktopShell]);
-
-  useEffect(() => {
-    if (!isDesktopShell || state.connectionState === "connected") {
-      return;
-    }
-    let isDisposed = false;
-    let pollTimerId: ReturnType<typeof setTimeout> | null = null;
-
-    const pollStatus = async (): Promise<void> => {
-      try {
-        const snapshot = await fetchDesktopBackendStatus();
-        if (isDisposed || !snapshot) {
-          return;
-        }
-        setBackendStatus(snapshot);
-        if (snapshot.mode === "starting") {
-          pollTimerId = setTimeout(() => {
-            pollTimerId = null;
-            void pollStatus();
-          }, 350);
-        }
-      } catch {
-        // Ignore transient IPC read errors; SSE reconnect loop continues independently.
-      }
-    };
-
-    void pollStatus();
-
-    return () => {
-      isDisposed = true;
-      if (pollTimerId !== null) {
-        clearTimeout(pollTimerId);
-      }
-    };
-  }, [isDesktopShell, state.connectionState]);
 
   // Sync OS global shortcuts inside Tauri whenever saved settings change.
   const shortcutPtt = appSettings.settings?.values.shortcut_ptt;
@@ -794,18 +765,83 @@ function AppContent({ state, actions, appSettings }: AppContentProps) {
 }
 
 export function App({ sessionOptions }: AppProps) {
-  const { state, actions } = useWatchSession(sessionOptions);
+  const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
+  const [backendStatus, setBackendStatus] =
+    useState<BackendStatusSnapshot | null>(null);
+  const [desktopBackendBaseUrl, setDesktopBackendBaseUrl] = useState<
+    string | null
+  >(null);
+
+  const effectiveApiBaseUrl =
+    sessionOptions?.apiBaseUrl ?? desktopBackendBaseUrl ?? undefined;
+
+  const resolvedSessionOptions = useMemo<UseWatchSessionOptions>(
+    () => ({
+      ...sessionOptions,
+      apiBaseUrl: effectiveApiBaseUrl,
+    }),
+    [sessionOptions, effectiveApiBaseUrl],
+  );
+
+  const { state, actions } = useWatchSession(resolvedSessionOptions);
   const appSettings = useAppSettings({
     connectionState: state.connectionState,
     sseSettingsSnapshot: state.settingsSnapshot,
     sseTtsVolume: state.tts.volume,
-    apiBaseUrl: sessionOptions?.apiBaseUrl,
+    apiBaseUrl: effectiveApiBaseUrl,
     fetchImplementation: sessionOptions?.fetchImplementation,
   });
 
+  useEffect(() => {
+    if (!isDesktopShell) {
+      return;
+    }
+    let isDisposed = false;
+    let pollTimerId: ReturnType<typeof setTimeout> | null = null;
+
+    const pollStatus = async (): Promise<void> => {
+      try {
+        const snapshot = await fetchDesktopBackendStatus();
+        if (isDisposed || !snapshot) {
+          return;
+        }
+        setBackendStatus(snapshot);
+        const trimmedBaseUrl = snapshot.base_url?.trim();
+        if (trimmedBaseUrl) {
+          setDesktopBackendBaseUrl((previous) =>
+            previous === trimmedBaseUrl ? previous : trimmedBaseUrl,
+          );
+        }
+        if (snapshot.mode === "starting") {
+          pollTimerId = setTimeout(() => {
+            pollTimerId = null;
+            void pollStatus();
+          }, 350);
+        }
+      } catch {
+        // Ignore transient IPC read errors; SSE reconnect loop continues independently.
+      }
+    };
+
+    void pollStatus();
+
+    return () => {
+      isDisposed = true;
+      if (pollTimerId !== null) {
+        clearTimeout(pollTimerId);
+      }
+    };
+  }, [isDesktopShell, state.connectionState]);
+
   return (
     <I18nProvider syncedLanguage={appSettings.settings?.values.app_language ?? null}>
-      <AppContent state={state} actions={actions} appSettings={appSettings} />
+      <AppContent
+        state={state}
+        actions={actions}
+        appSettings={appSettings}
+        isDesktopShell={isDesktopShell}
+        backendStatus={backendStatus}
+      />
     </I18nProvider>
   );
 }

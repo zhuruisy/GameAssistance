@@ -275,4 +275,60 @@ describe("tauriDesktop integration", () => {
       suspended: true,
     });
   });
+
+  it("reconnects SSE and routes REST requests to a dynamic relocated backend port reported by Tauri", async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+    mockIsAlwaysOnTop.mockResolvedValue(false);
+    mockInvoke.mockResolvedValue({
+      mode: "managed",
+      base_url: "http://127.0.0.1:54321",
+      managed_by_tauri: true,
+      detail: "已自动启动本地 Python 后端 (127.0.0.1:54321)",
+    } satisfies BackendStatusSnapshot);
+
+    const openedEventSources: StubEventSource[] = [];
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => "{}",
+    }));
+
+    render(
+      <App
+        sessionOptions={{
+          eventSourceFactory: (url) => {
+            const source = new StubEventSource(url);
+            openedEventSources.push(source);
+            return source;
+          },
+          fetchImplementation: fetchMock as unknown as typeof fetch,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        openedEventSources.some(
+          (source) => source.url === "http://127.0.0.1:54321/api/events",
+        ),
+      ).toBe(true);
+    });
+
+    const relocatedSource = openedEventSources.find(
+      (source) => source.url === "http://127.0.0.1:54321/api/events",
+    );
+    expect(relocatedSource).toBeDefined();
+
+    act(() => {
+      relocatedSource?.emitOpen();
+    });
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:54321/api/settings",
+        expect.objectContaining({ method: "GET" }),
+      );
+    });
+  });
 });

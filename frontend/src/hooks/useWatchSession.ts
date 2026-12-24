@@ -127,8 +127,9 @@ export function useWatchSession(
   const eventSourceFactoryReference = useRef(eventSourceFactory);
   eventSourceFactoryReference.current = eventSourceFactory;
 
+  const streamUrl = resolveApiUrl("/api/events", apiBaseUrl);
+
   useEffect(() => {
-    const streamUrl = resolveApiUrl("/api/events", apiBaseUrl);
     let isDisposed = false;
     let activeEventSource: EventSourceLike | null = null;
     let reconnectTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -259,7 +260,7 @@ export function useWatchSession(
       detachActiveEventSource();
     };
   }, [
-    apiBaseUrl,
+    streamUrl,
     initialReconnectDelayMilliseconds,
     maxReconnectDelayMilliseconds,
   ]);

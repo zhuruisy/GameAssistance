@@ -49,7 +49,13 @@ class TestRoleBench(unittest.TestCase):
         names.update(c.image_name for c in EXTRACT_CASES)
         names.update(c.image_name for c in GEN_CASES)
 
-        for name in sorted(names):
+        sorted_names = sorted(names)
+        if not any((CAPTURES_DIR / name).is_file() for name in sorted_names):
+            self.skipTest(
+                "Local git-ignored benchmark screenshots are absent in clean checkouts."
+            )
+
+        for name in sorted_names:
             self.assertTrue(
                 (CAPTURES_DIR / name).is_file(), f"Missing screenshot: {name}"
             )

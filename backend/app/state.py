@@ -26,10 +26,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from app.config import REPO_ROOT, AppLanguage
+from app.config import AppLanguage, resolve_default_games_directory
 
-# Local per-game data root (git-ignored): <repo>/games/<game_slug>/
-GAMES_DIR = REPO_ROOT / "games"
+# Local per-game data root (git-ignored in dev; redirected under %LOCALAPPDATA% in portable mode).
+GAMES_DIR = resolve_default_games_directory()
 
 DEFAULT_GAME_SLUG = "default"
 MAX_SLUG_LENGTH = 64

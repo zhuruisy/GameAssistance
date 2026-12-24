@@ -25,13 +25,15 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_BACKEND_PORT: u16 = 8000;
 pub const BACKEND_DIR_ENV_VAR: &str = "GAME_ASSISTANCE_BACKEND_DIR";
+pub const PORTABLE_DIR_ENV_VAR: &str = "GAME_ASSISTANCE_PORTABLE_DIR";
+pub const DATA_DIR_ENV_VAR: &str = "GAME_ASSISTANCE_DATA_DIR";
 
 const INITIAL_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const INITIAL_PROBE_IO_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const POLL_PROBE_IO_TIMEOUT: Duration = Duration::from_millis(350);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(150);
-const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(15);
+const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const GRACEFUL_STOP_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const GRACEFUL_STOP_IO_TIMEOUT: Duration = Duration::from_millis(650);
 const POST_JOB_CLOSE_WAIT_TIMEOUT: Duration = Duration::from_millis(150);
@@ -62,6 +64,22 @@ pub enum HealthProbeOutcome {
     HealthyGameAssistance,
     Unreachable,
     ForeignServiceOnPort { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortableRuntimeLayout {
+    pub root_directory: PathBuf,
+    pub python_executable: PathBuf,
+    pub backend_directory: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchAddressDecision {
+    ReuseExisting(SocketAddr),
+    SpawnOn {
+        address: SocketAddr,
+        relocated_from_conflict: bool,
+    },
 }
 
 #[cfg(windows)]
@@ -210,6 +228,10 @@ impl BackendSupervisor {
         }
     }
 
+    pub fn current_address(&self) -> SocketAddr {
+        self.lock_state().address
+    }
+
     pub fn start_in_background(&self) {
         let supervisor_handle = self.clone();
         let spawn_result = thread::Builder::new()
@@ -227,59 +249,88 @@ impl BackendSupervisor {
     }
 
     pub(crate) fn run_startup_sequence(&self) {
-        let address = self.address();
+        let preferred_address = self.current_address();
         if self.is_shutting_down() {
             return;
         }
 
-        match probe_backend_health(
-            address,
-            INITIAL_PROBE_CONNECT_TIMEOUT,
-            INITIAL_PROBE_IO_TIMEOUT,
-        ) {
-            HealthProbeOutcome::HealthyGameAssistance => {
+        let (address, relocated_from_conflict) = match resolve_launch_address(preferred_address) {
+            Ok(LaunchAddressDecision::ReuseExisting(reused_address)) => {
                 self.set_status(
                     BackendLifecycleMode::Reused,
                     false,
-                    Some(format!("已复用运行中的本地 Python 后端 ({address})")),
+                    Some(format!("已复用运行中的本地 Python 后端 ({reused_address})")),
                 );
                 return;
             }
-            HealthProbeOutcome::ForeignServiceOnPort { detail } => {
-                self.set_status(BackendLifecycleMode::Failed, false, Some(detail));
+            Ok(LaunchAddressDecision::SpawnOn {
+                address,
+                relocated_from_conflict,
+            }) => {
+                if relocated_from_conflict {
+                    self.update_address(address);
+                }
+                (address, relocated_from_conflict)
+            }
+            Err(error_message) => {
+                self.set_status(BackendLifecycleMode::Failed, false, Some(error_message));
                 return;
             }
-            HealthProbeOutcome::Unreachable => {}
-        }
+        };
 
         if self.is_shutting_down() {
             return;
         }
 
-        let override_directory = std::env::var_os(BACKEND_DIR_ENV_VAR).map(PathBuf::from);
-        let search_roots = collect_default_search_roots();
-        let backend_directory =
-            match resolve_backend_directory(override_directory.as_deref(), &search_roots) {
-                Ok(directory) => directory,
+        let portable_override = std::env::var_os(PORTABLE_DIR_ENV_VAR).map(PathBuf::from);
+        let portable_candidates = collect_portable_search_roots();
+        let managed_process = if let Some(portable_layout) =
+            detect_portable_runtime(portable_override.as_deref(), &portable_candidates)
+        {
+            let startup_detail = if relocated_from_conflict {
+                format!(
+                    "默认端口已被占用，正在使用便携 Python 切换至空闲端口 ({address}) 启动后端..."
+                )
+            } else {
+                "正在启动内置便携 Python 后端...".to_string()
+            };
+            self.set_status(BackendLifecycleMode::Starting, true, Some(startup_detail));
+
+            match spawn_portable_backend(&portable_layout, address) {
+                Ok(process) => process,
                 Err(error_message) => {
                     self.set_status(BackendLifecycleMode::Failed, false, Some(error_message));
                     return;
                 }
+            }
+        } else {
+            let override_directory = std::env::var_os(BACKEND_DIR_ENV_VAR).map(PathBuf::from);
+            let search_roots = collect_default_search_roots();
+            let backend_directory =
+                match resolve_backend_directory(override_directory.as_deref(), &search_roots) {
+                    Ok(directory) => directory,
+                    Err(error_message) => {
+                        self.set_status(BackendLifecycleMode::Failed, false, Some(error_message));
+                        return;
+                    }
+                };
+
+            let uv_program = resolve_uv_program();
+            let startup_detail = if relocated_from_conflict {
+                format!(
+                    "默认端口已被占用，正在自动切换至空闲端口 ({address}) 启动本地 Python 后端..."
+                )
+            } else {
+                "正在自动启动本地 Python 后端...".to_string()
             };
+            self.set_status(BackendLifecycleMode::Starting, true, Some(startup_detail));
 
-        let uv_program = resolve_uv_program();
-        self.set_status(
-            BackendLifecycleMode::Starting,
-            true,
-            Some("正在自动启动本地 Python 后端...".to_string()),
-        );
-
-        let managed_process = match spawn_managed_backend(&uv_program, &backend_directory, address)
-        {
-            Ok(process) => process,
-            Err(error_message) => {
-                self.set_status(BackendLifecycleMode::Failed, false, Some(error_message));
-                return;
+            match spawn_managed_backend(&uv_program, &backend_directory, address) {
+                Ok(process) => process,
+                Err(error_message) => {
+                    self.set_status(BackendLifecycleMode::Failed, false, Some(error_message));
+                    return;
+                }
             }
         };
 
@@ -345,8 +396,10 @@ impl BackendSupervisor {
         }
     }
 
-    fn address(&self) -> SocketAddr {
-        self.lock_state().address
+    fn update_address(&self, new_address: SocketAddr) {
+        let mut state = self.lock_state();
+        state.address = new_address;
+        state.status.base_url = format!("http://{new_address}");
     }
 
     fn is_shutting_down(&self) -> bool {
@@ -531,6 +584,193 @@ fn read_bounded_http_response(tcp_stream: &mut TcpStream) -> Option<String> {
     }
 
     Some(String::from_utf8_lossy(&collected_bytes).into_owned())
+}
+
+pub fn allocate_free_localhost_port() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .map_err(|error| format!("无法为本地 Python 后端分配空闲端口: {error}"))?;
+    let local_address = listener
+        .local_addr()
+        .map_err(|error| format!("无法读取已分配的本地端口: {error}"))?;
+    Ok(local_address.port())
+}
+
+pub fn resolve_launch_address(
+    preferred_address: SocketAddr,
+) -> Result<LaunchAddressDecision, String> {
+    match probe_backend_health(
+        preferred_address,
+        INITIAL_PROBE_CONNECT_TIMEOUT,
+        INITIAL_PROBE_IO_TIMEOUT,
+    ) {
+        HealthProbeOutcome::HealthyGameAssistance => {
+            Ok(LaunchAddressDecision::ReuseExisting(preferred_address))
+        }
+        HealthProbeOutcome::Unreachable => Ok(LaunchAddressDecision::SpawnOn {
+            address: preferred_address,
+            relocated_from_conflict: false,
+        }),
+        HealthProbeOutcome::ForeignServiceOnPort { .. } => {
+            let free_port = allocate_free_localhost_port()?;
+            let relocated_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), free_port);
+            Ok(LaunchAddressDecision::SpawnOn {
+                address: relocated_address,
+                relocated_from_conflict: true,
+            })
+        }
+    }
+}
+
+fn try_portable_runtime_at(candidate_root: &Path) -> Option<PortableRuntimeLayout> {
+    let runtime_root = candidate_root.join("runtime");
+    let python_binary_name = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let python_executable = runtime_root.join("python").join(python_binary_name);
+    let backend_directory = runtime_root.join("backend");
+    let main_entry_file = backend_directory.join("app").join("main.py");
+
+    if python_executable.is_file() && main_entry_file.is_file() {
+        Some(PortableRuntimeLayout {
+            root_directory: candidate_root.to_path_buf(),
+            python_executable,
+            backend_directory,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn detect_portable_runtime(
+    override_root: Option<&Path>,
+    candidate_roots: &[PathBuf],
+) -> Option<PortableRuntimeLayout> {
+    if let Some(explicit_root) = override_root {
+        return try_portable_runtime_at(explicit_root);
+    }
+
+    for candidate_root in candidate_roots {
+        if let Some(layout) = try_portable_runtime_at(candidate_root) {
+            return Some(layout);
+        }
+    }
+    None
+}
+
+fn collect_portable_search_roots() -> Vec<PathBuf> {
+    let mut search_roots = Vec::with_capacity(1);
+    if let Ok(executable_path) = std::env::current_exe() {
+        if let Some(parent_directory) = executable_path.parent() {
+            search_roots.push(parent_directory.to_path_buf());
+        }
+    }
+    search_roots
+}
+
+fn resolve_default_portable_data_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let candidate = PathBuf::from(local_app_data);
+            if !candidate.as_os_str().is_empty() {
+                return Some(candidate.join("GameAssistance"));
+            }
+        }
+        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+            let candidate = PathBuf::from(user_profile);
+            if !candidate.as_os_str().is_empty() {
+                return Some(
+                    candidate
+                        .join("AppData")
+                        .join("Local")
+                        .join("GameAssistance"),
+                );
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg_data_home) = std::env::var_os("XDG_DATA_HOME") {
+            let candidate = PathBuf::from(xdg_data_home);
+            if !candidate.as_os_str().is_empty() {
+                return Some(candidate.join("game-assistance"));
+            }
+        }
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("game-assistance")
+        })
+    }
+}
+
+fn has_non_empty_env_var(variable_name: &str) -> bool {
+    std::env::var(variable_name)
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn spawn_portable_backend(
+    layout: &PortableRuntimeLayout,
+    address: SocketAddr,
+) -> Result<ManagedBackendProcess, String> {
+    let mut command = Command::new(&layout.python_executable);
+    command
+        .arg("-m")
+        .arg("uvicorn")
+        .arg("app.main:app")
+        .arg("--host")
+        .arg(address.ip().to_string())
+        .arg("--port")
+        .arg(address.port().to_string())
+        .current_dir(&layout.backend_directory)
+        .env("PYTHONPATH", &layout.backend_directory)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONNOUSERSITE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if !has_non_empty_env_var(DATA_DIR_ENV_VAR) {
+        if let Some(default_data_directory) = resolve_default_portable_data_directory() {
+            command.env(DATA_DIR_ENV_VAR, default_data_directory);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW_FLAG);
+    }
+
+    let child_process = command.spawn().map_err(|error| {
+        format!(
+            "启动内置便携 Python 后端失败 ({}): {error}",
+            layout.python_executable.display()
+        )
+    })?;
+    let process_id = child_process.id();
+
+    #[cfg(windows)]
+    let job_object = match WindowsJobObject::new() {
+        Ok(job) => match job.assign_process(&child_process) {
+            Ok(()) => Some(job),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+
+    Ok(ManagedBackendProcess {
+        child_process,
+        process_id,
+        #[cfg(windows)]
+        job_object,
+    })
 }
 
 fn is_valid_backend_directory(candidate_directory: &Path) -> bool {
@@ -930,5 +1170,80 @@ mod tests {
             drop_started.elapsed() < Duration::from_secs(2),
             "Job Object close should terminate assigned child process immediately"
         );
+    }
+
+    #[test]
+    fn test_detect_portable_runtime_finds_valid_layout_and_rejects_incomplete_roots() {
+        let portable_root = make_unique_temp_directory("portable");
+        let python_binary_name = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3"
+        };
+        let python_dir = portable_root.join("runtime").join("python");
+        let backend_app_dir = portable_root.join("runtime").join("backend").join("app");
+        fs::create_dir_all(&python_dir).expect("create runtime/python");
+        fs::create_dir_all(&backend_app_dir).expect("create runtime/backend/app");
+
+        // Missing both files -> None.
+        assert!(detect_portable_runtime(None, &[portable_root.clone()]).is_none());
+
+        // Only python.exe present, missing app/main.py -> None.
+        let python_exe = python_dir.join(python_binary_name);
+        fs::write(&python_exe, b"stub").expect("write stub python binary");
+        assert!(detect_portable_runtime(None, &[portable_root.clone()]).is_none());
+
+        // Both present -> Some(PortableRuntimeLayout).
+        fs::write(backend_app_dir.join("main.py"), "app = None\n").expect("write app/main.py");
+        let detected = detect_portable_runtime(None, &[portable_root.clone()])
+            .expect("should detect valid portable runtime");
+        assert_eq!(detected.root_directory, portable_root);
+        assert_eq!(detected.python_executable, python_exe);
+        assert_eq!(
+            detected.backend_directory,
+            portable_root.join("runtime").join("backend")
+        );
+
+        // Explicit override takes precedence and returns None if pointed at an empty dir.
+        let empty_dir = make_unique_temp_directory("portable_empty");
+        assert!(detect_portable_runtime(Some(&empty_dir), &[portable_root.clone()]).is_none());
+        let detected_override = detect_portable_runtime(Some(&portable_root), &[])
+            .expect("should detect explicit override portable root");
+        assert_eq!(detected_override.root_directory, portable_root);
+
+        let _ = fs::remove_dir_all(&portable_root);
+        let _ = fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn test_resolve_launch_address_relocates_when_preferred_port_has_foreign_service() {
+        let foreign_listener = TcpListener::bind("127.0.0.1:0").expect("bind foreign listener");
+        let foreign_address = foreign_listener.local_addr().expect("foreign local addr");
+        let foreign_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = foreign_listener.accept() {
+                let mut buffer = [0u8; 512];
+                let _ = stream.read(&mut buffer);
+                let response =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html>other</html>";
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let decision = resolve_launch_address(foreign_address)
+            .expect("foreign service on preferred port should allocate a free fallback port");
+        foreign_server.join().expect("join foreign server");
+
+        match decision {
+            LaunchAddressDecision::SpawnOn {
+                address,
+                relocated_from_conflict,
+            } => {
+                assert!(relocated_from_conflict);
+                assert_ne!(address.port(), foreign_address.port());
+                assert_ne!(address.port(), 0);
+                assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+            }
+            other => panic!("expected relocated SpawnOn decision, got {other:?}"),
+        }
     }
 }

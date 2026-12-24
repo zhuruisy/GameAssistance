@@ -1,5 +1,6 @@
 """Settings and secrets, read from the .env file at the repository root."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -8,6 +9,31 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR_ENV_VAR = "GAME_ASSISTANCE_DATA_DIR"
+
+
+def resolve_data_directory() -> Path | None:
+    """Return the configured external data root when ``GAME_ASSISTANCE_DATA_DIR`` is set."""
+    raw_value = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
+    if not raw_value:
+        return None
+    return Path(raw_value).expanduser()
+
+
+def resolve_default_games_directory() -> Path:
+    """Return the default ``games/`` root (external data dir in portable mode, else repo root)."""
+    data_directory = resolve_data_directory()
+    if data_directory is not None:
+        return data_directory / "games"
+    return REPO_ROOT / "games"
+
+
+def resolve_default_captures_directory() -> Path:
+    """Return the default ``captures/`` root (external data dir in portable mode, else ``backend/captures``)."""
+    data_directory = resolve_data_directory()
+    if data_directory is not None:
+        return data_directory / "captures"
+    return REPO_ROOT / "backend" / "captures"
 
 EngineName = Literal["gemini", "openai", "openrouter"]
 AppLanguage = Literal["zh-CN", "en"]

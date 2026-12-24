@@ -60,7 +60,8 @@ fn set_global_shortcuts_suspended(
 pub fn run() {
     let backend_supervisor = BackendSupervisor::new_default();
     let startup_supervisor = backend_supervisor.clone();
-    let shortcut_controller = GlobalShortcutController::new_default();
+    let shortcut_controller =
+        GlobalShortcutController::new_for_supervisor(backend_supervisor.clone());
 
     let application = tauri::Builder::default()
         .manage(backend_supervisor)

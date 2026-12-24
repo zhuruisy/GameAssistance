@@ -18,10 +18,10 @@ from app.capture.base import (
 )
 from app.capture.buffers import SharedFrameBuffer, VideoRingBuffer
 from app.capture.process import ProcessCapture
+from app.config import resolve_default_captures_directory
 
-# backend/captures/ : where captured images are saved. Ignored by git.
-# backend/app/capture/__init__.py -> capture -> app -> backend -> captures.
-CAPTURES_DIR = Path(__file__).resolve().parents[2] / "captures"
+# Local captures root (backend/captures/ in dev; redirected under GAME_ASSISTANCE_DATA_DIR in portable mode).
+CAPTURES_DIR = resolve_default_captures_directory()
 
 
 def capture_one_frame(window_name: str, output_path: Path) -> tuple[int, int]:

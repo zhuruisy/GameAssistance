@@ -36,3 +36,6 @@ frontend/.vite/
 # Tauri Rust build outputs and generated capability schemas
 frontend/src-tauri/target/
 frontend/src-tauri/gen/schemas/
+
+# Portable release staging and archive artifacts
+dist-release/

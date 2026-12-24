@@ -38,7 +38,7 @@ from typing import Any, Literal
 
 from pydantic import SecretStr, ValidationError
 
-from app.config import Settings
+from app.config import Settings, resolve_data_directory
 
 USER_SETTINGS_ENV_VAR = "GAME_ASSISTANCE_SETTINGS_PATH"
 SETTINGS_FILE_VERSION = 1
@@ -249,6 +249,10 @@ def resolve_user_settings_path(custom_path: Path | None = None) -> Path:
     env_override = os.environ.get(USER_SETTINGS_ENV_VAR, "").strip()
     if env_override:
         return Path(env_override).expanduser()
+
+    data_directory = resolve_data_directory()
+    if data_directory is not None:
+        return data_directory / "settings.json"
 
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()

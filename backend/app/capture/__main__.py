@@ -103,7 +103,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _run_one_shot(window_name: str) -> None:
-    CAPTURES_DIR.mkdir(exist_ok=True)
+    CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
     output_path = CAPTURES_DIR / f"{datetime.now():%Y%m%d-%H%M%S}.png"
     width, height = capture_one_frame(window_name, output_path)
     print(f"Saved a {width}x{height} frame to {output_path}")
@@ -197,7 +197,7 @@ async def _run_watch(arguments: argparse.Namespace) -> None:
         if arguments.save and last_frame is not None:
             import cv2
 
-            CAPTURES_DIR.mkdir(exist_ok=True)
+            CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
             output_path = CAPTURES_DIR / f"watch-{datetime.now():%Y%m%d-%H%M%S}.png"
             cv2.imwrite(str(output_path), last_frame.image_bgr)
             print(
@@ -214,7 +214,7 @@ async def _run_watch(arguments: argparse.Namespace) -> None:
             mp4_started_at = time.perf_counter()
             clip = await capture_session.recent_mp4(clip_seconds)
             mp4_elapsed_ms = (time.perf_counter() - mp4_started_at) * 1000.0
-            CAPTURES_DIR.mkdir(exist_ok=True)
+            CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
             mp4_path = CAPTURES_DIR / f"watch-{datetime.now():%Y%m%d-%H%M%S}.mp4"
             mp4_path.write_bytes(clip.mp4_bytes)
             print(

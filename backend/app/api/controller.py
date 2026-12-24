@@ -47,7 +47,14 @@ from app.api.schemas import (
     VoiceTestRequest,
 )
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
-from app.config import AppLanguage, EngineName, Settings, load_settings
+from app.config import (
+    AppLanguage,
+    EngineName,
+    Settings,
+    load_settings,
+    resolve_default_captures_directory,
+    resolve_default_games_directory,
+)
 from app.encode import encode_jpeg
 from app.engines import (
     Engine,
@@ -71,7 +78,6 @@ from app.events import (
 )
 from app.ocr.types import OcrCallable
 from app.session import (
-    SESSIONS_LOG_DIR,
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
@@ -95,7 +101,6 @@ from app.settings_store import (
 )
 from app.state import (
     DEFAULT_GAME_SLUG,
-    GAMES_DIR,
     load_game_profile,
     resolve_pacing_mode,
     slugify_game_name,
@@ -796,14 +801,14 @@ class SessionController:
         return (
             self._games_directory
             if self._games_directory is not None
-            else GAMES_DIR
+            else resolve_default_games_directory()
         )
 
     def _resolved_sessions_log_directory(self) -> Path:
         return (
             self._sessions_log_directory
             if self._sessions_log_directory is not None
-            else SESSIONS_LOG_DIR
+            else resolve_default_captures_directory() / "sessions"
         )
 
     @property

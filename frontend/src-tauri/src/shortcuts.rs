@@ -22,7 +22,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::backend::DEFAULT_BACKEND_PORT;
+use crate::backend::{BackendSupervisor, DEFAULT_BACKEND_PORT};
 
 const DISPATCH_CONNECT_TIMEOUT: Duration = Duration::from_millis(350);
 const DISPATCH_IO_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -314,15 +314,28 @@ impl GlobalShortcutController {
         Self::new_for_address(address)
     }
 
+    pub fn new_for_supervisor(supervisor: BackendSupervisor) -> Self {
+        Self::new_with_address_resolver(move || supervisor.current_address())
+    }
+
     pub fn new_for_address(address: SocketAddr) -> Self {
+        Self::new_with_address_resolver(move || address)
+    }
+
+    pub fn new_with_address_resolver<F>(address_resolver: F) -> Self
+    where
+        F: Fn() -> SocketAddr + Send + Sync + 'static,
+    {
+        let resolver = Arc::new(address_resolver);
         let (sender, receiver) = mpsc::channel::<ShortcutDispatchJob>();
         let _ = thread::Builder::new()
             .name("shortcut-dispatcher".to_string())
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
+                    let target_address = resolver();
                     let (endpoint_path, json_body) = job.endpoint_and_body();
                     let _ = send_localhost_post(
-                        address,
+                        target_address,
                         endpoint_path,
                         json_body,
                         DISPATCH_CONNECT_TIMEOUT,
@@ -600,5 +613,48 @@ mod tests {
         let received = server_thread.join().expect("join mock server");
         assert!(received.starts_with("POST /api/voice/ptt/start HTTP/1.1\r\n"));
         assert!(received.ends_with(r#"{"source":"hotkey"}"#));
+    }
+
+    #[test]
+    fn test_dynamic_address_resolver_routes_dispatches_to_updated_port() {
+        let relocated_listener = TcpListener::bind("127.0.0.1:0").expect("bind relocated listener");
+        let relocated_address = relocated_listener
+            .local_addr()
+            .expect("relocated local addr");
+
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = relocated_listener.accept().expect("accept relocated request");
+            let mut buffer = [0u8; 1024];
+            let bytes_read = stream.read(&mut buffer).expect("read relocated request");
+            let raw_request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+            let _ = stream.write_all(response.as_bytes());
+            raw_request
+        });
+
+        // Start pointing at an initial placeholder port, then switch to relocated_address before dispatching.
+        let shared_address = Arc::new(Mutex::new(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            DEFAULT_BACKEND_PORT,
+        )));
+        let reader_address = Arc::clone(&shared_address);
+        let controller = GlobalShortcutController::new_with_address_resolver(move || {
+            *reader_address.lock().expect("lock target address")
+        });
+
+        let mute_shortcut = Shortcut::from_str("Alt+Shift+M").expect("parse Alt+Shift+M");
+        {
+            let mut core = controller.lock_core();
+            core.active_bindings
+                .insert(mute_shortcut, ShortcutAction::Mute);
+        }
+
+        // Relocate backend target before triggering hotkey.
+        *shared_address.lock().expect("update target address") = relocated_address;
+        controller.handle_plugin_event(&mute_shortcut, ShortcutState::Pressed);
+
+        let received = server_thread.join().expect("join relocated server");
+        assert!(received.starts_with("POST /api/session/mute HTTP/1.1\r\n"));
+        assert!(received.ends_with(r#"{"from_hotkey":true}"#));
     }
 }
