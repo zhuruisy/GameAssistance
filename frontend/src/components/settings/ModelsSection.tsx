@@ -1,5 +1,6 @@
 import { ChevronDown, Info, Loader2, RotateCcw } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
 import type {
   AppSettingsViewPayload,
@@ -14,12 +15,6 @@ import {
   CollapsibleTrigger,
 } from "../ui/collapsible";
 import { RadioPills, type RadioPillOption } from "../ui/radio-pills";
-
-const ENGINE_OPTIONS: readonly RadioPillOption<EngineName>[] = [
-  { value: "gemini", label: "Gemini", hint: "推荐" },
-  { value: "openrouter", label: "OpenRouter", hint: "多模型" },
-  { value: "openai", label: "OpenAI", hint: "备用" },
-];
 
 const MODEL_RESET_FIELDS = [
   "engine",
@@ -54,7 +49,30 @@ export function ModelsSection({
   isSaving,
   onSaveSettings,
 }: ModelsSectionProps) {
+  const { t } = useI18n();
   const idPrefix = useId();
+
+  const engineOptions = useMemo<readonly RadioPillOption<EngineName>[]>(
+    () => [
+      {
+        value: "gemini",
+        label: "Gemini",
+        hint: t("settings.models.engineGeminiHint"),
+      },
+      {
+        value: "openrouter",
+        label: "OpenRouter",
+        hint: t("settings.models.engineOpenRouterHint"),
+      },
+      {
+        value: "openai",
+        label: "OpenAI",
+        hint: t("settings.models.engineOpenAIHint"),
+      },
+    ],
+    [t],
+  );
+
   const [engine, setEngine] = useState<EngineName>(settings.values.engine);
   const [fastModel, setFastModel] = useState<string>("");
   const [mediumModel, setMediumModel] = useState<string>("");
@@ -148,8 +166,8 @@ export function ModelsSection({
       setStatusMessage({
         kind: "success",
         text: result.hot_reload.requires_session_restart_for_models
-          ? "模型偏好已保存：外层 Agent 对话下一条即生效；当前运行中的观战模型将在下次重新连接观战时生效。"
-          : "模型偏好已保存，下次对话与观战将自动使用新配置。",
+          ? t("settings.models.savedRestartNote")
+          : t("settings.models.savedMsg"),
       });
     } catch (error) {
       setStatusMessage({
@@ -157,7 +175,7 @@ export function ModelsSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "保存模型偏好失败。",
+            : t("settings.models.saveFailed"),
       });
     }
   };
@@ -168,7 +186,7 @@ export function ModelsSection({
       await onSaveSettings({ reset_fields: MODEL_RESET_FIELDS });
       setStatusMessage({
         kind: "success",
-        text: "已恢复推荐模型配置。",
+        text: t("settings.models.resetMsg"),
       });
     } catch (error) {
       setStatusMessage({
@@ -176,7 +194,7 @@ export function ModelsSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "恢复模型默认配置失败。",
+            : t("settings.models.resetFailed"),
       });
     }
   };
@@ -224,14 +242,14 @@ export function ModelsSection({
           id={`${idPrefix}-heading`}
           className="text-base font-semibold text-foreground"
         >
-          模型偏好
+          {t("settings.models.title")}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          选择默认主力引擎并按职责分配模型档位。Gemini 引擎下也可直接在「陪玩快答」填入 OpenRouter 的
+          {t("settings.models.subtitlePrefix")}
           <code className="mx-1 rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
             vendor/model
           </code>
-          实现低成本混搭。
+          {t("settings.models.subtitleSuffix")}
         </p>
       </div>
 
@@ -244,20 +262,20 @@ export function ModelsSection({
             className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary"
             aria-hidden="true"
           />
-          <span>
-            当前正在观战中：修改内层 4 档模型将在下次重新连接观战时生效，外层 Agent 聊天下一条即生效。
-          </span>
+          <span>{t("settings.models.activeSessionNotice")}</span>
         </div>
       ) : null}
 
       <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
         <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">默认主力引擎</div>
+          <div className="text-xs font-medium text-foreground">
+            {t("settings.models.defaultEngine")}
+          </div>
           <RadioPills
             name="settings-default-engine"
-            legend="选择默认主力引擎"
+            legend={t("settings.models.defaultEngineLegend")}
             value={engine}
-            options={ENGINE_OPTIONS}
+            options={engineOptions}
             onChange={handleEngineSwitch}
           />
         </div>
@@ -268,7 +286,7 @@ export function ModelsSection({
             htmlFor={`${idPrefix}-fast`}
             className="block text-xs font-medium text-foreground"
           >
-            陪玩快答（Fast）· 纯情绪反应与极速看图
+            {t("settings.models.fastLabel")}
           </label>
           {renderSuggestionChips("fast", fastModel, setFastModel)}
           <input
@@ -289,7 +307,7 @@ export function ModelsSection({
             htmlFor={`${idPrefix}-medium`}
             className="block text-xs font-medium text-foreground"
           >
-            战术建议（Medium）· 1–2 分钟局内提醒与快问
+            {t("settings.models.mediumLabel")}
           </label>
           {renderSuggestionChips("medium", mediumModel, setMediumModel)}
           <input
@@ -300,7 +318,11 @@ export function ModelsSection({
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            placeholder={engine === "openai" ? "留空跟随强模型" : ""}
+            placeholder={
+              engine === "openai"
+                ? t("settings.models.mediumOpenAIPlaceholder")
+                : ""
+            }
             className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           />
         </div>
@@ -311,7 +333,7 @@ export function ModelsSection({
             htmlFor={`${idPrefix}-strong`}
             className="block text-xs font-medium text-foreground"
           >
-            宏观教练（Strong）· 3–5 分钟大局观与开局阵容锁定
+            {t("settings.models.strongLabel")}
           </label>
           {renderSuggestionChips("strong", strongModel, setStrongModel)}
           <input
@@ -332,7 +354,7 @@ export function ModelsSection({
             htmlFor={`${idPrefix}-agent`}
             className="block text-xs font-medium text-foreground"
           >
-            外层 Agent 对话模型（可选，留空自动跟随战术档）
+            {t("settings.models.agentLabel")}
           </label>
           {renderSuggestionChips("agent", agentModel, setAgentModel)}
           <input
@@ -343,7 +365,7 @@ export function ModelsSection({
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            placeholder="留空自动使用当前引擎战术档模型"
+            placeholder={t("settings.models.agentPlaceholder")}
             className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           />
         </div>
@@ -359,7 +381,7 @@ export function ModelsSection({
               type="button"
               className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
             >
-              <span>高级模型槽位（后台局势笔记 / 决策路由）</span>
+              <span>{t("settings.models.advancedToggle")}</span>
               <ChevronDown
                 className={cn(
                   "h-3.5 w-3.5 transition-transform duration-150",
@@ -377,7 +399,7 @@ export function ModelsSection({
                   htmlFor={`${idPrefix}-utility`}
                   className="block text-xs text-muted-foreground"
                 >
-                  局势笔记模型（Utility，与陪玩档解耦以防记忆幻觉）
+                  {t("settings.models.utilityLabel")}
                 </label>
                 <input
                   id={`${idPrefix}-utility`}
@@ -391,7 +413,7 @@ export function ModelsSection({
                   spellCheck={false}
                   placeholder={
                     engine === "openrouter"
-                      ? "留空跟随 OpenRouter 陪玩档"
+                      ? t("settings.models.utilityOpenRouterPlaceholder")
                       : "gemini-4-helium"
                   }
                   className="w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
@@ -405,7 +427,7 @@ export function ModelsSection({
                   htmlFor={`${idPrefix}-decision`}
                   className="block text-xs text-muted-foreground"
                 >
-                  决策路由模型（Gemini Decisions API）
+                  {t("settings.models.decisionLabel")}
                 </label>
                 <input
                   id={`${idPrefix}-decision`}
@@ -432,7 +454,7 @@ export function ModelsSection({
                   }
                   className="h-3.5 w-3.5 rounded border-border"
                 />
-                允许 OpenRouter 模型开启深度思考（关闭可显著降低首字延迟）
+                {t("settings.models.openrouterReasoning")}
               </label>
             ) : null}
           </CollapsibleContent>
@@ -457,7 +479,7 @@ export function ModelsSection({
           {isSaving ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : null}
-          保存模型偏好
+          {t("settings.models.save")}
         </Button>
         <Button
           type="button"
@@ -468,7 +490,7 @@ export function ModelsSection({
           className="text-muted-foreground hover:text-foreground"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          恢复推荐默认
+          {t("settings.models.reset")}
         </Button>
       </div>
     </form>

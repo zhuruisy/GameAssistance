@@ -18,6 +18,7 @@ from app.engines.base import Engine, ReplyDone, TextDelta, Turn
 if TYPE_CHECKING:
     from app.config import Settings
 
+AppLanguage = Literal["zh-CN", "en"]
 ToolActivityStatus = Literal["started", "completed", "failed"]
 
 
@@ -49,11 +50,16 @@ class AgentRunRequest:
     mime_type: str = "image/jpeg"
     tools: tuple[Any, ...] = ()
     max_iterations: int = 6
+    reply_language: AppLanguage = "en"
 
     def __post_init__(self) -> None:
         if isinstance(self.max_iterations, bool) or self.max_iterations < 1:
             raise ValueError(
                 f"max_iterations must be a positive integer (got {self.max_iterations!r})."
+            )
+        if self.reply_language not in ("zh-CN", "en"):
+            raise ValueError(
+                f"reply_language must be 'zh-CN' or 'en' (got {self.reply_language!r})."
             )
 
 

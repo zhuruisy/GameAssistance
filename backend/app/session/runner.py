@@ -18,6 +18,7 @@ from types import TracebackType
 from typing import Any, Self
 
 from app.capture.base import CapturedFrame, CaptureError, CaptureSource
+from app.config import AppLanguage
 from app.encode import encode_jpeg
 from app.engines.base import (
     Engine,
@@ -140,9 +141,11 @@ class WatchSession:
         self._reply_id_allocator = reply_id_allocator
         self._question_id_allocator = question_id_allocator
 
+        self._reply_language: AppLanguage = self._config.reply_language
         self._profile = load_game_profile(
             self._config.game_name,
             games_directory=self._config.games_directory,
+            default_language=self._reply_language,
         )
         self._hud_ocr_runtime: Any | None = None
         self._rebuild_hud_ocr_runtime()
@@ -236,6 +239,27 @@ class WatchSession:
         return self._model_engine
 
     @property
+    def reply_language(self) -> AppLanguage:
+        """Active output language used for replies, notes, and match bootstrap."""
+        return self._reply_language
+
+    def set_reply_language(self, language: AppLanguage) -> None:
+        """Hot-switch the active reply language without restarting the Watch Loop."""
+        if language not in ("zh-CN", "en"):
+            raise ValueError(
+                f"reply_language must be 'zh-CN' or 'en' (got {language!r})."
+            )
+        if language == self._reply_language:
+            return
+        self._reply_language = language
+        if not self._profile.has_custom_template:
+            self._profile = load_game_profile(
+                self._config.game_name,
+                games_directory=self._config.games_directory,
+                default_language=self._reply_language,
+            )
+
+    @property
     def has_priority_turn_active(self) -> bool:
         """Return ``True`` while a direct user ask or outer agent turn has priority."""
         return self._pending_user_asks > 0 or self._external_turns_active > 0
@@ -294,6 +318,7 @@ class WatchSession:
         self._profile = load_game_profile(
             self._config.game_name,
             games_directory=self._config.games_directory,
+            default_language=self._reply_language,
         )
         self._rebuild_hud_ocr_runtime()
         return self._profile
@@ -564,6 +589,7 @@ class WatchSession:
                     recent_turns=tuple(self._recent_turns),
                     jpeg_bytes=jpeg_bytes,
                     now_monotonic=self._monotonic_clock(),
+                    language=self._reply_language,
                 )
                 try:
                     result, was_cancelled = await self._stream_reply(
@@ -1062,8 +1088,13 @@ class WatchSession:
                 ):
                     self._video_escalations += 1
                     temporal_note = (
-                        f"随附了 2 张按时间顺序排列的截图：第 1 张是约 {gap_seconds:.1f} 秒前的参考旧帧，"
-                        "第 2 张是最新当前帧，请结合前后动作与变化自然反应。"
+                        f"Two chronological screenshots are attached: frame 1 is from about {gap_seconds:.1f}s ago, "
+                        "and frame 2 is the latest live frame. React naturally to the sequence and change between them."
+                        if self._reply_language == "en"
+                        else (
+                            f"随附了 2 张按时间顺序排列的截图：第 1 张是约 {gap_seconds:.1f} 秒前的参考旧帧，"
+                            "第 2 张是最新当前帧，请结合前后动作与变化自然反应。"
+                        )
                     )
                     return (
                         [candidate.jpeg_bytes, current_jpeg_bytes],
@@ -1083,8 +1114,13 @@ class WatchSession:
         if clip.frame_count >= 2 and clip.mp4_bytes:
             self._video_escalations += 1
             temporal_note = (
-                f"随附了最近 {clip.duration_seconds:.1f} 秒的连续短视频，"
-                "请结合刚刚发生的动作因果自然反应。"
+                f"A {clip.duration_seconds:.1f}-second gameplay clip is attached. "
+                "React naturally to the action that just unfolded."
+                if self._reply_language == "en"
+                else (
+                    f"随附了最近 {clip.duration_seconds:.1f} 秒的连续短视频，"
+                    "请结合刚刚发生的动作因果自然反应。"
+                )
             )
             return [clip.mp4_bytes], "video/mp4", temporal_note
         return [current_jpeg_bytes], "image/jpeg", None
@@ -1254,6 +1290,7 @@ class WatchSession:
                 ocr_callable=self._ocr_callable,
                 max_side=self._config.jpeg_max_side,
                 save_empty=False,
+                language=self._reply_language,
             ),
             name=f"watch-auto-ocr-calibration-{frame_sequence}",
         )
@@ -1390,6 +1427,7 @@ class WatchSession:
                 jpeg_bytes=resolved_jpeg,
                 model_engine=self._model_engine,
                 now_monotonic=self._monotonic_clock(),
+                language=self._reply_language,
             ),
             name=f"watch-match-bootstrap-{resolved_frame_sequence}",
         )
@@ -1513,6 +1551,7 @@ class WatchSession:
             match_state=self._match_state,
             jpeg_bytes=jpeg_bytes,
             now_monotonic=self._monotonic_clock(),
+            language=self._reply_language,
         )
         started_monotonic = time.perf_counter()
         state_task = asyncio.create_task(
@@ -1767,6 +1806,7 @@ class WatchSession:
                         media_bytes=media_bytes,
                         media_mime_type=media_mime_type,
                         temporal_context_note=temporal_note,
+                        language=self._reply_language,
                     )
                     try:
                         _, reply_was_cancelled = await self._stream_reply(

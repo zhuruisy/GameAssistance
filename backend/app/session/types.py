@@ -18,12 +18,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
-from app.config import GeminiResolution
+from app.config import DEFAULT_APP_LANGUAGE, AppLanguage, GeminiResolution
 from app.encode import DEFAULT_MAX_SIDE, DEFAULT_QUALITY
 from app.engines.base import ReplyResult, StructuredJsonCapable, Tier, Turn
 from app.state import DEFAULT_GAME_SLUG, DEFAULT_MAX_NOTES_CHARS, GAMES_DIR, PacingMode
 
 _VALID_MEDIA_RESOLUTIONS = frozenset(get_args(GeminiResolution))
+_VALID_APP_LANGUAGES = frozenset(get_args(AppLanguage))
 
 
 class SessionStatus(StrEnum):
@@ -166,6 +167,7 @@ class SessionConfig:
 
     game_name: str = DEFAULT_GAME_SLUG
     games_directory: Path = GAMES_DIR
+    reply_language: AppLanguage = DEFAULT_APP_LANGUAGE
     pacing_mode: PacingMode = PacingMode.BALANCED
     interval_seconds: float = 5.0
     min_reply_interval_seconds: float = 15.0
@@ -266,6 +268,11 @@ class SessionConfig:
         _validate_int_bounds(
             self.jpeg_quality, parameter_name="jpeg_quality", minimum=1, maximum=100
         )
+        if self.reply_language not in _VALID_APP_LANGUAGES:
+            raise ValueError(
+                f"reply_language must be one of {sorted(_VALID_APP_LANGUAGES)} "
+                f"(got {self.reply_language!r})."
+            )
         if self.decision_resolution not in _VALID_MEDIA_RESOLUTIONS:
             raise ValueError(
                 f"decision_resolution must be one of {sorted(_VALID_MEDIA_RESOLUTIONS)} "

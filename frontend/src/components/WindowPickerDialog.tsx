@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
 import {
   captureDesktopWindowThumbnail,
@@ -76,6 +77,7 @@ export function WindowPickerDialog({
   onSelectWindow,
   onQuickStartWindow,
 }: WindowPickerDialogProps) {
+  const { t } = useI18n();
   const searchInputId = useId();
   const requestSequenceReference = useRef(0);
 
@@ -196,14 +198,14 @@ export function WindowPickerDialog({
       const message =
         error instanceof Error && error.message
           ? error.message
-          : "枚举本地窗口失败，可改用下方手动输入窗口关键字。";
+          : t("picker.loadErrorFallback");
       setLoadError(message);
       setWindows([]);
       setThumbnailsByHwnd({});
       setDraftHwnd(null);
       setIsLoading(false);
     }
-  }, [listCapturableWindows, loadThumbnailsConcurrently]);
+  }, [listCapturableWindows, loadThumbnailsConcurrently, t]);
 
   useEffect(() => {
     if (!open) {
@@ -279,21 +281,21 @@ export function WindowPickerDialog({
               className="h-4 w-4 shrink-0 text-primary"
               aria-hidden="true"
             />
-            选择要观战的游戏窗口
+            {t("picker.title")}
           </DialogTitle>
           <DialogDescription className="flex items-center gap-1.5">
             <ShieldCheck
               className="h-3.5 w-3.5 shrink-0 text-success"
               aria-hidden="true"
             />
-            缩略图仅在本地桌面端内存中临时生成，绝不落盘、不上传后端或 AI 模型。
+            {t("picker.privacyDescription")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex shrink-0 items-center gap-2 border-b border-border/70 bg-background/40 px-4 py-2.5">
           <div className="relative min-w-0 flex-1">
             <label htmlFor={searchInputId} className="sr-only">
-              按窗口标题或进程名筛选
+              {t("picker.searchLabel")}
             </label>
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -308,7 +310,7 @@ export function WindowPickerDialog({
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="按窗口标题或进程名筛选（如 Dota 2、dota2.exe）..."
+              placeholder={t("picker.searchPlaceholder")}
               className="w-full rounded-md border border-border bg-input py-1.5 pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
             />
           </div>
@@ -324,7 +326,7 @@ export function WindowPickerDialog({
               className={cn("h-3.5 w-3.5", isLoading && "animate-spin")}
               aria-hidden="true"
             />
-            刷新
+            {t("picker.refresh")}
           </Button>
         </div>
 
@@ -335,7 +337,7 @@ export function WindowPickerDialog({
                 className="h-5 w-5 animate-spin text-primary"
                 aria-hidden="true"
               />
-              <span>正在扫描当前打开的桌面窗口...</span>
+              <span>{t("picker.scanning")}</span>
             </div>
           ) : loadError ? (
             <div
@@ -348,7 +350,7 @@ export function WindowPickerDialog({
                   aria-hidden="true"
                 />
                 <div className="min-w-0 space-y-1">
-                  <div className="font-medium">未能获取系统窗口列表</div>
+                  <div className="font-medium">{t("picker.loadErrorTitle")}</div>
                   <p className="leading-relaxed text-destructive/90">
                     {loadError}
                   </p>
@@ -360,32 +362,32 @@ export function WindowPickerDialog({
                 size="sm"
                 onClick={() => void refreshWindows()}
               >
-                重试扫描
+                {t("picker.retry")}
               </Button>
             </div>
           ) : windows.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-muted-foreground">
-              <p>当前未检测到可供观战的可见桌面窗口。</p>
+              <p>{t("picker.emptyTitle")}</p>
               <p className="text-[11px] text-muted-foreground/80">
-                请先打开游戏窗口后点击「刷新」，或关闭弹窗改用手动关键字连接。
+                {t("picker.emptyHint")}
               </p>
             </div>
           ) : filteredWindows.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2.5 py-10 text-center text-xs text-muted-foreground">
-              <p>未找到匹配「{searchQuery.trim()}」的窗口。</p>
+              <p>{t("picker.noMatch", { query: searchQuery.trim() })}</p>
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
                 onClick={() => setSearchQuery("")}
               >
-                清空筛选
+                {t("picker.clearFilter")}
               </Button>
             </div>
           ) : (
             <ul
               className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-              aria-label="可观战窗口列表"
+              aria-label={t("picker.listAria")}
             >
               {filteredWindows.map((windowInfo) => {
                 const isSelected = draftHwnd === windowInfo.hwnd;
@@ -393,7 +395,8 @@ export function WindowPickerDialog({
                   windowInfo.width,
                   windowInfo.height,
                 );
-                const processLabel = windowInfo.process_name ?? "受保护进程";
+                const processLabel =
+                  windowInfo.process_name ?? t("connect.protectedProcess");
                 const thumbnailSlot = thumbnailsByHwnd[windowInfo.hwnd];
 
                 return (
@@ -418,7 +421,7 @@ export function WindowPickerDialog({
                               className="h-4 w-4 animate-spin text-primary/80"
                               aria-hidden="true"
                             />
-                            <span>正在生成预览...</span>
+                            <span>{t("picker.previewLoading")}</span>
                           </div>
                         ) : thumbnailSlot.result.status === "ok" &&
                           thumbnailSlot.result.data_url ? (
@@ -435,7 +438,7 @@ export function WindowPickerDialog({
                               className="h-4 w-4 text-warning"
                               aria-hidden="true"
                             />
-                            <span>已最小化 · 还原后可预览</span>
+                            <span>{t("picker.previewMinimized")}</span>
                           </div>
                         ) : thumbnailSlot.result.status === "blank_frame" ? (
                           <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-3 text-center text-[11px] text-muted-foreground">
@@ -444,10 +447,10 @@ export function WindowPickerDialog({
                               aria-hidden="true"
                             />
                             <span className="font-medium text-foreground/80">
-                              当前渲染模式暂不支持预览
+                              {t("picker.previewBlankTitle")}
                             </span>
                             <span className="text-[10px] text-muted-foreground/85">
-                              选中后仍可正常 WGC 观战
+                              {t("picker.previewBlankHint")}
                             </span>
                           </div>
                         ) : (
@@ -456,7 +459,7 @@ export function WindowPickerDialog({
                               className="h-4 w-4 text-muted-foreground/75"
                               aria-hidden="true"
                             />
-                            <span>暂无法获取静态预览</span>
+                            <span>{t("picker.previewUnavailable")}</span>
                           </div>
                         )}
 
@@ -489,7 +492,7 @@ export function WindowPickerDialog({
                               variant="warning"
                               className="px-1.5 py-0 text-[10px]"
                             >
-                              已最小化
+                              {t("connect.minimizedBadge")}
                             </Badge>
                           ) : null}
                           {!windowInfo.is_minimized &&
@@ -498,7 +501,7 @@ export function WindowPickerDialog({
                               variant="muted"
                               className="px-1.5 py-0 text-[10px]"
                             >
-                              常规应用
+                              {t("picker.utilityBadge")}
                             </Badge>
                           ) : null}
                         </div>
@@ -514,8 +517,8 @@ export function WindowPickerDialog({
         <DialogFooter className="flex-wrap">
           <span className="text-[11px] text-muted-foreground">
             {isLoading
-              ? "正在刷新窗口列表..."
-              : `共 ${filteredWindows.length} 个窗口 · 双击卡片直接开播`}
+              ? t("picker.footerRefreshing")
+              : t("picker.footerCount", { count: filteredWindows.length })}
           </span>
           <div className="flex items-center gap-1.5">
             <Button
@@ -524,7 +527,7 @@ export function WindowPickerDialog({
               size="sm"
               onClick={() => onOpenChange(false)}
             >
-              取消
+              {t("picker.cancel")}
             </Button>
             <Button
               type="button"
@@ -533,7 +536,7 @@ export function WindowPickerDialog({
               disabled={!activeDraftWindow}
               onClick={handleConfirmSelection}
             >
-              确认选中
+              {t("picker.confirm")}
             </Button>
             <Button
               type="button"
@@ -547,7 +550,7 @@ export function WindowPickerDialog({
               }}
             >
               <Play className="h-3 w-3" aria-hidden="true" />
-              直接开播
+              {t("picker.quickStart")}
             </Button>
           </div>
         </DialogFooter>

@@ -22,6 +22,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from app.config import AppLanguage
 from app.encode import encode_jpeg
 from app.engines.base import (
     Engine,
@@ -84,6 +85,21 @@ HUD_CALIBRATION_SYSTEM_PROMPT = (
     "4. `extraction_regex` 必须能直接匹配该框当前读到的数字格式（例如 `\\d{1,2}:\\d{2}`、`\\d+`、`\\d+\\s*/\\s*\\d+`）。\n"
     "5. 如果没有合适的稳定 HUD 数值框，返回 `{\"regions\": []}`。\n"
     "只输出严格 JSON 对象，不要输出任何额外解释。"
+)
+
+
+HUD_CALIBRATION_SYSTEM_PROMPT_EN = (
+    "You are a game HUD layout annotation specialist. You will receive a gameplay screenshot with numbered red boxes "
+    "`[#1]`, `[#2]`, ... and the matching local OCR initial text table.\n"
+    "Select only fixed HUD locations holding **core frequently-updating numbers or timers** (e.g. match clock, gold, "
+    "HP, mana, KDA, ammo, round, day), up to 6 boxes.\n"
+    "Strict rules:\n"
+    "1. Never select floating 3D world numbers, shop prices or card stats that shift across pages, chat lines, hero names, version numbers, FPS/Ping, or static buttons.\n"
+    "2. `box_id` must match the exact ID from the input table.\n"
+    "3. Use concise snake_case English `field_name` (e.g. `match_clock`, `gold`, `hp`, `kda`) and concise English `label` (e.g. `Clock`, `Gold`, `HP`, `KDA`).\n"
+    "4. `extraction_regex` must directly match the current live OCR reading (e.g. `\\d{1,2}:\\d{2}`, `\\d+`, `\\d+\\s*/\\s*\\d+`).\n"
+    "5. If no stable numeric HUD boxes exist, return `{\"regions\": []}`.\n"
+    "Output a strict JSON object only with no extra text."
 )
 
 
@@ -218,12 +234,23 @@ def _build_calibration_prompt_text(
     *,
     profile: GameProfile,
     detected_boxes: list[DetectedTextBox],
+    language: AppLanguage = "zh-CN",
 ) -> str:
-    sections: list[str] = [f"目标游戏：`{profile.game_slug}`"]
+    is_english = language == "en"
+    sections: list[str] = [
+        f"Target game: `{profile.game_slug}`"
+        if is_english
+        else f"目标游戏：`{profile.game_slug}`"
+    ]
     if profile.wiki_markdown:
-        sections.append(f"## 游戏知识参考\n{profile.wiki_markdown[:1500]}")
+        heading = "## Game Knowledge Reference" if is_english else "## 游戏知识参考"
+        sections.append(f"{heading}\n{profile.wiki_markdown[:1500]}")
 
-    table_lines = ["## 本地 RapidOCR 全图初检候选框"]
+    table_lines = [
+        "## Local RapidOCR Full-Frame Candidate Boxes"
+        if is_english
+        else "## 本地 RapidOCR 全图初检候选框"
+    ]
     for box in detected_boxes:
         x0, y0, x1, y1 = box.normalized_box
         table_lines.append(
@@ -231,7 +258,11 @@ def _build_calibration_prompt_text(
             f"(conf={box.confidence:.2f}, box=[{x0:.3f}, {y0:.3f}, {x1:.3f}, {y1:.3f}])"
         )
     sections.append("\n".join(table_lines))
-    sections.append("请结合标注截图选出稳定的 HUD 核心数值/计时器框，输出严格 JSON。")
+    sections.append(
+        "Select stable core numeric/timer HUD boxes from the annotated screenshot and return strict JSON."
+        if is_english
+        else "请结合标注截图选出稳定的 HUD 核心数值/计时器框，输出严格 JSON。"
+    )
     return "\n\n".join(sections)
 
 
@@ -245,6 +276,7 @@ async def calibrate_hud_regions(
     horizontal_padding: float = DEFAULT_HORIZONTAL_PADDING,
     vertical_padding: float = DEFAULT_VERTICAL_PADDING,
     save_empty: bool = True,
+    language: AppLanguage = "zh-CN",
 ) -> HudCalibrationResult:
     """Auto-calibrate ``games/<slug>/hud_regions.json`` from one live gameplay frame."""
     target_path = (
@@ -282,9 +314,15 @@ async def calibrate_hud_regions(
     prompt_text = _build_calibration_prompt_text(
         profile=profile,
         detected_boxes=detected_boxes,
+        language=language,
+    )
+    instructions = (
+        HUD_CALIBRATION_SYSTEM_PROMPT_EN
+        if language == "en"
+        else HUD_CALIBRATION_SYSTEM_PROMPT
     )
     request = EngineRequest(
-        instructions=HUD_CALIBRATION_SYSTEM_PROMPT,
+        instructions=instructions,
         text=prompt_text,
         images=[annotated_jpeg],
         mime_type="image/jpeg",
@@ -380,6 +418,7 @@ __all__ = [
     "DEFAULT_VERTICAL_PADDING",
     "HUD_CALIBRATION_JSON_SCHEMA",
     "HUD_CALIBRATION_SYSTEM_PROMPT",
+    "HUD_CALIBRATION_SYSTEM_PROMPT_EN",
     "calibrate_hud_regions",
     "detect_full_frame_text_boxes",
 ]

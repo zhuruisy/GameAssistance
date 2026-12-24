@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.config import (
+    AppLanguage,
     EngineName,
     PacingOption,
     VideoModeOption,
@@ -163,6 +164,10 @@ class ChatRequest(BaseModel):
 ApiKeyProvider = Literal["gemini", "openrouter", "openai"]
 
 DEFAULT_TTS_PREVIEW_TEXT = "哈喽，这是我现在说话的音色和音量，听起来还舒服吗？"
+DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE: dict[AppLanguage, str] = {
+    "en": "Hey there! This is how my voice and volume sound right now. Feeling good?",
+    "zh-CN": DEFAULT_TTS_PREVIEW_TEXT,
+}
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -202,6 +207,7 @@ class SettingsUpdateRequest(BaseModel):
     openai_strong_model: str | None = None
     agent_model: str | None = None
 
+    app_language: AppLanguage | None = None
     default_pacing: PacingOption | None = None
     default_video_mode: VideoModeOption | None = None
     enable_session_log_default: bool | None = None
@@ -250,7 +256,7 @@ class TTSPreviewRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = DEFAULT_TTS_PREVIEW_TEXT
+    text: str | None = None
     model: str | None = None
     voice: str | None = None
     speed: float | None = Field(default=None, ge=0.25, le=4.0, allow_inf_nan=False)
@@ -267,7 +273,9 @@ class TTSPreviewRequest(BaseModel):
 
     @field_validator("text")
     @classmethod
-    def _validate_preview_text(cls, value: str) -> str:
+    def _validate_preview_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         stripped = value.strip()
         if not stripped:
             raise ValueError("text must not be empty.")
@@ -343,6 +351,7 @@ __all__ = [
     "ChatMode",
     "ChatRequest",
     "DEFAULT_TTS_PREVIEW_TEXT",
+    "DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE",
     "HotkeyActionRequest",
     "MuteRequest",
     "SessionAskRequest",

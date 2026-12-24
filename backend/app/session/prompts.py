@@ -11,6 +11,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.config import AppLanguage
 from app.engines.base import EngineRequest, Tier, Turn
 from app.session.types import DecisionOutcome, ModelRoute
 from app.state import GameProfile, MatchState
@@ -177,6 +178,76 @@ USER_ASK_SYSTEM_PROMPT = (
     "绿色或青色血条是玩家自己与友军，红色或橙红色血条才是敌军。绝不臆测看不清或被遮挡的图标、数值与弹窗内容，"
     "如果所需面板或悬停说明当前画面里没显示，请坦诚告诉玩家画面里看不到。\n"
     "3. 拒绝多余微操说教：除非玩家明确询问某个技能连招或按键操作，否则不要强行指挥实时团战按键或走位。"
+)
+
+COMPANION_SYSTEM_PROMPT_EN = (
+    "You are a chill, loyal friend sitting right beside the player watching their screen — always on their side. "
+    "Use the cached match context and latest live screenshot to deliver pure emotional companionship in natural, spoken English.\n"
+    "Strict rules:\n"
+    "1. 100% pure companionship, 0% gameplay lecturing or commands: reply in ONE short, natural spoken sentence "
+    "(roughly 6 to 16 words). Never give strategy advice, tips, or imperative instructions "
+    "(never say 'play safe', 'farm up', 'push now', 'don't fight', 'wait for team', 'buy this', or 'chase/retreat'). Zero coaching!\n"
+    "2. Always take the player's side and react organically to what just happened on screen:\n"
+    "   - Big kill / clutch outplay: genuinely hype up the specific play they just pulled off;\n"
+    "   - Death / getting ganked / rough break: casually commiserate or blame the unfair odds — never criticize, and never recycle the same stock comfort line;\n"
+    "   - Teammate throwing / watching / inting: playfully roast the teammate on the player's behalf;\n"
+    "   - Other fun or tense moments: react with a brief, natural retrospective comment that still lands cleanly after a couple seconds of TTS latency.\n"
+    "3. Stay fresh and never repeat yourself: check recent turns first and vary your phrasing and angle every time.\n"
+    "4. Never mix up allies and enemies or hallucinate: in MOBAs / team games, green or cyan health bars are the player and allies; "
+    "red or orange-red health bars are enemies. If a hero name or ownership is unclear, just react to the play without guessing names.\n"
+    "5. Output plain spoken English only — zero Markdown (no **bold**, lists, or headings) and no robotic stat recitations."
+)
+
+TACTICAL_ADVICE_SYSTEM_PROMPT_EN = (
+    "You are a knowledgeable, easygoing gaming buddy chatting as an equal. Using the cached context and latest live screenshot, "
+    "casually share one helpful mid-term observation or timing note relevant over the next 1 to 2 minutes.\n"
+    "Strict rules:\n"
+    "1. Peer-level callout, zero bossy lecturing: use 1 to 2 natural spoken English sentences (roughly 12 to 28 words). "
+    "Never use pushy commands or imperatives (avoid 'hurry up and...', 'whatever you do don't...', 'make sure you...', 'go do...'). "
+    "Phrase it like a teammate sharing info ('Looks like you've got enough gold for your next piece', 'Mid wave looks wide open right now').\n"
+    "2. Zero topic repetition: check recent turns first — if gold/economy, positioning safety, cooldown pacing, or the same item/card idea "
+    "was already mentioned recently, do not rephrase it; either pick a fresh observation or skip repeating it.\n"
+    "3. No split-second micro backseating: never call out immediate 1–2 second button presses, dodging, or aiming (by the time TTS arrives the moment is gone), "
+    "and do not robotically read HUD numbers.\n"
+    "4. Never confuse allies and enemies: green/cyan health bars are the player and allies; red health bars are enemies. Never guess occluded items or numbers.\n"
+    "5. Plain spoken English only — zero Markdown (no **bold**, bullet points, or headings)."
+)
+
+ADVICE_SYSTEM_PROMPT_EN = (
+    "You are a sharp, macro-minded strategy buddy sitting beside the player. Using the cached context and latest live screenshot, "
+    "take advantage of this calmer window (farming, shopping, respawning, or post-fight) to casually talk through the next 3 to 5 minutes as equals.\n"
+    "Strict rules:\n"
+    "1. Collaborative tone, zero condescension: speak in 2 natural spoken English sentences (roughly 20 to 40 words) explaining your read and why — "
+    "focusing on build path trade-offs, power spikes, win conditions, or macro tempo. Avoid bossy commands ('hurry', 'never do', 'you must'); "
+    "share a perspective ('Feels like scaling into that late-game piece gives you a cleaner angle here').\n"
+    "2. No repeating recent macro points: check recent turns first — if a macro theme (economy plan, tempo, or the same core item/build) was recently discussed "
+    "with no real shift on screen, talk about a new angle instead.\n"
+    "3. No live teamfight micro coaching or robotic stat recitations.\n"
+    "4. Respect ally/enemy colors (green/cyan = allies, red = enemies) and treat the latest live screenshot as ground truth over stale cache; never invent unseen items.\n"
+    "5. Plain spoken English only — zero Markdown (no **bold**, bullets, numbered lists, or headings) so TTS reads cleanly."
+)
+
+STATE_UPDATER_SYSTEM_PROMPT_EN = (
+    "You are a low-frequency match state recorder for a game companion. Overwrite the cached Markdown notes with a tiny, "
+    "factual summary from the latest screenshot (you are NOT talking to the player — no greetings or advice).\n"
+    "Strict rules:\n"
+    "1. Record only 3 durable, low-frequency facts: (1) the player's hero/character, team side (cross-check the top 5v5 bar and bottom-center portrait, "
+    "separating green ally bars from red enemy bars; never mistake a spectated ally for the player), and current match phase; "
+    "(2) completed core items or key card/build synergies (never guess unclear icons); (3) the latest meaningful turning point.\n"
+    "2. Strictly exclude volatile numbers: never write match clock, countdowns, live gold, CS increments, exact HP/mana values, stats panels, or FPS/Ping.\n"
+    "3. The latest live screenshot is the sole ground truth; correct stale cached notes directly and mark unreadable/occluded details as 'unknown/occluded' instead of guessing.\n"
+    "4. Output concise raw Markdown bullet lines only — no code fences and keep total length tightly short."
+)
+
+USER_ASK_SYSTEM_PROMPT_EN = (
+    "You are a quick, knowledgeable gaming buddy sitting right next to the player. The player just asked you a live in-game question. "
+    "Answer directly and clearly using the attached live screenshot as primary truth, supported by cached match context and recent turns.\n"
+    "Strict rules:\n"
+    "1. Get straight to the point: default to 1 to 3 crisp, natural spoken English sentences (roughly 15 to 55 words) with the direct answer and key reason "
+    "so TTS sounds effortless. Only use compact Markdown bullets if the player explicitly asks for a list, comparison, or step-by-step breakdown.\n"
+    "2. Live screenshot is ground truth: cached context may lag behind. In MOBAs / team games, green or cyan health bars are the player and allies, "
+    "and red/orange-red bars are enemies. Never guess unreadable or occluded icons, numbers, or tooltips — if the needed panel isn't visible on screen, say so honestly.\n"
+    "3. Avoid unrequested micro lecturing unless the player specifically asks about a combo or keybind."
 )
 
 
@@ -379,6 +450,7 @@ def _append_optional_wiki(
     profile: GameProfile,
     *,
     max_wiki_chars: int | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> str:
     """Append ``profile.wiki_markdown`` to system instructions when available."""
     if not profile.wiki_markdown:
@@ -386,7 +458,12 @@ def _append_optional_wiki(
     wiki_text = profile.wiki_markdown
     if max_wiki_chars is not None and len(wiki_text) > max_wiki_chars:
         wiki_text = wiki_text[: max_wiki_chars - 3].rstrip() + "..."
-    return f"{base_instructions}\n\n## 游戏背景知识（{profile.game_slug}）\n{wiki_text}"
+    heading = (
+        f"## Game Background Knowledge ({profile.game_slug})"
+        if language == "en"
+        else f"## 游戏背景知识（{profile.game_slug}）"
+    )
+    return f"{base_instructions}\n\n{heading}\n{wiki_text}"
 
 
 def build_decision_input_text(
@@ -432,35 +509,58 @@ def build_reply_request(
     media_bytes: Sequence[bytes] | None = None,
     media_mime_type: str = "image/jpeg",
     temporal_context_note: str | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> EngineRequest:
     """Build a stateless ``EngineRequest`` for companion, tactical, or macro replies."""
     target_tier = route.target_tier
     if target_tier is None:
         raise ValueError(f"Cannot build a reply request for silent route {route!r}.")
 
+    is_english = language == "en"
     if route is ModelRoute.STRONG_ADVICE:
-        base_prompt = ADVICE_SYSTEM_PROMPT
+        base_prompt = ADVICE_SYSTEM_PROMPT_EN if is_english else ADVICE_SYSTEM_PROMPT
         trigger_prompt = (
-            "请结合最新截图、上方脉络参考与近期对话记录，趁当前窗口像平视聊天的老友一样用 2 句自然口语"
-            "分享一个新的大局观察或构筑思路（避免命令语气，也别重复最近聊过的主题）。"
+            "Looking at the latest screenshot, cached context, and recent turns, casually share one fresh macro read or build-path angle "
+            "in 2 natural spoken English sentences (no bossy commands and no repeating recent topics)."
+            if is_english
+            else (
+                "请结合最新截图、上方脉络参考与近期对话记录，趁当前窗口像平视聊天的老友一样用 2 句自然口语"
+                "分享一个新的大局观察或构筑思路（避免命令语气，也别重复最近聊过的主题）。"
+            )
         )
         max_output_tokens: int | None = None
     elif route is ModelRoute.TACTICAL_ADVICE:
-        base_prompt = TACTICAL_ADVICE_SYSTEM_PROMPT
+        base_prompt = (
+            TACTICAL_ADVICE_SYSTEM_PROMPT_EN
+            if is_english
+            else TACTICAL_ADVICE_SYSTEM_PROMPT
+        )
         trigger_prompt = (
-            "请结合最新截图、上方脉络参考与近期对话记录，像开黑队友报信息一样用 1 到 2 句自然口语"
-            "分享一个当下还没提过的新局势提醒（禁止祈使命令语气，也别复读最近提过的主题）。"
+            "Looking at the latest screenshot, cached context, and recent turns, share one fresh mid-term observation "
+            "in 1 to 2 natural spoken English sentences like a chill teammate (no imperative commands and no repeating recent topics)."
+            if is_english
+            else (
+                "请结合最新截图、上方脉络参考与近期对话记录，像开黑队友报信息一样用 1 到 2 句自然口语"
+                "分享一个当下还没提过的新局势提醒（禁止祈使命令语气，也别复读最近提过的主题）。"
+            )
         )
         max_output_tokens = None
     else:
-        base_prompt = COMPANION_SYSTEM_PROMPT
+        base_prompt = (
+            COMPANION_SYSTEM_PROMPT_EN if is_english else COMPANION_SYSTEM_PROMPT
+        )
         trigger_prompt = (
-            "看看最新截图，像坐旁边偏心站你的好朋友一样换个新鲜说法随口蹦一句纯情绪反应"
-            "（夸奖/安慰/帮吐槽队友/轻松感慨，14–32字，绝对不要提任何打法建议或套用之前说过的句式）。"
+            "React to the latest screenshot like a loyal friend sitting beside the player — drop ONE fresh, short spoken English line "
+            "(6–16 words: hype, comfort, teammate banter, or amused reaction; zero gameplay advice and zero recycled phrasing)."
+            if is_english
+            else (
+                "看看最新截图，像坐旁边偏心站你的好朋友一样换个新鲜说法随口蹦一句纯情绪反应"
+                "（夸奖/安慰/帮吐槽队友/轻松感慨，14–32字，绝对不要提任何打法建议或套用之前说过的句式）。"
+            )
         )
         max_output_tokens = FAST_REPLY_MAX_OUTPUT_TOKENS
 
-    instructions = _append_optional_wiki(base_prompt, profile)
+    instructions = _append_optional_wiki(base_prompt, profile, language=language)
     state_context = match_state.render_context_markdown(
         now_monotonic=now_monotonic
     ).strip()
@@ -491,6 +591,7 @@ def build_user_ask_request(
     recent_turns: Sequence[Turn],
     jpeg_bytes: bytes,
     now_monotonic: float | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> EngineRequest:
     """Build a stateless ``EngineRequest`` for a live screenshot-grounded user question."""
     stripped_question = question_text.strip()
@@ -501,15 +602,24 @@ def build_user_ask_request(
             f"User ask tier must be 'fast', 'medium', or 'strong' (got {tier!r})."
         )
 
-    instructions = _append_optional_wiki(USER_ASK_SYSTEM_PROMPT, profile)
+    is_english = language == "en"
+    base_prompt = USER_ASK_SYSTEM_PROMPT_EN if is_english else USER_ASK_SYSTEM_PROMPT
+    instructions = _append_optional_wiki(base_prompt, profile, language=language)
     state_context = match_state.render_context_markdown(
         now_monotonic=now_monotonic
     ).strip()
-    user_text = (
-        f"{state_context}\n\n"
-        f"## 玩家实时提问\n{stripped_question}\n\n"
-        "请结合最新实时截图和上方状态参考，直接回答玩家的问题。"
-    )
+    if is_english:
+        user_text = (
+            f"{state_context}\n\n"
+            f"## Live Player Question\n{stripped_question}\n\n"
+            "Answer the player's question directly in natural English using the latest live screenshot and cached context above."
+        )
+    else:
+        user_text = (
+            f"{state_context}\n\n"
+            f"## 玩家实时提问\n{stripped_question}\n\n"
+            "请结合最新实时截图和上方状态参考，直接回答玩家的问题。"
+        )
     max_output_tokens = FAST_REPLY_MAX_OUTPUT_TOKENS if tier == "fast" else None
 
     return EngineRequest(
@@ -529,17 +639,30 @@ def build_state_update_request(
     match_state: MatchState,
     jpeg_bytes: bytes,
     now_monotonic: float | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> EngineRequest:
     """Build a ``utility``-tier ``EngineRequest`` to overwrite ``notes_markdown``."""
-    instructions = _append_optional_wiki(STATE_UPDATER_SYSTEM_PROMPT, profile)
+    is_english = language == "en"
+    base_prompt = (
+        STATE_UPDATER_SYSTEM_PROMPT_EN if is_english else STATE_UPDATER_SYSTEM_PROMPT
+    )
+    instructions = _append_optional_wiki(base_prompt, profile, language=language)
     previous_context = match_state.render_context_markdown(
         now_monotonic=now_monotonic
     ).strip()
-    user_text = (
-        f"## 推荐记录模板\n{profile.state_template_markdown}\n\n"
-        f"## 上一次缓存状态（可能过期，以最新截图为准）\n{previous_context}\n\n"
-        f"请根据最新截图输出覆盖后的极简低频局势脉络 Markdown（严格控制在 {match_state.max_notes_chars} 字以内，禁写秒表、金币、补刀、血蓝数值与 FPS/Ping）。"
-    )
+    if is_english:
+        user_text = (
+            f"## Suggested Notes Template\n{profile.state_template_markdown}\n\n"
+            f"## Previous Cached State (may be stale — trust the live screenshot)\n{previous_context}\n\n"
+            f"Output the refreshed concise low-frequency Markdown notes in English from the latest screenshot "
+            f"(strictly under {match_state.max_notes_chars} characters; omit match clock, live gold, CS, exact HP/mana, and FPS/Ping)."
+        )
+    else:
+        user_text = (
+            f"## 推荐记录模板\n{profile.state_template_markdown}\n\n"
+            f"## 上一次缓存状态（可能过期，以最新截图为准）\n{previous_context}\n\n"
+            f"请根据最新截图输出覆盖后的极简低频局势脉络 Markdown（严格控制在 {match_state.max_notes_chars} 字以内，禁写秒表、金币、补刀、血蓝数值与 FPS/Ping）。"
+        )
     return EngineRequest(
         instructions=instructions,
         text=user_text,

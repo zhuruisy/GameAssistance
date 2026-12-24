@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, Loader2, Mic } from "lucide-react";
 import { m } from "motion/react";
 import { Streamdown } from "streamdown/core";
+import { useI18n, type AppLanguage, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
 import type { ChatMessageItem } from "../lib/sessionReducer";
 import type {
@@ -16,26 +17,52 @@ export interface ChatMessageRowProps {
   matchingDecision?: DecisionEventPayload | null;
 }
 
-const TIER_SHORT_LABELS: Record<EngineTier, string> = {
-  fast: "快答",
-  medium: "战术",
-  strong: "教练",
-  utility: "笔记",
-  agent: "Agent",
-};
+function getTierShortLabel(tier: EngineTier, t: TranslateFn): string {
+  switch (tier) {
+    case "fast":
+      return t("chat.tier.fast");
+    case "medium":
+      return t("chat.tier.medium");
+    case "strong":
+      return t("chat.tier.strong");
+    case "utility":
+      return t("chat.tier.utility");
+    default:
+      return t("chat.tier.agent");
+  }
+}
 
-const TOOL_DISPLAY_LABELS: Record<string, string> = {
-  web_search_game_info: "联网检索游戏资料",
-  build_or_update_game_wiki: "构建/更新游戏 Wiki",
-  read_game_knowledge: "读取本地档案与复盘日志",
-  get_watch_status_and_state: "读取当前观战与局势状态",
-  inspect_live_game_media: "查看实时画面/回放片段",
-  bootstrap_match_roster_and_state: "开局阵容与身份建档",
-  calibrate_game_hud_ocr: "校准 HUD 本地 OCR",
-  control_watch_session: "控制观战会话",
-};
+function getToolDisplayLabel(
+  toolName: string,
+  t: TranslateFn,
+): string | null {
+  switch (toolName) {
+    case "web_search_game_info":
+      return t("chat.tool.web_search_game_info");
+    case "build_or_update_game_wiki":
+      return t("chat.tool.build_or_update_game_wiki");
+    case "read_game_knowledge":
+      return t("chat.tool.read_game_knowledge");
+    case "get_watch_status_and_state":
+      return t("chat.tool.get_watch_status_and_state");
+    case "inspect_live_game_media":
+      return t("chat.tool.inspect_live_game_media");
+    case "bootstrap_match_roster_and_state":
+      return t("chat.tool.bootstrap_match_roster_and_state");
+    case "calibrate_game_hud_ocr":
+      return t("chat.tool.calibrate_game_hud_ocr");
+    case "control_watch_session":
+      return t("chat.tool.control_watch_session");
+    default:
+      return null;
+  }
+}
 
-function formatClock(timestampIso: string | null, timestampEpoch: number): string {
+function formatClock(
+  timestampIso: string | null,
+  timestampEpoch: number,
+  language: AppLanguage,
+): string {
   const dateValue = timestampIso
     ? new Date(timestampIso)
     : timestampEpoch > 0
@@ -44,7 +71,7 @@ function formatClock(timestampIso: string | null, timestampEpoch: number): strin
   if (!dateValue || Number.isNaN(dateValue.getTime())) {
     return "";
   }
-  return dateValue.toLocaleTimeString("zh-CN", {
+  return dateValue.toLocaleTimeString(language === "zh-CN" ? "zh-CN" : "en-US", {
     hour12: false,
     hour: "2-digit",
     minute: "2-digit",
@@ -55,9 +82,10 @@ function formatClock(timestampIso: string | null, timestampEpoch: number): strin
 function renderToolActivityPill(
   activity: ToolActivityItem,
   showTelemetry: boolean,
+  t: TranslateFn,
 ) {
-  const displayLabel =
-    TOOL_DISPLAY_LABELS[activity.tool_name] ?? activity.tool_name;
+  const localizedLabel = getToolDisplayLabel(activity.tool_name, t);
+  const displayLabel = localizedLabel ?? activity.tool_name;
   const summaryText =
     activity.status === "started"
       ? activity.arguments_summary
@@ -95,7 +123,7 @@ function renderToolActivityPill(
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-medium leading-snug">{displayLabel}</span>
-            {showTelemetry && TOOL_DISPLAY_LABELS[activity.tool_name] ? (
+            {showTelemetry && localizedLabel ? (
               <span className="font-mono text-[10.5px] text-muted-foreground">
                 {activity.tool_name}
               </span>
@@ -123,7 +151,8 @@ export function ChatMessageRow({
   showTelemetry,
   matchingDecision,
 }: ChatMessageRowProps) {
-  const clockLabel = formatClock(item.timestampIso, item.timestampEpoch);
+  const { language, t } = useI18n();
+  const clockLabel = formatClock(item.timestampIso, item.timestampEpoch, language);
 
   if (item.kind === "user") {
     return (
@@ -136,19 +165,19 @@ export function ChatMessageRow({
         <div className="border-l-2 border-primary/80 pl-2.5">
           <div className="flex select-none flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <Badge variant="user">你</Badge>
+              <Badge variant="user">{t("chat.userBadge")}</Badge>
               {item.inputSource === "voice" ? (
                 <Badge
                   variant="muted"
-                  title="语音提问"
+                  title={t("chat.voiceBadgeTitle")}
                   className="inline-flex items-center gap-1 text-[10px]"
                 >
                   <Mic className="h-2.5 w-2.5" aria-hidden="true" />
-                  语音
+                  {t("chat.voiceBadge")}
                 </Badge>
               ) : null}
               <Badge variant="muted" className="font-mono text-[10px]">
-                {TIER_SHORT_LABELS[item.tier]}
+                {getTierShortLabel(item.tier, t)}
               </Badge>
               {item.frameSequence !== null && item.frameSequence > 0 ? (
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -171,25 +200,25 @@ export function ChatMessageRow({
     );
   }
 
-  let roleLabel = "陪玩";
+  let roleLabel = t("chat.role.companion");
   let roleVariant: "companion" | "tactical" | "coach" | "ask" | "agent" =
     "companion";
   let leftAccentClass = "border-amber-400/50";
 
   if (item.origin === "agent_chat") {
-    roleLabel = "助手";
+    roleLabel = t("chat.role.agent");
     roleVariant = "agent";
     leftAccentClass = "border-emerald-400/65";
   } else if (item.origin === "user_ask") {
-    roleLabel = "问答";
+    roleLabel = t("chat.role.ask");
     roleVariant = "ask";
     leftAccentClass = "border-primary/80";
   } else if (item.route === "strong_advice") {
-    roleLabel = "教练";
+    roleLabel = t("chat.role.coach");
     roleVariant = "coach";
     leftAccentClass = "border-violet-400/65";
   } else if (item.route === "tactical_advice") {
-    roleLabel = "战术";
+    roleLabel = t("chat.role.tactical");
     roleVariant = "tactical";
     leftAccentClass = "border-sky-400/65";
   }
@@ -212,15 +241,17 @@ export function ChatMessageRow({
             <Badge variant={roleVariant}>{roleLabel}</Badge>
             {item.origin === "user_ask" || item.origin === "agent_chat" ? (
               <Badge variant="muted" className="font-mono text-[10px]">
-                {TIER_SHORT_LABELS[item.tier]}
+                {getTierShortLabel(item.tier, t)}
               </Badge>
             ) : null}
             {isStreaming ? (
               <span className="font-mono text-[11px] text-primary">
-                生成中...
+                {t("chat.streaming")}
               </span>
             ) : null}
-            {isCancelled ? <Badge variant="warning">已打断</Badge> : null}
+            {isCancelled ? (
+              <Badge variant="warning">{t("chat.cancelled")}</Badge>
+            ) : null}
           </div>
 
           {clockLabel ? (
@@ -232,16 +263,16 @@ export function ChatMessageRow({
 
         {/* Intentionally omit aria-live on streaming tool pills to avoid screen-reader churn. */}
         {hasToolActivities ? (
-          <div className="mt-2 space-y-1.5" aria-label="工具调用过程">
+          <div className="mt-2 space-y-1.5" aria-label={t("chat.toolActivityAria")}>
             {item.toolActivities.map((activity) =>
-              renderToolActivityPill(activity, showTelemetry),
+              renderToolActivityPill(activity, showTelemetry, t),
             )}
           </div>
         ) : null}
 
         {isCancelled && !hasVisibleText ? (
           <p className="mt-1.5 text-xs italic text-muted-foreground">
-            [开口前已打断]
+            {t("chat.cancelledBeforeSpeaking")}
           </p>
         ) : isStreaming && !hasVisibleText && hasToolActivities ? null : (
           <div
@@ -261,12 +292,22 @@ export function ChatMessageRow({
             {item.frameSequence > 0 ? <span>#{item.frameSequence}</span> : null}
             {item.model ? <span>{item.model}</span> : null}
             {item.sceneToFirstTextSeconds !== null ? (
-              <span>首字 {item.sceneToFirstTextSeconds.toFixed(2)}s</span>
+              <span>
+                {t("chat.telemetry.ttft", {
+                  seconds: item.sceneToFirstTextSeconds.toFixed(2),
+                })}
+              </span>
             ) : null}
             {item.llmTotalSeconds !== null ? (
-              <span>耗时 {item.llmTotalSeconds.toFixed(2)}s</span>
+              <span>
+                {t("chat.telemetry.total", {
+                  seconds: item.llmTotalSeconds.toFixed(2),
+                })}
+              </span>
             ) : null}
-            {item.usedVideoEscalation ? <span>时序双帧/视频</span> : null}
+            {item.usedVideoEscalation ? (
+              <span>{t("chat.telemetry.video")}</span>
+            ) : null}
             {matchingDecision ? (
               <span>
                 P({matchingDecision.outcome.requested_route})=

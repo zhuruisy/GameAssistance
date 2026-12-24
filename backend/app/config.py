@@ -10,6 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 EngineName = Literal["gemini", "openai", "openrouter"]
+AppLanguage = Literal["zh-CN", "en"]
+DEFAULT_APP_LANGUAGE: AppLanguage = "en"
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
 GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
@@ -75,6 +77,7 @@ class Settings(BaseSettings):
     tts_enabled_default: bool = True
     tts_instructions: str | None = None
 
+    app_language: AppLanguage = DEFAULT_APP_LANGUAGE
     default_pacing: PacingOption = "auto"
     default_video_mode: VideoModeOption = "dual_frame"
     enable_session_log_default: bool = True

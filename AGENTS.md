@@ -402,41 +402,50 @@ Verification commands:
   `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **13**
   Rust unit tests (`cargo test`).
 
-`frontend/` (Tasks 011, 012, 013, 015, 016 & 017, `Vite 8` + `React 19` + `TypeScript` +
+`frontend/` (Tasks 011, 012, 013, 015, 016, 017 & 018, `Vite 8` + `React 19` + `TypeScript` +
 `Tailwind CSS v4` + `@radix-ui/react-collapsible` + `@radix-ui/react-dialog` +
 `Streamdown` + `Motion` `LazyMotion` + `@tauri-apps/api`):
 
 - `vite.config.ts`, `index.html`, `src/index.css`: dev proxy `/api -> http://127.0.0.1:8000`
   (`strictPort: true`, `clearScreen: false`, `watch.ignored: ["**/src-tauri/**"]`),
-  dark-first `<meta name="color-scheme">` + OKLCH tokens, Tailwind v4 +
+  default `<html lang="en" class="dark">`, dark-first `<meta name="color-scheme">`
+  + OKLCH tokens, `overflow: clip` viewport shell, Tailwind v4 +
   `streamdown/styles.css` + `@source "../node_modules/streamdown/dist/*.js"`,
   native `field-sizing: content`, `.range-slider` native accessible sliders,
   `:user-invalid`, `@container`, and accessible `scrollbar-color`.
+- `src/i18n/` (`en.ts`, `zhCN.ts`, `types.ts`, `I18nProvider.tsx`, `index.ts`):
+  lightweight compile-time type-safe bilingual i18n (`"en"` default, `"zh-CN"`
+  Simplified Chinese) with `Record<TranslationKey, string>` key parity,
+  zero-flash `localStorage` hydration, bidirectional sync with backend
+  `app_language`, and automatic `document.documentElement.lang` &
+  `document.title` updates.
 - `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/tauriDesktop.ts`,
   `src/lib/sessionReducer.ts`, `src/hooks/useWatchSession.ts`,
   `src/hooks/useAppSettings.ts`, `src/hooks/useMediaQuery.ts`: 1:1 TypeScript
   wire contracts for all **15** named SSE events (`ALL_SSE_EVENT_TYPES`,
   including `"tool_activity"`, `"settings_updated"`, and `"voice_status"`),
-  full Settings / Audio Output+Input Devices / TTS Preview / Voice PTT & Test /
-  Key Test contracts, typed `fetch` client (`GET`/`POST`/`PATCH`, Tauri
-  auto-targeting `http://127.0.0.1:8000`), runtime-guarded Tauri desktop bridge
-  (Pin + Standard/Compact `LogicalSize` resizing + `get_backend_status` +
-  local visual window enumeration & thumbnail capture + global shortcut
-  sync/suspend), deterministic reducer, throttled live volume & settings hook,
-  and persistent `EventSource` hook (`1s -> 10s`).
+  full Settings (including `app_language`) / Audio Output+Input Devices / TTS
+  Preview / Voice PTT & Test / Key Test contracts, typed `fetch` client
+  (`GET`/`POST`/`PATCH`, Tauri auto-targeting `http://127.0.0.1:8000`),
+  runtime-guarded Tauri desktop bridge (Pin + Standard/Compact `LogicalSize`
+  resizing + `get_backend_status` + local visual window enumeration & thumbnail
+  capture + global shortcut sync/suspend), deterministic reducer with
+  structured translatable `activityPulseDescriptor`, throttled live volume &
+  settings hook, and persistent `EventSource` hook (`1s -> 10s`).
 - `src/components/` & `src/App.tsx`: full-size responsive dark desktop shell
   (`>= 840px` left workbench sidebar housing Connect card with desktop Discord-style
   `WindowPickerDialog` thumbnail grid & exact `window_hwnd` handoff or active
   session controls + inline live TTS volume slider + permanent
-  `[阵容锚点]`/`[OCR]` Match State Inspector, right `max-w-3xl` `ChatFeed` +
+  `[Roster]`/`[OCR]` Match State Inspector, right `max-w-3xl` `ChatFeed` +
   `QuestionComposer` with Hold/Toggle Microphone PTT button, live
   recording/transcribing status bar, and voice-origin `Mic` message badges;
   `< 840px` collapsing cleanly back into the compact single-column companion
-  layout), `SessionHeader` with Settings toggle and desktop-only Standard ↔
-  Companion Narrow toggle, missing-key onboarding banner, automatic Tauri global
-  shortcut sync, and main-pane full-page 5-section `components/settings/`
+  layout), `SessionHeader` with one-click **`中文 / EN`** language switcher,
+  Settings toggle and desktop-only Standard ↔ Companion Narrow toggle,
+  missing-key onboarding banner, automatic Tauri global shortcut sync, and
+  single-scroller main-pane full-page 5-section `components/settings/`
   (`SettingsView`, `ApiKeysSection`, `VoiceAudioSection`,
-  `ShortcutsVoiceSection`, `ModelsSection`, `GeneralSection`; **29** Vitest
+  `ShortcutsVoiceSection`, `ModelsSection`, `GeneralSection`; **32** Vitest
   tests).
 
 The FastAPI backend exposes REST session lifecycle controls, unified always-on
@@ -816,8 +825,12 @@ capture + pure-stdlib soft audio cues + `gemini-3.5-transcribe` `mode="smart"`
 with dynamic `MatchState` `custom_vocabulary` biasing and OpenRouter/OpenAI STT
 fallback, 23 REST / 15 SSE including `voice_status`, 5-section Settings Center
 with key-capture recorder & 3-second mic/STT diagnostic test, `QuestionComposer`
-Mic button & voice status bar, and `8.82 MB` Release `.exe`; **270 backend
-tests + 24 frontend Vitest tests + 7 Rust tests** passing) are complete
-(2026-12-24).
-Next up are **017+ enhancements** tracked in `tasks/roadmap.md`. Record further
-decisions here as they are made.
+Mic button & voice status bar), **Task 017** (Discord-style local visual
+`WindowPickerDialog` with Win32 `EnumWindows` + `PrintWindow` in-memory JPEG
+thumbnails), and **Task 018 (Steps 18a–18c)** (full English / Simplified Chinese
+bilingual desktop UI, live zero-restart AI/TTS language switching via
+`app_language` defaulting to `"en"`, CJK-vs-Latin weighted `SentenceChunker`,
+single-scroller Settings view fix, and GitHub bilingual `README.md` +
+`README.zh-CN.md`; `9.02 MB` Release `.exe`, **279 backend tests + 32 frontend
+Vitest tests + 13 Rust tests** passing) are complete (2026-12-24).
+Next up is **Task 019** (portable zero-install `.zip` packaging, MIT `LICENSE`, and GitHub Actions Draft Release) tracked in `tasks/roadmap.md`. Record further decisions here as they are made.

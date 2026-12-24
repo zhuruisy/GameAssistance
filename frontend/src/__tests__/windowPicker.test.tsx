@@ -173,12 +173,12 @@ describe("Visual Game Window Picker (Task 017)", () => {
     );
 
     expect(
-      screen.queryByRole("button", { name: "选择游戏窗口" }),
+      screen.queryByRole("button", { name: "Choose Game Window" }),
     ).not.toBeInTheDocument();
 
-    const keywordInput = screen.getByLabelText("游戏窗口标题关键字");
+    const keywordInput = screen.getByLabelText("Game Window Title Keyword");
     fireEvent.change(keywordInput, { target: { value: "The Bazaar" } });
-    fireEvent.click(screen.getByRole("button", { name: "开始观战" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start Watching" }));
 
     await waitFor(() => {
       expect(onStartSession).toHaveBeenCalledWith(
@@ -211,7 +211,7 @@ describe("Visual Game Window Picker (Task 017)", () => {
     expect(listWindows).not.toHaveBeenCalled();
     expect(captureThumbnail).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "选择游戏窗口" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Game Window" }));
 
     await waitFor(() => {
       expect(listWindows).toHaveBeenCalledTimes(1);
@@ -219,9 +219,9 @@ describe("Visual Game Window Picker (Task 017)", () => {
 
     expect(await screen.findByText("Dota 2")).toBeInTheDocument();
     expect(screen.getByText("dota2.exe")).toBeInTheDocument();
-    expect(screen.getByText("受保护进程")).toBeInTheDocument();
-    expect(screen.getByText("常规应用")).toBeInTheDocument();
-    expect(screen.getByText("已最小化")).toBeInTheDocument();
+    expect(screen.getByText("Protected process")).toBeInTheDocument();
+    expect(screen.getByText("App")).toBeInTheDocument();
+    expect(screen.getByText("Minimized")).toBeInTheDocument();
 
     // Wait for async thumbnail pool to finish; minimized window (410512) must be skipped.
     await waitFor(() => {
@@ -229,22 +229,22 @@ describe("Visual Game Window Picker (Task 017)", () => {
     });
     expect(captureThumbnail).not.toHaveBeenCalledWith(410512, expect.anything());
     expect(
-      await screen.findByText("当前渲染模式暂不支持预览"),
+      await screen.findByText("Preview unavailable for this renderer"),
     ).toBeInTheDocument();
-    expect(screen.getByText("已最小化 · 还原后可预览")).toBeInTheDocument();
+    expect(screen.getByText("Minimized · Restore to preview")).toBeInTheDocument();
 
     const previewImages = document.querySelectorAll("img");
     expect(previewImages.length).toBeGreaterThanOrEqual(1);
     expect(previewImages[0].getAttribute("src")).toBe(FAKE_DOTA_PREVIEW_URL);
 
     // Search by process name narrows cards live.
-    const searchInput = screen.getByLabelText("按窗口标题或进程名筛选");
+    const searchInput = screen.getByLabelText("Filter by window title or process name");
     fireEvent.change(searchInput, { target: { value: "TheBazaar.exe" } });
     expect(screen.getByText("The Bazaar")).toBeInTheDocument();
     expect(screen.queryByText("VALORANT")).not.toBeInTheDocument();
 
     // Refresh calls enumerator and thumbnails again on demand.
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
       expect(listWindows).toHaveBeenCalledTimes(2);
     });
@@ -252,7 +252,7 @@ describe("Visual Game Window Picker (Task 017)", () => {
     // Clear search, select Dota 2 with loaded thumbnail, confirm selection -> carries preview into card.
     fireEvent.change(searchInput, { target: { value: "" } });
     fireEvent.click(await screen.findByRole("button", { name: /dota2\.exe/ }));
-    fireEvent.click(screen.getByRole("button", { name: "确认选中" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Window" }));
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -262,7 +262,7 @@ describe("Visual Game Window Picker (Task 017)", () => {
     expect(cardImage?.getAttribute("src")).toBe(FAKE_DOTA_PREVIEW_URL);
 
     // User clicks Start Watching -> sends exact window_hwnd + game_name without window_name.
-    fireEvent.click(screen.getByRole("button", { name: "开始观战" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start Watching" }));
 
     await waitFor(() => {
       expect(onStartSession).toHaveBeenCalledWith(
@@ -293,7 +293,7 @@ describe("Visual Game Window Picker (Task 017)", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "选择游戏窗口" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Game Window" }));
     const dotaRow = await screen.findByRole("button", { name: /dota2\.exe/ });
     fireEvent.doubleClick(dotaRow);
 
@@ -331,20 +331,20 @@ describe("Visual Game Window Picker (Task 017)", () => {
     );
 
     // Pick a minimized window first and verify warning appears in card.
-    fireEvent.click(screen.getByRole("button", { name: "选择游戏窗口" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Game Window" }));
     fireEvent.click(await screen.findByRole("button", { name: /TheBazaar\.exe/ }));
-    fireEvent.click(screen.getByRole("button", { name: "确认选中" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Window" }));
     expect(await screen.findByText("HWND 410512")).toBeInTheDocument();
     expect(
-      screen.getByText(/该窗口当前已最小化，建议先还原窗口再开始观战/),
+      screen.getByText(/This window is minimized\. Restore it first/),
     ).toBeInTheDocument();
 
     // Clicking recent chip clears selected HWND and expands manual keyword input.
     fireEvent.click(screen.getByRole("button", { name: "Dota 2" }));
     expect(screen.queryByText("HWND 410512")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("游戏窗口标题关键字")).toHaveValue("Dota 2");
+    expect(screen.getByLabelText("Game Window Title Keyword")).toHaveValue("Dota 2");
 
-    fireEvent.click(screen.getByRole("button", { name: "开始观战" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start Watching" }));
     await waitFor(() => {
       expect(onStartSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -415,7 +415,7 @@ describe("Visual Game Window Picker (Task 017)", () => {
       sources[0].emitOpen();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "选择游戏窗口" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Game Window" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     fireEvent.keyDown(document.activeElement ?? document.body, {

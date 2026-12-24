@@ -218,7 +218,7 @@ export function useAppSettings(
             ? error.detail
             : error instanceof Error && error.message
               ? error.message
-              : "保存设置失败，请稍后重试。";
+              : "Failed to save settings. Please try again.";
         setErrorMessage(detail);
         throw error;
       } finally {
@@ -308,7 +308,7 @@ export function useAppSettings(
             ? error.detail
             : error instanceof Error && error.message
               ? error.message
-              : "试听语音失败，请检查 OpenRouter API Key 与网络。";
+              : "Voice preview failed. Check OpenRouter API Key and network.";
         setErrorMessage(detail);
         throw error;
       } finally {

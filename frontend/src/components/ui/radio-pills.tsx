@@ -31,7 +31,10 @@ export function RadioPills<TValue extends string>({
   return (
     <fieldset
       disabled={disabled}
-      className={cn("m-0 flex flex-wrap gap-1.5 border-0 p-0", className)}
+      className={cn(
+        "relative m-0 flex flex-wrap gap-1.5 border-0 p-0",
+        className,
+      )}
     >
       <legend className="sr-only">{legend}</legend>
       {options.map((option) => {
@@ -40,7 +43,7 @@ export function RadioPills<TValue extends string>({
           <label
             key={option.value}
             className={cn(
-              "inline-flex select-none items-center gap-1 rounded-md border border-border bg-input/70 text-muted-foreground transition-colors",
+              "relative inline-flex select-none items-center gap-1 rounded-md border border-border bg-input/70 text-muted-foreground transition-colors",
               compact
                 ? "min-h-7 px-2 py-1 text-[11px]"
                 : "min-h-8 px-2.5 py-1 text-xs",
@@ -61,7 +64,8 @@ export function RadioPills<TValue extends string>({
               className="sr-only"
             />
             <span>{option.label}</span>
-            {option.hint ? (
+            {option.hint &&
+            option.hint.toLowerCase() !== option.label.toLowerCase() ? (
               <span className="font-mono text-[10px] text-muted-foreground">
                 {option.hint}
               </span>

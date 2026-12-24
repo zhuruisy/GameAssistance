@@ -104,8 +104,12 @@ describe("tauriDesktop integration", () => {
       />,
     );
 
-    expect(screen.queryByRole("button", { name: "窗口置顶" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "切换标准窗与伴玩窄栏" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Always on top" })).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Toggle Standard and Compact companion layout",
+      }),
+    ).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
@@ -131,7 +135,7 @@ describe("tauriDesktop integration", () => {
       />,
     );
 
-    const pinButton = screen.getByRole("button", { name: "窗口置顶" });
+    const pinButton = screen.getByRole("button", { name: "Always on top" });
     expect(pinButton).toHaveAttribute("aria-pressed", "false");
 
     fireEvent.click(pinButton);
@@ -147,7 +151,7 @@ describe("tauriDesktop integration", () => {
     });
 
     const layoutButton = screen.getByRole("button", {
-      name: "切换标准窗与伴玩窄栏",
+      name: "Toggle Standard and Compact companion layout",
     });
     expect(layoutButton).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(layoutButton);

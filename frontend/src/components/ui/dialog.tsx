@@ -1,6 +1,7 @@
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import type { ComponentPropsWithoutRef } from "react";
+import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
 
 export const Dialog = RadixDialog.Root;
@@ -34,6 +35,7 @@ export function DialogContent({
   hideCloseButton = false,
   ...props
 }: DialogContentProps) {
+  const { t } = useI18n();
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -49,7 +51,7 @@ export function DialogContent({
           <RadixDialog.Close asChild>
             <button
               type="button"
-              aria-label="关闭窗口选择器"
+              aria-label={t("picker.closeAria")}
               className="absolute right-3 top-3 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />

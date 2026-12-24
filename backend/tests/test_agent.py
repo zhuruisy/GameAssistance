@@ -771,7 +771,22 @@ class TestLangChainAgentBackend(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(call_counter, 4)
         done_events = [e for e in events if isinstance(e, ReplyDone)]
         self.assertEqual(len(done_events), 1)
-        self.assertIn("已达上限", done_events[0].result.text)
+        self.assertIn("Tool call limit reached", done_events[0].result.text)
+
+        zh_events = [
+            event
+            async for event in backend.stream(
+                AgentRunRequest(
+                    instructions="测试防死循环",
+                    user_text="一直调工具",
+                    max_iterations=2,
+                    reply_language="zh-CN",
+                )
+            )
+        ]
+        zh_done_events = [e for e in zh_events if isinstance(e, ReplyDone)]
+        self.assertEqual(len(zh_done_events), 1)
+        self.assertIn("已达上限", zh_done_events[0].result.text)
 
 
 class TestWikiAndGroundedSearch(unittest.IsolatedAsyncioTestCase):
@@ -1111,7 +1126,7 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
             mp4_output = await tool_by_name["inspect_live_game_media"].ainvoke(
                 {"mode": "recent_mp4", "duration_seconds": 6.0, "question": "刚才谁先手？"}
             )
-            self.assertIn("最近 6.0 秒游戏录屏片段", mp4_output)
+            self.assertIn("recent 6.0s gameplay clip", mp4_output)
             self.assertEqual(
                 created_temporary_engines[-1].stream_requests[0].mime_type,
                 "video/mp4",
@@ -1121,7 +1136,7 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
             idle_frame_output = await tool_by_name["inspect_live_game_media"].ainvoke(
                 {"mode": "single_frame"}
             )
-            self.assertIn("没有可用", idle_frame_output)
+            self.assertIn("No latest live high-res game frame is available", idle_frame_output)
 
             # 6. bootstrap_match_roster_and_state
             bootstrap_output = json.loads(

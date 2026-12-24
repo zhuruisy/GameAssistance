@@ -1,6 +1,7 @@
 import { BrainCircuit, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Streamdown } from "streamdown/core";
+import { useI18n, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
 import type { MatchStatePayload } from "../types/events";
 import { Badge } from "./ui/badge";
@@ -17,12 +18,12 @@ export interface MatchStateDrawerProps {
   variant?: "drawer" | "panel";
 }
 
-function formatFieldValue(value: unknown): string {
+function formatFieldValue(value: unknown, t: TranslateFn): string {
   if (typeof value === "boolean") {
-    return value ? "是" : "否";
+    return value ? t("state.boolTrue") : t("state.boolFalse");
   }
   if (value === null || value === undefined) {
-    return "未知";
+    return t("state.unknown");
   }
   if (Array.isArray(value)) {
     return value.map((entry) => String(entry)).join(" / ");
@@ -37,21 +38,21 @@ function formatFieldValue(value: unknown): string {
   return String(value);
 }
 
-function formatSourceLabel(source: string): string {
+function formatSourceLabel(source: string, t: TranslateFn): string {
   if (source === "bootstrap") {
-    return "阵容锚点";
+    return t("state.source.bootstrap");
   }
   if (source === "ocr") {
-    return "OCR";
+    return t("state.source.ocr");
   }
   if (source === "decision") {
-    return "路由";
+    return t("state.source.decision");
   }
   if (source === "vision") {
-    return "视觉";
+    return t("state.source.vision");
   }
   if (source === "log") {
-    return "日志";
+    return t("state.source.log");
   }
   return source;
 }
@@ -74,6 +75,7 @@ export function MatchStateDrawer({
   lastStateUpdateFrame,
   variant = "drawer",
 }: MatchStateDrawerProps) {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
 
   const structuredEntries = matchState
@@ -82,10 +84,10 @@ export function MatchStateDrawer({
   const hasNotes = notesMarkdown.trim().length > 0;
   const statusSummary =
     lastStateUpdateFrame !== null && lastStateUpdateFrame > 0
-      ? `更新于 #${lastStateUpdateFrame}`
+      ? t("state.updatedAt", { frame: lastStateUpdateFrame })
       : structuredEntries.length > 0 || hasNotes
-        ? "已载入记忆"
-        : "等待首轮提取";
+        ? t("state.loaded")
+        : t("state.waiting");
 
   const contentBody = (
     <>
@@ -96,14 +98,17 @@ export function MatchStateDrawer({
               key={fieldName}
               variant={getFieldBadgeVariant(fieldRecord.source)}
               className="max-w-full whitespace-normal break-words font-mono text-[11px] font-normal"
-              title={`来源: ${fieldRecord.source} | 帧 #${fieldRecord.frame_sequence}`}
+              title={t("state.fieldTooltip", {
+                source: fieldRecord.source,
+                frame: fieldRecord.frame_sequence,
+              })}
             >
               <span className="opacity-80">{fieldRecord.label}:</span>
               <span className="font-medium">
-                {formatFieldValue(fieldRecord.value)}
+                {formatFieldValue(fieldRecord.value, t)}
               </span>
               <span className="text-[10px] opacity-75">
-                [{formatSourceLabel(fieldRecord.source)}]
+                [{formatSourceLabel(fieldRecord.source, t)}]
               </span>
             </Badge>
           ))}
@@ -115,9 +120,7 @@ export function MatchStateDrawer({
           <Streamdown>{notesMarkdown}</Streamdown>
         </div>
       ) : (
-        <p className="text-xs text-muted-foreground">
-          尚未生成低频局势笔记，进入对局后会自动刷新。
-        </p>
+        <p className="text-xs text-muted-foreground">{t("state.emptyNotes")}</p>
       )}
     </>
   );
@@ -125,7 +128,7 @@ export function MatchStateDrawer({
   if (variant === "panel") {
     return (
       <section
-        aria-label="常驻局势记忆"
+        aria-label={t("state.panelAria")}
         className="flex min-h-0 flex-1 flex-col bg-card/30"
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-2 text-xs">
@@ -134,14 +137,16 @@ export function MatchStateDrawer({
               className="h-3.5 w-3.5 shrink-0 text-primary/85"
               aria-hidden="true"
             />
-            <span className="font-medium text-foreground/90">局势记忆</span>
+            <span className="font-medium text-foreground/90">
+              {t("state.title")}
+            </span>
             <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
               · {statusSummary}
             </span>
           </span>
           {structuredEntries.length > 0 ? (
             <Badge variant="muted" className="shrink-0 font-mono text-[10px]">
-              {structuredEntries.length} 字段
+              {t("state.fieldCount", { count: structuredEntries.length })}
             </Badge>
           ) : null}
         </div>
@@ -168,7 +173,9 @@ export function MatchStateDrawer({
               className="h-3.5 w-3.5 shrink-0 text-primary/85"
               aria-hidden="true"
             />
-            <span className="font-medium text-foreground/90">局势记忆</span>
+            <span className="font-medium text-foreground/90">
+              {t("state.title")}
+            </span>
             <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
               · {statusSummary}
             </span>
@@ -177,7 +184,7 @@ export function MatchStateDrawer({
           <span className="flex shrink-0 items-center gap-1.5">
             {structuredEntries.length > 0 ? (
               <Badge variant="muted" className="font-mono text-[10px]">
-                {structuredEntries.length} 字段
+                {t("state.fieldCount", { count: structuredEntries.length })}
               </Badge>
             ) : null}
             <ChevronDown

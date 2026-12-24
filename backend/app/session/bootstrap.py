@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.config import AppLanguage
 from app.engines.base import (
     Engine,
     EngineRequest,
@@ -82,6 +83,30 @@ MATCH_BOOTSTRAP_SYSTEM_PROMPT = (
 )
 
 
+MATCH_BOOTSTRAP_SYSTEM_PROMPT_EN = (
+    "You are the Match Bootstrap analyzer for a game companion. Inspect only the attached high-res live screenshot: "
+    "first determine whether the game is still in **draft/hero-pick/pregame loading** or **actively inside the live match**, "
+    "then extract 1 to 6 **durable match-level anchor facts** so fast companion models never confuse allies with enemies or lose track of the player's hero.\n"
+    "Two-phase rule (critical):\n"
+    "- If the screen is still in Hero Pick / Ban-Draft, loadout prep, countdown, or loading and final rosters are not locked in the live match:\n"
+    "  set `match_phase = \"draft_or_pregame\"` and `is_final_in_game_roster = false` (record only clearly visible side/role/picks without locking undecided slots).\n"
+    "- If the screen is actively inside the live match/battlefield/shop with final character and rosters locked:\n"
+    "  set `match_phase = \"in_game\"` and `is_final_in_game_roster = true`.\n"
+    "Choose only fields relevant to the game genre:\n"
+    "- MOBA / Team Arena (Dota 2, LoL): cross-check the top 5v5 portrait bar and bottom-center hero portrait/health bar color to extract "
+    "`player_identity` (hero + side + health-bar color, e.g. 'Spectre (Radiant, green bar)'), `allied_roster`, and `enemy_roster`.\n"
+    "- Tactical Shooters (CS2, Valorant): extract `map_or_mode` and `team_side`.\n"
+    "- Card / Roguelike / Strategy (The Bazaar, Slay the Spire): extract `player_character` and `match_mode`.\n"
+    "- Single-player Action / RPG / Adventure: extract 1–2 fields only when clear character/area/build anchors appear; if none appear in live gameplay, "
+    "still set `match_phase = \"in_game\"`, `is_final_in_game_roster = true`, and `anchored_fields: []`.\n"
+    "Strict rules:\n"
+    "1. Only write clearly visible, high-certainty facts; mark unclear icons as 'Unknown' or lower `confidence` (0.0 to 1.0) instead of guessing.\n"
+    "2. Never extract volatile numbers (no match clock, live gold, HP/mana, CS, KDA, or FPS/Ping).\n"
+    "3. Use short snake_case English `field_name`, concise English `label`, and concise single-line English `value`.\n"
+    "4. Output a strict JSON object with `match_phase`, `is_final_in_game_roster`, `anchored_fields`, and optional `summary_note`."
+)
+
+
 @dataclass(frozen=True)
 class BootstrapAnchorField:
     """One durable match-level anchor extracted by Match Bootstrap."""
@@ -133,19 +158,27 @@ def _build_bootstrap_user_text(
     profile: GameProfile,
     match_state: MatchState,
     now_monotonic: float | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> str:
-    sections: list[str] = [f"当前游戏档案：`{profile.game_slug}`"]
+    is_english = language == "en"
+    sections: list[str] = [
+        f"Active game profile: `{profile.game_slug}`"
+        if is_english
+        else f"当前游戏档案：`{profile.game_slug}`"
+    ]
     if profile.wiki_markdown:
-        sections.append(
-            f"## 游戏静态知识参考\n{profile.wiki_markdown[:_MAX_BOOTSTRAP_WIKI_CHARS]}"
-        )
-    sections.append(f"## 状态模板参考\n{profile.state_template_markdown}")
+        heading = "## Static Game Knowledge" if is_english else "## 游戏静态知识参考"
+        sections.append(f"{heading}\n{profile.wiki_markdown[:_MAX_BOOTSTRAP_WIKI_CHARS]}")
+    template_heading = "## State Template Reference" if is_english else "## 状态模板参考"
+    sections.append(f"{template_heading}\n{profile.state_template_markdown}")
     if match_state.structured_fields or match_state.notes_markdown:
         sections.append(
             match_state.render_context_markdown(now_monotonic=now_monotonic).strip()
         )
     sections.append(
-        "请仔细核对这张高清实时截图，提取本局长期不变的核心锚点事实，以严格 JSON 格式返回。"
+        "Inspect this live high-res screenshot carefully and extract durable match anchors as strict JSON."
+        if is_english
+        else "请仔细核对这张高清实时截图，提取本局长期不变的核心锚点事实，以严格 JSON 格式返回。"
     )
     return "\n\n".join(sections)
 
@@ -241,14 +274,21 @@ async def run_match_bootstrap(
     jpeg_bytes: bytes,
     model_engine: Engine,
     now_monotonic: float | None = None,
+    language: AppLanguage = "zh-CN",
 ) -> MatchBootstrapResult:
     """Invoke the ``strong`` model tier to extract durable match anchors."""
+    instructions = (
+        MATCH_BOOTSTRAP_SYSTEM_PROMPT_EN
+        if language == "en"
+        else MATCH_BOOTSTRAP_SYSTEM_PROMPT
+    )
     request = EngineRequest(
-        instructions=MATCH_BOOTSTRAP_SYSTEM_PROMPT,
+        instructions=instructions,
         text=_build_bootstrap_user_text(
             profile=profile,
             match_state=match_state,
             now_monotonic=now_monotonic,
+            language=language,
         ),
         images=[jpeg_bytes],
         mime_type="image/jpeg",
@@ -283,6 +323,7 @@ __all__ = [
     "BootstrapAnchorField",
     "MATCH_BOOTSTRAP_JSON_SCHEMA",
     "MATCH_BOOTSTRAP_SYSTEM_PROMPT",
+    "MATCH_BOOTSTRAP_SYSTEM_PROMPT_EN",
     "MatchBootstrapResult",
     "extract_json_object",
     "parse_bootstrap_payload",

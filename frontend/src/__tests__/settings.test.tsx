@@ -111,6 +111,7 @@ function makeSettingsView(
       openai_medium_model: null,
       openai_strong_model: "gpt-6.2-sol",
       agent_model: null,
+      app_language: "en",
       default_pacing: "auto",
       default_video_mode: "dual_frame",
       enable_session_log_default: true,
@@ -325,9 +326,9 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     });
 
     // Wide layout shows dedicated left workbench sidebar & permanent Connect form + quick volume slider.
-    const workbench = screen.getByLabelText("观战工作台");
+    const workbench = screen.getByLabelText("Watch workbench");
     expect(workbench).toBeInTheDocument();
-    const sidebarVolumeSlider = screen.getByLabelText("快捷语音音量");
+    const sidebarVolumeSlider = screen.getByLabelText("Quick Voice Volume");
     expect(sidebarVolumeSlider).toBeEnabled();
 
     fireEvent.change(sidebarVolumeSlider, { target: { value: "70" } });
@@ -482,44 +483,48 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
 
     // Missing API key banner appears and jumps directly into Settings -> API Keys.
     const onboardingButton = await screen.findByRole("button", {
-      name: "前往配置 API 密钥",
+      name: "Configure API Keys",
     });
     fireEvent.click(onboardingButton);
-    expect(screen.getByLabelText("应用设置中心")).toBeInTheDocument();
+    expect(screen.getByLabelText("App Settings")).toBeInTheDocument();
 
     // Fill Gemini API key, test connection, and save via DPAPI.
     const geminiInput = screen.getByPlaceholderText(/Google AI Studio API Key/);
     expect(geminiInput).toHaveAttribute("type", "password");
-    fireEvent.click(screen.getByRole("button", { name: "显示 Google Gemini 密钥" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show Google Gemini key" }),
+    );
     expect(geminiInput).toHaveAttribute("type", "text");
 
     fireEvent.change(geminiInput, { target: { value: "AIzaTestDraftKey7777" } });
-    const testButtons = screen.getAllByRole("button", { name: "测试连接" });
+    const testButtons = screen.getAllByRole("button", {
+      name: "Test Connection",
+    });
     fireEvent.click(testButtons[0]);
     expect(
       await screen.findByText(/Google Gemini 连接成功，密钥验证通过。/),
     ).toBeInTheDocument();
 
-    const saveButtons = screen.getAllByRole("button", { name: "保存密钥" });
+    const saveButtons = screen.getAllByRole("button", { name: "Save Key" });
     fireEvent.click(saveButtons[0]);
-    expect(await screen.findByText("已加密保存 (DPAPI)")).toBeInTheDocument();
+    expect(await screen.findByText("Encrypted (DPAPI)")).toBeInTheDocument();
     expect(screen.getByText("AIza...7777")).toBeInTheDocument();
     expect(geminiInput).toHaveValue("");
 
     // Switch to Voice & Audio tab -> loads WASAPI devices & triggers Voice Preview.
-    fireEvent.click(screen.getByRole("button", { name: "语音与声音" }));
+    fireEvent.click(screen.getByRole("button", { name: "Voice & Audio" }));
     expect(
       await screen.findByRole("option", { name: /USB Gaming Headset/ }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "试听当前声音" }));
-    expect(await screen.findByText(/正在试听（首包 420 ms/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Voice" }));
+    expect(await screen.findByText(/Playing sample \(TTFA 420 ms/)).toBeInTheDocument();
 
     // Pressing Escape inside Settings closes Settings cleanly without calling /api/session/cancel.
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(screen.queryByLabelText("应用设置中心")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("App Settings")).not.toBeInTheDocument();
     expect(
       fetchLog.some((entry) => entry.url.endsWith("/api/session/cancel")),
     ).toBe(false);
@@ -594,19 +599,21 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     });
 
     // Open Settings via header gear button.
-    fireEvent.click(screen.getByRole("button", { name: "应用设置" }));
-    expect(await screen.findByLabelText("应用设置中心")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByLabelText("App Settings")).toBeInTheDocument();
 
     // Models tab: shows active-session notice & saves hybrid fast model.
-    fireEvent.click(screen.getByRole("button", { name: "模型偏好" }));
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
     expect(
-      await screen.findByText(/当前正在观战中：修改内层 4 档模型/),
+      await screen.findByText(/Watch session is active: inner 4-tier model/),
     ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "qwen/qwen3-vl-235b-a22b-instruct" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "保存模型偏好" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Model Preferences" }),
+    );
     await waitFor(() => {
       expect(patchBodies[0]).toMatchObject({
         engine: "gemini",
@@ -615,9 +622,11 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     });
 
     // General tab: switch default pacing to fast and save.
-    fireEvent.click(screen.getByRole("button", { name: "常规默认" }));
-    fireEvent.click(screen.getByRole("radio", { name: /快节奏/ }));
-    fireEvent.click(screen.getByRole("button", { name: "保存常规设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Fast$/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save General Settings" }),
+    );
     await waitFor(() => {
       expect(patchBodies[1]).toMatchObject({
         default_pacing: "fast",
@@ -770,17 +779,17 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
 
     // Hold-to-talk Mic button in QuestionComposer calls /api/voice/ptt/start and /stop.
     const micButton = await screen.findByRole("button", {
-      name: "按住说话语音提问",
+      name: "Hold to speak voice question",
     });
     fireEvent.pointerDown(micButton, { button: 0, pointerId: 1 });
     expect(
-      await screen.findByText(/正在聆听语音提问... 松手自动转写发送/),
+      await screen.findByText(/Listening\.\.\. Release to transcribe and send/),
     ).toBeInTheDocument();
 
     fireEvent.pointerUp(micButton, { button: 0, pointerId: 1 });
-    expect(await screen.findByText("正在转写语音...")).toBeInTheDocument();
+    expect(await screen.findByText("Transcribing speech...")).toBeInTheDocument();
 
-    // Emit voice-origin user_message -> renders 语音 badge on user bubble.
+    // Emit voice-origin user_message -> renders Voice badge on user bubble.
     act(() => {
       sources[0].emitNamedEvent({
         event_id: 2,
@@ -796,19 +805,36 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
         },
       });
     });
-    expect(screen.getByText("语音")).toBeInTheDocument();
+    expect(screen.getByTitle("Voice question")).toBeInTheDocument();
 
     // Open Settings -> Shortcuts & Voice tab.
-    fireEvent.click(screen.getByRole("button", { name: "应用设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "快捷键与语音" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Shortcuts & Voice" }),
+    );
 
     expect(
       await screen.findByRole("option", { name: /UGREEN USB MIC/ }),
     ).toBeInTheDocument();
 
+    // Verify single-scroller layout & relative positioning on RadioPills so sr-only
+    // inputs never escape into an outer document scrollbar.
+    const settingsSection = screen.getByLabelText("App Settings");
+    expect(settingsSection.className).toContain("overflow-clip");
+    const verticalScrollers = settingsSection.querySelectorAll(".overflow-y-auto");
+    expect(verticalScrollers).toHaveLength(1);
+    expect(verticalScrollers[0].className).toContain("relative");
+    expect(verticalScrollers[0].className).toContain("overscroll-contain");
+    for (const fieldset of settingsSection.querySelectorAll("fieldset")) {
+      expect(fieldset.className).toContain("relative");
+    }
+    for (const radioInput of settingsSection.querySelectorAll('input[type="radio"]')) {
+      expect(radioInput.parentElement?.className).toContain("relative");
+    }
+
     // Rebind PTT shortcut to F6 via key capture.
     const capturePttButton = screen.getByRole("button", {
-      name: "录制按键说话 / 语音提问快捷键",
+      name: "Record shortcut for Push-to-Talk / Voice Question",
     });
     fireEvent.click(capturePttButton);
     act(() => {
@@ -820,7 +846,9 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
 
     // Switch in-game mode to Agent & save.
     fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
-    fireEvent.click(screen.getByRole("button", { name: "保存快捷键与语音设置" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Shortcuts & Voice" }),
+    );
     await waitFor(() => {
       expect(
         fetchCalls.some(
@@ -835,7 +863,7 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
 
     // Run 3-second mic & STT diagnostic test.
     fireEvent.click(
-      screen.getByRole("button", { name: "测试麦克风与转写（3 秒）" }),
+      screen.getByRole("button", { name: "Test Mic & STT (3s)" }),
     );
     expect(await screen.findByText("测试一下语音识别")).toBeInTheDocument();
   });

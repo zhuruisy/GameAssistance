@@ -16,6 +16,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useI18n } from "../../i18n";
 import type {
   ShortcutActionId,
   ShortcutRegistrationStatusPayload,
@@ -48,56 +49,6 @@ interface ShortcutRowDefinition {
   readonly description: string;
   readonly defaultValue: string;
 }
-
-const SHORTCUT_ROWS: readonly ShortcutRowDefinition[] = [
-  {
-    field: "shortcut_ptt",
-    action: "push_to_talk",
-    label: "按键说话 / 语音提问",
-    description: "游戏内免切屏语音提问，按下瞬时打断当前播报并收音",
-    defaultValue: "F8",
-  },
-  {
-    field: "shortcut_cancel",
-    action: "cancel",
-    label: "立即闭嘴 / 打断回复",
-    description: "中止正在生成的回复、正在录制的语音及语音播报尾音",
-    defaultValue: "Alt+Shift+X",
-  },
-  {
-    field: "shortcut_mute",
-    action: "mute",
-    label: "静音 / 恢复语音播报",
-    description: "静音后跳过云端 TTS 合成以节省费用，文字仍实时输出",
-    defaultValue: "Alt+Shift+M",
-  },
-  {
-    field: "shortcut_pause",
-    action: "toggle_pause",
-    label: "暂停 / 恢复自动观战",
-    description: "切换定时主动发言开关，暂停时仍保持抓屏并可随时语音提问",
-    defaultValue: "Alt+Shift+P",
-  },
-];
-
-const TRIGGER_MODE_OPTIONS: readonly RadioPillOption<VoiceTriggerMode>[] = [
-  { value: "hold", label: "按住说话", hint: "Hold" },
-  { value: "toggle", label: "轻按开关", hint: "Toggle" },
-];
-
-const IN_GAME_MODE_OPTIONS: readonly RadioPillOption<AskMode>[] = [
-  { value: "fast", label: "快答", hint: "Fast" },
-  { value: "medium", label: "战术", hint: "Helium · 推荐" },
-  { value: "strong", label: "教练", hint: "Neon" },
-  { value: "agent", label: "Agent", hint: "带工具" },
-];
-
-const STT_PROVIDER_OPTIONS: readonly RadioPillOption<VoiceSttProvider>[] = [
-  { value: "auto", label: "自动首选", hint: "推荐" },
-  { value: "gemini", label: "Gemini", hint: "3.5 Transcribe" },
-  { value: "openrouter", label: "OpenRouter", hint: "统一转写" },
-  { value: "openai", label: "OpenAI", hint: "原生转写" },
-];
 
 const SHORTCUT_VOICE_RESET_FIELDS = [
   "shortcut_ptt",
@@ -234,9 +185,96 @@ export function ShortcutsVoiceSection({
   onSuspendGlobalShortcuts,
   onCaptureStateChange,
 }: ShortcutsVoiceSectionProps) {
+  const { t } = useI18n();
   const idPrefix = useId();
   const micSelectId = `${idPrefix}-mic-device`;
   const sttModelInputId = `${idPrefix}-stt-model`;
+
+  const shortcutRows = useMemo<readonly ShortcutRowDefinition[]>(
+    () => [
+      {
+        field: "shortcut_ptt",
+        action: "push_to_talk",
+        label: t("settings.shortcuts.pttLabel"),
+        description: t("settings.shortcuts.pttDesc"),
+        defaultValue: "F8",
+      },
+      {
+        field: "shortcut_cancel",
+        action: "cancel",
+        label: t("settings.shortcuts.cancelLabel"),
+        description: t("settings.shortcuts.cancelDesc"),
+        defaultValue: "Alt+Shift+X",
+      },
+      {
+        field: "shortcut_mute",
+        action: "mute",
+        label: t("settings.shortcuts.muteLabel"),
+        description: t("settings.shortcuts.muteDesc"),
+        defaultValue: "Alt+Shift+M",
+      },
+      {
+        field: "shortcut_pause",
+        action: "toggle_pause",
+        label: t("settings.shortcuts.pauseLabel"),
+        description: t("settings.shortcuts.pauseDesc"),
+        defaultValue: "Alt+Shift+P",
+      },
+    ],
+    [t],
+  );
+
+  const triggerModeOptions = useMemo<readonly RadioPillOption<VoiceTriggerMode>[]>(
+    () => [
+      { value: "hold", label: t("settings.shortcuts.triggerHold"), hint: "Hold" },
+      {
+        value: "toggle",
+        label: t("settings.shortcuts.triggerToggle"),
+        hint: "Toggle",
+      },
+    ],
+    [t],
+  );
+
+  const inGameModeOptions = useMemo<readonly RadioPillOption<AskMode>[]>(
+    () => [
+      { value: "fast", label: t("composer.mode.fast"), hint: "Fast" },
+      {
+        value: "medium",
+        label: t("composer.mode.medium"),
+        hint: t("settings.shortcuts.inGameMediumHint"),
+      },
+      { value: "strong", label: t("composer.mode.strong"), hint: "Neon" },
+      {
+        value: "agent",
+        label: t("composer.mode.agent"),
+        hint: t("settings.shortcuts.inGameAgentHint"),
+      },
+    ],
+    [t],
+  );
+
+  const sttProviderOptions = useMemo<readonly RadioPillOption<VoiceSttProvider>[]>(
+    () => [
+      {
+        value: "auto",
+        label: t("settings.shortcuts.sttAuto"),
+        hint: t("settings.shortcuts.sttAutoHint"),
+      },
+      { value: "gemini", label: "Gemini", hint: "3.5 Transcribe" },
+      {
+        value: "openrouter",
+        label: "OpenRouter",
+        hint: t("settings.shortcuts.sttOpenRouterHint"),
+      },
+      {
+        value: "openai",
+        label: "OpenAI",
+        hint: t("settings.shortcuts.sttOpenAIHint"),
+      },
+    ],
+    [t],
+  );
 
   const [shortcutDrafts, setShortcutDrafts] = useState<
     Record<ShortcutFieldKey, string>
@@ -320,7 +358,12 @@ export function ShortcutsVoiceSection({
         return;
       }
 
-      if (keyboardEvent.key === "Backspace" && !keyboardEvent.ctrlKey && !keyboardEvent.altKey && !keyboardEvent.shiftKey) {
+      if (
+        keyboardEvent.key === "Backspace" &&
+        !keyboardEvent.ctrlKey &&
+        !keyboardEvent.altKey &&
+        !keyboardEvent.shiftKey
+      ) {
         setShortcutDrafts((previous) => ({
           ...previous,
           [capturingField]: "",
@@ -397,8 +440,8 @@ export function ShortcutsVoiceSection({
       setStatusMessage({
         kind: "success",
         text: isDesktopShell
-          ? "快捷键与语音设置已保存，全局热键已同步重新注册。"
-          : "快捷键与语音设置已保存（全局热键需在桌面客户端运行生效）。",
+          ? t("settings.shortcuts.savedDesktop")
+          : t("settings.shortcuts.savedBrowser"),
       });
     } catch (error) {
       setStatusMessage({
@@ -406,7 +449,7 @@ export function ShortcutsVoiceSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "保存快捷键与语音设置失败。",
+            : t("settings.shortcuts.saveFailed"),
       });
     }
   };
@@ -420,7 +463,7 @@ export function ShortcutsVoiceSection({
       await onSaveSettings({ reset_fields: SHORTCUT_VOICE_RESET_FIELDS });
       setStatusMessage({
         kind: "success",
-        text: "已恢复快捷键与语音输入默认配置。",
+        text: t("settings.shortcuts.resetMsg"),
       });
     } catch (error) {
       setStatusMessage({
@@ -428,7 +471,7 @@ export function ShortcutsVoiceSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "恢复默认设置失败。",
+            : t("settings.shortcuts.resetFailed"),
       });
     }
   };
@@ -459,7 +502,7 @@ export function ShortcutsVoiceSection({
         error:
           error instanceof Error && error.message
             ? error.message
-            : "麦克风与转写测试失败。",
+            : t("settings.shortcuts.micTestErrorFallback"),
       });
     }
   };
@@ -483,10 +526,10 @@ export function ShortcutsVoiceSection({
           id={`${idPrefix}-heading`}
           className="text-base font-semibold text-foreground"
         >
-          快捷键与语音输入
+          {t("settings.shortcuts.title")}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          在游戏内免切屏触发按键说话、打断闭嘴、静音或暂停自动观战；语音转写后自动接入局内看图快答或外层 Agent。
+          {t("settings.shortcuts.subtitle")}
         </p>
       </div>
 
@@ -495,21 +538,23 @@ export function ShortcutsVoiceSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-medium text-foreground">
             <Keyboard className="h-4 w-4 text-primary" aria-hidden="true" />
-            全局快捷键（Windows RegisterHotKey · 反作弊安全）
+            {t("settings.shortcuts.cardTitle")}
           </div>
           {!isDesktopShell ? (
-            <Badge variant="muted">仅桌面端生效</Badge>
+            <Badge variant="muted">
+              {t("settings.shortcuts.desktopOnlyBadge")}
+            </Badge>
           ) : null}
         </div>
 
         {!isDesktopShell ? (
           <p className="rounded-md border border-border/70 bg-sidebar/60 px-3 py-2 text-xs text-muted-foreground">
-            当前运行在浏览器开发模式，全局热键需使用 Tauri 桌面客户端生效；你仍可在此提前编辑保存键位，且下方的麦克风与输入框语音按钮在浏览器中同样可用。
+            {t("settings.shortcuts.browserNotice")}
           </p>
         ) : null}
 
         <div className="divide-y divide-border/60">
-          {SHORTCUT_ROWS.map((row) => {
+          {shortcutRows.map((row) => {
             const currentValue = shortcutDrafts[row.field];
             const isCapturingThis = capturingField === row.field;
             const liveStatus = statusByAction.get(row.action);
@@ -526,15 +571,24 @@ export function ShortcutsVoiceSection({
                     </span>
                     {isDesktopShell && liveStatus ? (
                       liveStatus.state === "registered" ? (
-                        <Badge variant="success">已生效</Badge>
+                        <Badge variant="success">
+                          {t("settings.shortcuts.statusRegistered")}
+                        </Badge>
                       ) : liveStatus.state === "disabled" ? (
-                        <Badge variant="muted">已禁用</Badge>
+                        <Badge variant="muted">
+                          {t("settings.shortcuts.statusDisabled")}
+                        </Badge>
                       ) : (
                         <Badge
                           variant="warning"
-                          title={liveStatus.detail ?? "快捷键冲突或无效"}
+                          title={
+                            liveStatus.detail ??
+                            t("settings.shortcuts.conflictFallback")
+                          }
                         >
-                          {liveStatus.state === "conflict" ? "键位冲突" : "格式无效"}
+                          {liveStatus.state === "conflict"
+                            ? t("settings.shortcuts.statusConflict")
+                            : t("settings.shortcuts.statusInvalid")}
                         </Badge>
                       )
                     ) : null}
@@ -556,7 +610,9 @@ export function ShortcutsVoiceSection({
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
-                    aria-label={`录制${row.label}快捷键`}
+                    aria-label={t("settings.shortcuts.recordAria", {
+                      label: row.label,
+                    })}
                     aria-pressed={isCapturingThis}
                     onClick={() =>
                       isCapturingThis ? stopCapturing() : startCapturing(row.field)
@@ -568,8 +624,8 @@ export function ShortcutsVoiceSection({
                     }
                   >
                     {isCapturingThis
-                      ? "请按下快捷键... (Esc 取消)"
-                      : currentValue || "未绑定（点击设置）"}
+                      ? t("settings.shortcuts.capturing")
+                      : currentValue || t("settings.shortcuts.unbound")}
                   </button>
 
                   {currentValue ? (
@@ -577,8 +633,10 @@ export function ShortcutsVoiceSection({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      aria-label={`清除${row.label}快捷键`}
-                      title="清空并禁用此快捷键"
+                      aria-label={t("settings.shortcuts.clearAria", {
+                        label: row.label,
+                      })}
+                      title={t("settings.shortcuts.clearTitle")}
                       onClick={() =>
                         setShortcutDrafts((previous) => ({
                           ...previous,
@@ -597,7 +655,7 @@ export function ShortcutsVoiceSection({
         </div>
 
         <p className="text-[11px] leading-relaxed text-muted-foreground/85">
-          提示：点击键位框后按下组合键或功能键（如 F8、Alt+Shift+X）即可录制，按 Backspace 可清空禁用。常规窗口化/无边框游戏内免切屏直达；以管理员权限运行的游戏受 Windows UIPI 限制，需同权限方可响应全局热键。
+          {t("settings.shortcuts.tip")}
         </p>
       </div>
 
@@ -605,38 +663,38 @@ export function ShortcutsVoiceSection({
       <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
         <div className="flex items-center gap-2 text-sm font-medium text-foreground">
           <Mic className="h-4 w-4 text-primary" aria-hidden="true" />
-          按键说话与语音转写（STT）
+          {t("settings.shortcuts.voiceCardTitle")}
         </div>
 
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-foreground">
-            按键说话触发方式
+            {t("settings.shortcuts.triggerModeLabel")}
           </div>
           <RadioPills
             name="settings-voice-trigger-mode"
-            legend="选择按键说话触发方式"
+            legend={t("settings.shortcuts.triggerModeLegend")}
             value={voiceTriggerMode}
-            options={TRIGGER_MODE_OPTIONS}
+            options={triggerModeOptions}
             onChange={setVoiceTriggerMode}
           />
           <p className="text-[11px] text-muted-foreground">
-            按住说话（Hold）：按住录音、松手发送；轻按开关（Toggle）：按一下开始、再按一下结束发送。
+            {t("settings.shortcuts.triggerModeHint")}
           </p>
         </div>
 
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-foreground">
-            游戏内语音提问默认回答档位
+            {t("settings.shortcuts.inGameModeLabel")}
           </div>
           <RadioPills
             name="settings-voice-in-game-mode"
-            legend="选择游戏内语音提问回答档位"
+            legend={t("settings.shortcuts.inGameModeLegend")}
             value={voiceInGameMode}
-            options={IN_GAME_MODE_OPTIONS}
+            options={inGameModeOptions}
             onChange={setVoiceInGameMode}
           />
           <p className="text-[11px] text-muted-foreground">
-            默认走战术（Helium）低延迟看图快答；若更偏好查资料、锁阵容或综合分析，可随时切为 Agent。未连接游戏（闲时）固定走 Agent。
+            {t("settings.shortcuts.inGameModeHint")}
           </p>
         </div>
 
@@ -647,7 +705,7 @@ export function ShortcutsVoiceSection({
               htmlFor={micSelectId}
               className="text-xs font-medium text-foreground"
             >
-              麦克风输入设备（Windows WASAPI）
+              {t("settings.shortcuts.micLabel")}
             </label>
             <Button
               type="button"
@@ -663,7 +721,7 @@ export function ShortcutsVoiceSection({
                 }
                 aria-hidden="true"
               />
-              刷新设备
+              {t("settings.voice.refreshDevices")}
             </Button>
           </div>
           <select
@@ -675,16 +733,16 @@ export function ShortcutsVoiceSection({
             }
             className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           >
-            <option value="">跟随系统默认麦克风（推荐）</option>
+            <option value="">{t("settings.shortcuts.micDefault")}</option>
             {hasSavedMissingMic ? (
               <option value={voiceInputDevice}>
-                {voiceInputDevice}（当前未连接，录音时将自动回退系统默认）
+                {t("settings.shortcuts.micMissing", { name: voiceInputDevice })}
               </option>
             ) : null}
             {audioInputDevices.map((device) => (
               <option key={device.name} value={device.name}>
                 {device.name}
-                {device.is_default ? " [系统默认]" : ""}
+                {device.is_default ? t("settings.voice.defaultTag") : ""}
               </option>
             ))}
           </select>
@@ -693,13 +751,13 @@ export function ShortcutsVoiceSection({
         {/* STT Provider & Model */}
         <div className="space-y-2">
           <div className="text-xs font-medium text-foreground">
-            语音转写引擎（STT）
+            {t("settings.shortcuts.sttProviderLabel")}
           </div>
           <RadioPills
             name="settings-voice-stt-provider"
-            legend="选择语音转写引擎"
+            legend={t("settings.shortcuts.sttProviderLegend")}
             value={voiceSttProvider}
-            options={STT_PROVIDER_OPTIONS}
+            options={sttProviderOptions}
             onChange={setVoiceSttProvider}
           />
 
@@ -708,7 +766,7 @@ export function ShortcutsVoiceSection({
               htmlFor={sttModelInputId}
               className="block text-xs font-medium text-foreground"
             >
-              自定义转写模型 ID（留空使用当前引擎默认推荐）
+              {t("settings.shortcuts.sttModelLabel")}
             </label>
             {sttPresetSuggestions.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
@@ -740,7 +798,7 @@ export function ShortcutsVoiceSection({
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="留空默认（Gemini: gemini-3.5-transcribe · 自动注入局内词表）"
+              placeholder={t("settings.shortcuts.sttModelPlaceholder")}
               className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
             />
           </div>
@@ -755,7 +813,7 @@ export function ShortcutsVoiceSection({
             }
             className="h-3.5 w-3.5 rounded border-border"
           />
-          开启按键说话（上升/下降音）与全局热键轻柔提示音
+          {t("settings.shortcuts.cueEnabled")}
         </label>
 
         {/* Diagnostic 3-second Mic + STT test box */}
@@ -763,10 +821,10 @@ export function ShortcutsVoiceSection({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-foreground">
-                麦克风与转写连通性自测
+                {t("settings.shortcuts.micTestTitle")}
               </div>
               <p className="text-[11px] text-muted-foreground">
-                点击后录制 3 秒测试语音并跑一次转写（不会发送到聊天记录）。
+                {t("settings.shortcuts.micTestDesc")}
               </p>
             </div>
             <Button
@@ -781,7 +839,9 @@ export function ShortcutsVoiceSection({
               ) : (
                 <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {isTestingVoice ? "正在录音并转写 (3秒)..." : "测试麦克风与转写（3 秒）"}
+              {isTestingVoice
+                ? t("settings.shortcuts.micTestRunning")
+                : t("settings.shortcuts.micTestButton")}
             </Button>
           </div>
 
@@ -807,10 +867,17 @@ export function ShortcutsVoiceSection({
                       aria-hidden="true"
                     />
                   )}
-                  {voiceTestResult.ok ? "测试通过" : "测试未通过"}
+                  {voiceTestResult.ok
+                    ? t("settings.shortcuts.micTestPassed")
+                    : t("settings.shortcuts.micTestFailed")}
                 </span>
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {voiceTestResult.device_name ?? "默认设备"} · 音量能量 {signalPercent}%
+                  {voiceTestResult.device_name ??
+                    t("settings.shortcuts.micTestDefaultDevice")}{" "}
+                  ·{" "}
+                  {t("settings.shortcuts.micTestLevel", {
+                    percent: signalPercent,
+                  })}
                   {voiceTestResult.stt_latency_seconds !== null
                     ? ` · ${voiceTestResult.stt_latency_seconds.toFixed(2)}s`
                     : ""}
@@ -830,14 +897,16 @@ export function ShortcutsVoiceSection({
 
               {voiceTestResult.ok ? (
                 <p className="text-foreground">
-                  识别结果：
+                  {t("settings.shortcuts.micTestTranscript")}
                   <span className="font-medium">
-                    {voiceTestResult.transcript || "（未识别出有效文字）"}
+                    {voiceTestResult.transcript ||
+                      t("settings.shortcuts.micTestEmptyTranscript")}
                   </span>
                 </p>
               ) : (
                 <p className="text-destructive">
-                  {voiceTestResult.error ?? "未检测到声音或转写失败。"}
+                  {voiceTestResult.error ??
+                    t("settings.shortcuts.micTestErrorFallback")}
                 </p>
               )}
             </div>
@@ -863,7 +932,7 @@ export function ShortcutsVoiceSection({
           {isSaving ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : null}
-          保存快捷键与语音设置
+          {t("settings.shortcuts.save")}
         </Button>
 
         <Button
@@ -875,7 +944,7 @@ export function ShortcutsVoiceSection({
           className="text-muted-foreground hover:text-foreground"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          恢复默认
+          {t("settings.voice.reset")}
         </Button>
       </div>
     </form>

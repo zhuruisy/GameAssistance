@@ -8,7 +8,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useI18n } from "../i18n";
 import { ApiClientError } from "../lib/apiClient";
 import { cn } from "../lib/cn";
 import {
@@ -39,27 +40,7 @@ import {
 export const RECENT_WINDOWS_STORAGE_KEY = "game_assistance.recent_windows";
 const MAX_RECENT_WINDOWS = 5;
 
-const PACING_OPTIONS: readonly RadioPillOption<PacingRequestOption>[] = [
-  { value: "auto", label: "自动推断", hint: "auto" },
-  { value: "fast", label: "快节奏", hint: "fast" },
-  { value: "balanced", label: "均衡", hint: "balanced" },
-  { value: "strategy", label: "策略", hint: "strategy" },
-];
-
 type EngineOption = "default" | EngineName;
-
-const ENGINE_OPTIONS: readonly RadioPillOption<EngineOption>[] = [
-  { value: "default", label: "默认" },
-  { value: "gemini", label: "Gemini" },
-  { value: "openrouter", label: "OpenRouter" },
-  { value: "openai", label: "OpenAI" },
-];
-
-const VIDEO_MODE_OPTIONS: readonly RadioPillOption<VideoEscalationMode>[] = [
-  { value: "dual_frame", label: "双帧", hint: "dual" },
-  { value: "mp4", label: "短视频", hint: "mp4" },
-  { value: "off", label: "关闭", hint: "off" },
-];
 
 export function loadRecentWindows(): string[] {
   try {
@@ -156,12 +137,42 @@ export function ConnectWindowCard({
   defaultEnableSessionLog = true,
   onStartSession,
 }: ConnectWindowCardProps) {
+  const { t } = useI18n();
   const windowInputId = useId();
   const gameNameInputId = useId();
   const fastModelInputId = useId();
   const ttsSpeedInputId = useId();
 
   const resolvedDesktopShell = isDesktopShell ?? isTauriDesktopRuntime();
+
+  const pacingOptions = useMemo<readonly RadioPillOption<PacingRequestOption>[]>(
+    () => [
+      { value: "auto", label: t("connect.pacing.auto"), hint: "auto" },
+      { value: "fast", label: t("connect.pacing.fast"), hint: "fast" },
+      { value: "balanced", label: t("connect.pacing.balanced"), hint: "balanced" },
+      { value: "strategy", label: t("connect.pacing.strategy"), hint: "strategy" },
+    ],
+    [t],
+  );
+
+  const engineOptions = useMemo<readonly RadioPillOption<EngineOption>[]>(
+    () => [
+      { value: "default", label: t("connect.engine.default") },
+      { value: "gemini", label: "Gemini" },
+      { value: "openrouter", label: "OpenRouter" },
+      { value: "openai", label: "OpenAI" },
+    ],
+    [t],
+  );
+
+  const videoModeOptions = useMemo<readonly RadioPillOption<VideoEscalationMode>[]>(
+    () => [
+      { value: "dual_frame", label: t("connect.videoMode.dual"), hint: "dual" },
+      { value: "mp4", label: t("connect.videoMode.mp4"), hint: "mp4" },
+      { value: "off", label: t("connect.videoMode.off"), hint: "off" },
+    ],
+    [t],
+  );
 
   const [internalOpen, setInternalOpen] = useState(true);
   const resolvedOpen = open ?? internalOpen;
@@ -227,8 +238,8 @@ export function ConnectWindowCard({
     if (!targetWindow && !trimmedWindowName) {
       setErrorMessage(
         resolvedDesktopShell
-          ? "请先点选一个游戏窗口，或在下方手动输入窗口标题关键字。"
-          : "请先输入游戏窗口标题关键字。",
+          ? t("connect.errorNeedWindowDesktop")
+          : t("connect.errorNeedWindowBrowser"),
       );
       return;
     }
@@ -262,7 +273,7 @@ export function ConnectWindowCard({
     if (ttsSpeedText.trim()) {
       const parsedSpeed = Number(ttsSpeedText.trim());
       if (Number.isNaN(parsedSpeed) || parsedSpeed < 0.25 || parsedSpeed > 4.0) {
-        setErrorMessage("语音倍速需在 0.25 到 4.0 之间。");
+        setErrorMessage(t("connect.errorInvalidSpeed"));
         return;
       }
       requestBody.tts_speed = parsedSpeed;
@@ -283,7 +294,7 @@ export function ConnectWindowCard({
       } else if (error instanceof Error && error.message) {
         setErrorMessage(error.message);
       } else {
-        setErrorMessage("启动观战失败，请确认游戏窗口已打开且后端正在运行。");
+        setErrorMessage(t("connect.errorStartFailed"));
       }
     } finally {
       setIsSubmitting(false);
@@ -324,7 +335,7 @@ export function ConnectWindowCard({
         htmlFor={windowInputId}
         className="block text-xs font-medium text-foreground"
       >
-        游戏窗口标题关键字
+        {t("connect.windowKeywordLabel")}
       </label>
       <input
         id={windowInputId}
@@ -344,7 +355,7 @@ export function ConnectWindowCard({
         autoCorrect="off"
         autoCapitalize="none"
         spellCheck={false}
-        placeholder="输入游戏窗口标题关键字，如 Dota 2 或 The Bazaar"
+        placeholder={t("connect.windowKeywordPlaceholder")}
         className="validated-input mt-1.5 w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
       />
     </div>
@@ -354,8 +365,8 @@ export function ConnectWindowCard({
     <>
       <p className="text-xs leading-relaxed text-muted-foreground">
         {resolvedDesktopShell
-          ? "点选可见窗口按精确句柄连接；列表仅在打开选窗器时本地扫描，绝不上报给后端或 AI。"
-          : "仅按输入的关键字匹配目标窗口，不枚举你电脑上的其他窗口。"}
+          ? t("connect.privacyDesktop")
+          : t("connect.privacyBrowser")}
       </p>
 
       <form onSubmit={handleSubmit} className="mt-3 space-y-3">
@@ -383,7 +394,8 @@ export function ConnectWindowCard({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span className="max-w-[11rem] truncate rounded bg-muted/90 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/85">
-                        {selectedWindow.process_name ?? "受保护进程"}
+                        {selectedWindow.process_name ??
+                          t("connect.protectedProcess")}
                       </span>
                       {selectedResolutionText ? (
                         <span className="font-mono tabular-nums text-[10.5px]">
@@ -398,15 +410,15 @@ export function ConnectWindowCard({
                           variant="warning"
                           className="px-1.5 py-0 text-[10px]"
                         >
-                          已最小化
+                          {t("connect.minimizedBadge")}
                         </Badge>
                       ) : null}
                     </div>
                   </div>
                   <button
                     type="button"
-                    aria-label="清除已选窗口"
-                    title="清除已选窗口"
+                    aria-label={t("connect.clearWindow")}
+                    title={t("connect.clearWindow")}
                     onClick={() => {
                       setSelectedWindow(null);
                       setSelectedWindowThumbnailUrl(null);
@@ -423,9 +435,7 @@ export function ConnectWindowCard({
                       className="mt-0.5 h-3 w-3 shrink-0"
                       aria-hidden="true"
                     />
-                    <span>
-                      该窗口当前已最小化，建议先还原窗口再开始观战，避免抓到黑屏。
-                    </span>
+                    <span>{t("connect.minimizedWarning")}</span>
                   </p>
                 ) : null}
 
@@ -437,7 +447,7 @@ export function ConnectWindowCard({
                   className="h-7 w-full text-xs"
                 >
                   <AppWindow className="h-3.5 w-3.5" aria-hidden="true" />
-                  更换游戏窗口
+                  {t("connect.changeWindow")}
                 </Button>
               </div>
             ) : (
@@ -452,7 +462,7 @@ export function ConnectWindowCard({
                   className="h-4 w-4 text-primary"
                   aria-hidden="true"
                 />
-                选择游戏窗口
+                {t("connect.pickWindow")}
               </Button>
             )}
           </div>
@@ -463,7 +473,7 @@ export function ConnectWindowCard({
         {recentWindows.length > 0 ? (
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-muted-foreground">
-              最近连接
+              {t("connect.recentWindows")}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {recentWindows.map((recentTitle) => (
@@ -488,8 +498,12 @@ export function ConnectWindowCard({
                   </button>
                   <button
                     type="button"
-                    aria-label={`移除常用窗口 ${recentTitle}`}
-                    title={`移除 ${recentTitle}`}
+                    aria-label={t("connect.removeRecentAria", {
+                      title: recentTitle,
+                    })}
+                    title={t("connect.removeRecentTitle", {
+                      title: recentTitle,
+                    })}
                     onClick={() =>
                       setRecentWindows((previous) =>
                         removeRecentWindow(recentTitle, previous),
@@ -518,7 +532,7 @@ export function ConnectWindowCard({
               >
                 <span className="flex items-center gap-1.5">
                   <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-                  或手动输入窗口标题关键字
+                  {t("connect.manualToggle")}
                 </span>
                 <ChevronDown
                   className={cn(
@@ -537,13 +551,13 @@ export function ConnectWindowCard({
 
         <div className="space-y-1.5">
           <div className="text-xs font-medium text-foreground">
-            游戏节奏预设
+            {t("connect.pacingLabel")}
           </div>
           <RadioPills
             name="session-pacing"
-            legend="选择游戏节奏预设"
+            legend={t("connect.pacingLegend")}
             value={pacing}
-            options={PACING_OPTIONS}
+            options={pacingOptions}
             onChange={(nextPacing) => {
               hasUserEditedDefaultsReference.current = true;
               setPacing(nextPacing);
@@ -564,7 +578,7 @@ export function ConnectWindowCard({
             >
               <span className="flex items-center gap-1.5">
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                高级设置
+                {t("connect.advancedToggle")}
               </span>
               <ChevronDown
                 className={cn(
@@ -582,7 +596,7 @@ export function ConnectWindowCard({
                 htmlFor={gameNameInputId}
                 className="block text-xs text-muted-foreground"
               >
-                档案名称覆盖（game_name，可选）
+                {t("connect.gameNameLabel")}
               </label>
               <input
                 id={gameNameInputId}
@@ -594,7 +608,7 @@ export function ConnectWindowCard({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="默认沿用窗口标题"
+                placeholder={t("connect.gameNamePlaceholder")}
                 className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
               />
             </div>
@@ -604,7 +618,7 @@ export function ConnectWindowCard({
                 htmlFor={fastModelInputId}
                 className="block text-xs text-muted-foreground"
               >
-                陪玩模型覆盖（fast_model，可选）
+                {t("connect.fastModelLabel")}
               </label>
               <input
                 id={fastModelInputId}
@@ -616,18 +630,20 @@ export function ConnectWindowCard({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="如 qwen/qwen3-vl-235b-a22b-instruct"
+                placeholder={t("connect.fastModelPlaceholder")}
                 className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
               />
             </div>
 
             <div className="space-y-1">
-              <div className="text-xs text-muted-foreground">模型引擎</div>
+              <div className="text-xs text-muted-foreground">
+                {t("connect.engineLabel")}
+              </div>
               <RadioPills
                 name="session-engine"
-                legend="选择模型引擎"
+                legend={t("connect.engineLegend")}
                 value={engineOption}
-                options={ENGINE_OPTIONS}
+                options={engineOptions}
                 onChange={setEngineOption}
                 compact
               />
@@ -635,13 +651,13 @@ export function ConnectWindowCard({
 
             <div className="space-y-1">
               <div className="text-xs text-muted-foreground">
-                动态画面升级（video_mode）
+                {t("connect.videoModeLabel")}
               </div>
               <RadioPills
                 name="session-video-mode"
-                legend="选择动态画面升级模式"
+                legend={t("connect.videoModeLegend")}
                 value={videoMode}
-                options={VIDEO_MODE_OPTIONS}
+                options={videoModeOptions}
                 onChange={(nextMode) => {
                   hasUserEditedDefaultsReference.current = true;
                   setVideoMode(nextMode);
@@ -661,7 +677,7 @@ export function ConnectWindowCard({
                   }}
                   className="h-3.5 w-3.5 rounded border-border"
                 />
-                启用本机语音播报（TTS）
+                {t("connect.enableTts")}
               </label>
 
               <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
@@ -673,7 +689,7 @@ export function ConnectWindowCard({
                   }
                   className="h-3.5 w-3.5 rounded border-border"
                 />
-                Dry-run（仅决策路由）
+                {t("connect.dryRun")}
               </label>
             </div>
 
@@ -682,7 +698,7 @@ export function ConnectWindowCard({
                 htmlFor={ttsSpeedInputId}
                 className="text-xs text-muted-foreground"
               >
-                语音倍速（tts_speed，可选）
+                {t("connect.ttsSpeedLabel")}
               </label>
               <input
                 id={ttsSpeedInputId}
@@ -715,7 +731,7 @@ export function ConnectWindowCard({
                 onClick={() => handlePickerOpenChange(true)}
                 className="h-7 text-xs"
               >
-                重新选择窗口
+                {t("connect.reselectWindow")}
               </Button>
             ) : null}
           </div>
@@ -723,7 +739,7 @@ export function ConnectWindowCard({
 
         {connectionState === "reconnecting" ? (
           <p className="text-[11px] text-warning">
-            后端事件流正在重连，请确认本地 FastAPI 服务（:8000）已启动。
+            {t("connect.reconnectingHint")}
           </p>
         ) : null}
 
@@ -737,10 +753,10 @@ export function ConnectWindowCard({
           {isSubmitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              正在连接窗口...
+              {t("connect.submitting")}
             </>
           ) : (
-            "开始观战"
+            t("connect.startWatching")
           )}
         </Button>
       </form>
@@ -763,7 +779,7 @@ export function ConnectWindowCard({
   if (variant === "panel") {
     return (
       <section
-        aria-label="连接游戏窗口"
+        aria-label={t("connect.sectionAria")}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 py-2.5 text-xs">
@@ -772,7 +788,7 @@ export function ConnectWindowCard({
             aria-hidden="true"
           />
           <span className="font-semibold text-foreground">
-            连接游戏窗口开始观战
+            {t("connect.title")}
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
@@ -784,7 +800,7 @@ export function ConnectWindowCard({
 
   return (
     <section
-      aria-label="连接游戏窗口"
+      aria-label={t("connect.sectionAria")}
       className="shrink-0 border-b border-border bg-card/55"
     >
       <Collapsible open={resolvedOpen} onOpenChange={handleOpenChange}>
@@ -799,11 +815,11 @@ export function ConnectWindowCard({
                 aria-hidden="true"
               />
               <span className="font-medium text-foreground">
-                连接游戏窗口开始观战
+                {t("connect.title")}
               </span>
               {!resolvedOpen ? (
                 <span className="truncate text-[11px] text-muted-foreground">
-                  · 点击展开连接面板
+                  {t("connect.expandHint")}
                 </span>
               ) : null}
             </span>

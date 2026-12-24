@@ -24,6 +24,7 @@ export type AskTier = "fast" | "medium" | "strong";
 export type AskMode = AskTier | "agent";
 export type EngineTier = "utility" | AskMode;
 export type EngineName = "gemini" | "openrouter" | "openai";
+export type AppLanguage = "en" | "zh-CN";
 export type VideoEscalationMode = "off" | "dual_frame" | "mp4";
 export type StateSource = "vision" | "decision" | "ocr" | "bootstrap" | "log";
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
@@ -250,6 +251,7 @@ export interface AppSettingsValuesPayload {
   openai_medium_model: string | null;
   openai_strong_model: string;
   agent_model: string | null;
+  app_language?: AppLanguage;
   default_pacing: PacingRequestOption;
   default_video_mode: VideoEscalationMode;
   enable_session_log_default: boolean;
@@ -282,7 +284,13 @@ export interface TTSVoicePresetPayload {
   model: string;
 }
 
+export interface LanguagePresetPayload {
+  id: AppLanguage;
+  label: string;
+}
+
 export interface SettingsPresetsPayload {
+  languages?: LanguagePresetPayload[];
   tts_models: TTSModelPresetPayload[];
   tts_voices: TTSVoicePresetPayload[];
   llm_models: Record<EngineName, Record<string, string[]>>;
@@ -332,6 +340,7 @@ export interface SettingsUpdateRequestPayload {
   openai_medium_model?: string | null;
   openai_strong_model?: string | null;
   agent_model?: string | null;
+  app_language?: AppLanguage | null;
   default_pacing?: PacingRequestOption | null;
   default_video_mode?: VideoEscalationMode | null;
   enable_session_log_default?: boolean | null;
@@ -351,6 +360,7 @@ export interface SettingsUpdateRequestPayload {
 export interface SettingsHotReloadSummaryPayload {
   volume_applied_live: boolean;
   tts_config_applied: boolean;
+  language_applied_live?: boolean;
   requires_session_restart_for_models: boolean;
 }
 

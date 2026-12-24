@@ -88,6 +88,7 @@ MODEL_FIELD_NAMES: tuple[str, ...] = (
 )
 
 GENERAL_FIELD_NAMES: tuple[str, ...] = (
+    "app_language",
     "default_pacing",
     "default_video_mode",
     "enable_session_log_default",
@@ -131,37 +132,47 @@ NULLABLE_STRING_FIELDS: frozenset[str] = frozenset(
 )
 
 CURATED_SETTINGS_PRESETS: dict[str, Any] = {
+    "languages": [
+        {
+            "id": "en",
+            "label": "English",
+        },
+        {
+            "id": "zh-CN",
+            "label": "简体中文",
+        },
+    ],
     "tts_models": [
         {
             "id": "bytedance-seed/seed-tts-3-0",
-            "label": "Seed-TTS 3.0（推荐 · 中文自然）",
+            "label": "Seed-TTS 3.0 (Recommended · Bilingual EN/ZH)",
             "default_voice": "multi_female_kailangjiejie_v3_uranus_bigtts",
         },
         {
             "id": "microsoft/mai-voice-2.1-flash",
-            "label": "MAI-Voice 2.1 Flash（极速省费）",
+            "label": "MAI-Voice 2.1 Flash (Fast · Low Cost)",
             "default_voice": "zh-CN-Mei:MAI-Voice-2.1-Flash",
         },
         {
             "id": "minimax/speech-2.8-turbo",
-            "label": "MiniMax Speech 2.8 Turbo（极速表现力）",
+            "label": "MiniMax Speech 2.8 Turbo (Fast · Expressive)",
             "default_voice": "female-shaonv",
         },
     ],
     "tts_voices": [
         {
             "id": "multi_female_kailangjiejie_v3_uranus_bigtts",
-            "label": "开朗姐姐 v3（默认推荐）",
+            "label": "Cheerful Sister v3 / 开朗姐姐 v3 (Default · EN/ZH)",
             "model": "bytedance-seed/seed-tts-3-0",
         },
         {
             "id": "zh-CN-Mei:MAI-Voice-2.1-Flash",
-            "label": "Mei 中文女声（MAI-Voice）",
+            "label": "Mei (MAI-Voice)",
             "model": "microsoft/mai-voice-2.1-flash",
         },
         {
             "id": "female-shaonv",
-            "label": "少女音色（MiniMax）",
+            "label": "Youthful Female / 少女音色 (MiniMax)",
             "model": "minimax/speech-2.8-turbo",
         },
     ],

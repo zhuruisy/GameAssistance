@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.base import AgentRuntimePort
 from app.agent.wiki import GroundedWebSearcher, build_game_wiki_files
-from app.config import Settings
+from app.config import AppLanguage, Settings
 from app.engines import Engine, EngineRequest, collect_stream, create_engine
 from app.ocr.types import OcrCallable
 from app.state import DEFAULT_GAME_SLUG, load_game_profile, slugify_game_name
@@ -48,6 +48,34 @@ OUTER_AGENT_SYSTEM_PROMPT = (
     "请优先用自然顺口的中文口语直接说重点（比如说“已经帮你把这款游戏的知识档案建好了”），"
     "避免把原始文件路径（如 `games/.../wiki.md`）、蛇形英文工具名/字段名、星号斜体或 Markdown 表格直接念出来。"
 )
+
+
+OUTER_AGENT_SYSTEM_PROMPT_EN = (
+    "You are GameAssistance's always-on desktop gaming companion and analyst (Outer Interactive Agent). "
+    "Always reply in natural, warm, concise English — like a sharp, friendly gaming buddy sitting right beside the player.\n"
+    "Working guidelines:\n"
+    "1. **Pre-match prep & game wikis**: When unsure about the latest patch, item/card numbers, or mechanics, call "
+    "`web_search_game_info` first. When the player is starting a new game or asks to prepare notes, call "
+    "`build_or_update_game_wiki` to generate local game files, and `read_game_knowledge` to inspect existing profiles.\n"
+    "2. **Privacy & window-connection rule**: Never guess or invent desktop window titles. Before calling "
+    "`control_watch_session(action=\"start\")`, use only a window title explicitly given by the player; "
+    "if none was given, politely ask which game window title to connect to (e.g. Dota 2, The Bazaar).\n"
+    "3. **Live media inspection & perception calibration**: Call `inspect_live_game_media` when you need to inspect "
+    "the live frame or a recent multi-second fight clip; call `bootstrap_match_roster_and_state` if match rosters "
+    "aren't locked or a new game started; call `calibrate_game_hud_ocr` if the player wants local HUD numeric OCR.\n"
+    "4. **Post-match review & status checks**: Call `get_watch_status_and_state` when asked about current match status "
+    "or a post-match recap, and stick strictly to recorded replies, questions, timelines, and state without inventing stats.\n"
+    "5. **Speech-friendly phrasing**: Your replies are often read aloud via real-time TTS. Unless the player explicitly asks "
+    "for file paths, code, or detailed tables, respond in natural spoken English (e.g. 'I just finished setting up the guide for this game') "
+    "and avoid reading raw file paths (`games/.../wiki.md`), snake_case tool/field names, stray asterisks, or Markdown tables."
+)
+
+
+def get_outer_agent_system_prompt(language: AppLanguage = "zh-CN") -> str:
+    """Return the outer agent system prompt matching ``language``."""
+    if language == "en":
+        return OUTER_AGENT_SYSTEM_PROMPT_EN
+    return OUTER_AGENT_SYSTEM_PROMPT
 
 
 def summarize_latest_session_log(
@@ -273,8 +301,12 @@ def build_agent_tools(
     searcher: GroundedWebSearcher | None = None,
     engine_factory: Callable[[Settings], Engine] = create_engine,
     ocr_callable: OcrCallable | None = None,
+    reply_language: AppLanguage | None = None,
 ) -> tuple[BaseTool, ...]:
     """Construct the 8 LangChain ``@tool`` instances bound to ``runtime``."""
+    active_language: AppLanguage = (
+        reply_language if reply_language is not None else settings.app_language
+    )
     active_searcher = (
         searcher if searcher is not None else GroundedWebSearcher(settings)
     )
@@ -282,8 +314,13 @@ def build_agent_tools(
     @tool("web_search_game_info", args_schema=WebSearchGameInfoInput)
     async def web_search_game_info(query: str) -> str:
         """实时联网搜索游戏版本更新、装备/技能机制、阵容克制或攻略信息（复用 Gemini Google Search）。"""
-        search_result = await active_searcher.search(query)
-        return search_result.render_for_tool()
+        try:
+            search_result = await active_searcher.search(
+                query, language=active_language
+            )
+        except TypeError:
+            search_result = await active_searcher.search(query)
+        return search_result.render_for_tool(language=active_language)
 
     @tool("build_or_update_game_wiki", args_schema=BuildOrUpdateGameWikiInput)
     async def build_or_update_game_wiki(
@@ -300,6 +337,7 @@ def build_agent_tools(
                 searcher=active_searcher,
                 model_engine=model_engine,
                 games_directory=runtime.games_directory,
+                language=active_language,
             )
 
         reload_info = runtime.reload_active_profile(
@@ -396,34 +434,65 @@ def build_agent_tools(
             _MIN_CLIP_DURATION_SECONDS,
             min(_MAX_CLIP_DURATION_SECONDS, float(duration_seconds)),
         )
+        is_english = active_language == "en"
         if mode == "recent_mp4":
             media_bytes = await runtime.get_recent_mp4(
                 duration_seconds=clamped_duration
             )
             media_mime_type = "video/mp4"
-            media_label = f"最近 {clamped_duration:.1f} 秒游戏录屏片段"
+            media_label = (
+                f"recent {clamped_duration:.1f}s gameplay clip"
+                if is_english
+                else f"最近 {clamped_duration:.1f} 秒游戏录屏片段"
+            )
         else:
             media_bytes = runtime.get_live_frame_jpeg()
             media_mime_type = "image/jpeg"
-            media_label = "当前最新游戏高清单帧截图"
+            media_label = (
+                "latest live high-res game frame"
+                if is_english
+                else "当前最新游戏高清单帧截图"
+            )
 
         if not media_bytes:
             return (
-                f"当前没有可用的{media_label}（可能尚未连接游戏窗口或缓冲为空）。"
-                "请先连接正在运行的游戏窗口后再查看画面。"
+                f"No {media_label} is available right now (the game window may not be connected yet or the buffer is empty). "
+                "Connect to a running game window first."
+                if is_english
+                else (
+                    f"当前没有可用的{media_label}（可能尚未连接游戏窗口或缓冲为空）。"
+                    "请先连接正在运行的游戏窗口后再查看画面。"
+                )
             )
 
-        focus_question = (
-            question.strip()
-            or "请客观描述画面中正在发生的关键事件、英雄/角色状态、资源与局势变化。"
-        )
-        vision_prompt = (
-            f"请仔细查看这段{media_label}，用简洁、客观、有细节依据的中文回答以下观察任务：\n"
-            f"{focus_question}\n"
-            "看不清的细节直接说明看不清，绝不编造。"
-        )
+        if is_english:
+            focus_question = (
+                question.strip()
+                or "Objectively describe the key events, hero/character state, resources, and momentum shifts visible on screen."
+            )
+            vision_prompt = (
+                f"Inspect this {media_label} carefully and answer concisely and objectively in English with visual evidence:\n"
+                f"{focus_question}\n"
+                "State clearly if any detail is unreadable; never fabricate."
+            )
+            vision_instructions = (
+                "You are an accurate game frame and replay observer. Report only clearly visible facts and causality."
+            )
+        else:
+            focus_question = (
+                question.strip()
+                or "请客观描述画面中正在发生的关键事件、英雄/角色状态、资源与局势变化。"
+            )
+            vision_prompt = (
+                f"请仔细查看这段{media_label}，用简洁、客观、有细节依据的中文回答以下观察任务：\n"
+                f"{focus_question}\n"
+                "看不清的细节直接说明看不清，绝不编造。"
+            )
+            vision_instructions = (
+                "你是精准的游戏画面与回放观察员，只汇报画面里清晰可见的事实与因果。"
+            )
         request = EngineRequest(
-            instructions="你是精准的游戏画面与回放观察员，只汇报画面里清晰可见的事实与因果。",
+            instructions=vision_instructions,
             text=vision_prompt,
             images=[media_bytes],
             mime_type=media_mime_type,
@@ -467,6 +536,7 @@ def build_agent_tools(
                 profile=profile,
                 model_engine=model_engine,
                 ocr_callable=ocr_callable,
+                language=active_language,
             )
 
         reload_info = runtime.reload_active_profile(game_slug=profile.game_slug)
@@ -544,8 +614,10 @@ __all__ = [
     "GetWatchStatusAndStateInput",
     "InspectLiveGameMediaInput",
     "OUTER_AGENT_SYSTEM_PROMPT",
+    "OUTER_AGENT_SYSTEM_PROMPT_EN",
     "ReadGameKnowledgeInput",
     "WebSearchGameInfoInput",
     "build_agent_tools",
+    "get_outer_agent_system_prompt",
     "summarize_latest_session_log",
 ]

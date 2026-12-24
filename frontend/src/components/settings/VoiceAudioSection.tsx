@@ -7,6 +7,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
+import { useI18n } from "../../i18n";
 import type {
   AppSettingsViewPayload,
   AudioOutputDevicePayload,
@@ -61,6 +62,7 @@ export function VoiceAudioSection({
   onSaveSettings,
   onPreviewVoice,
 }: VoiceAudioSectionProps) {
+  const { t } = useI18n();
   const idPrefix = useId();
   const volumeSliderId = `${idPrefix}-volume`;
   const speedSliderId = `${idPrefix}-speed`;
@@ -119,7 +121,7 @@ export function VoiceAudioSection({
       });
       setStatusMessage({
         kind: "success",
-        text: "声音与设备设置已保存并热生效（音量立即生效，音色/语速下一句生效）。",
+        text: t("settings.voice.savedMsg"),
       });
     } catch (error) {
       setStatusMessage({
@@ -127,7 +129,7 @@ export function VoiceAudioSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "保存声音设置失败。",
+            : t("settings.voice.saveFailed"),
       });
     }
   };
@@ -138,7 +140,7 @@ export function VoiceAudioSection({
       await onSaveSettings({ reset_fields: VOICE_RESET_FIELDS });
       setStatusMessage({
         kind: "success",
-        text: "已恢复声音与设备默认配置。",
+        text: t("settings.voice.resetMsg"),
       });
     } catch (error) {
       setStatusMessage({
@@ -146,7 +148,7 @@ export function VoiceAudioSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "恢复默认设置失败。",
+            : t("settings.voice.resetFailed"),
       });
     }
   };
@@ -164,7 +166,11 @@ export function VoiceAudioSection({
       });
       setStatusMessage({
         kind: "success",
-        text: `正在试听（首包 ${Math.round(response.ttfa_seconds * 1000)} ms · 设备：${response.output_device ?? "系统默认"}）。`,
+        text: t("settings.voice.previewSuccess", {
+          ttfa: Math.round(response.ttfa_seconds * 1000),
+          device:
+            response.output_device ?? t("settings.voice.previewFallbackDevice"),
+        }),
       });
     } catch (error) {
       setStatusMessage({
@@ -172,7 +178,7 @@ export function VoiceAudioSection({
         text:
           error instanceof Error && error.message
             ? error.message
-            : "试听语音失败，请确认已配置 OpenRouter API Key。",
+            : t("settings.voice.previewFailed"),
       });
     }
   };
@@ -192,10 +198,10 @@ export function VoiceAudioSection({
           id={`${idPrefix}-heading`}
           className="text-base font-semibold text-foreground"
         >
-          语音与声音
+          {t("settings.voice.title")}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          音量调节通过音频回调平滑增益在 20 ms 内实时生效；音色、语速和输出设备保存后无需重连游戏即可生效。
+          {t("settings.voice.subtitle")}
         </p>
       </div>
 
@@ -206,7 +212,7 @@ export function VoiceAudioSection({
             htmlFor={volumeSliderId}
             className="text-sm font-medium text-foreground"
           >
-            实时语音音量
+            {t("settings.voice.liveVolume")}
           </label>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs tabular-nums text-primary">
@@ -225,7 +231,9 @@ export function VoiceAudioSection({
               ) : (
                 <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {ttsStatus.muted ? "已静音" : "静音"}
+              {ttsStatus.muted
+                ? t("settings.voice.muted")
+                : t("settings.voice.mute")}
             </Button>
           </div>
         </div>
@@ -271,10 +279,10 @@ export function VoiceAudioSection({
         />
 
         <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-          <span>0%（无声）</span>
-          <span>100%（原声）</span>
+          <span>{t("settings.voice.volZero")}</span>
+          <span>{t("settings.voice.volNormal")}</span>
           <span className={volumePercent > 100 ? "text-warning" : ""}>
-            150%（软件增益·防破音限幅）
+            {t("settings.voice.volBoost")}
           </span>
         </div>
       </div>
@@ -287,7 +295,7 @@ export function VoiceAudioSection({
               htmlFor={deviceSelectId}
               className="text-xs font-medium text-foreground"
             >
-              音频输出设备（Windows WASAPI Shared）
+              {t("settings.voice.outputDevice")}
             </label>
             <Button
               type="button"
@@ -303,7 +311,7 @@ export function VoiceAudioSection({
                 }
                 aria-hidden="true"
               />
-              刷新设备
+              {t("settings.voice.refreshDevices")}
             </Button>
           </div>
           <select
@@ -313,16 +321,16 @@ export function VoiceAudioSection({
             onChange={(changeEvent) => setSelectedDevice(changeEvent.target.value)}
             className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           >
-            <option value="">跟随系统默认输出设备（推荐）</option>
+            <option value="">{t("settings.voice.systemDefaultDevice")}</option>
             {hasSavedMissingDevice ? (
               <option value={selectedDevice}>
-                {selectedDevice}（当前未连接，播音时将自动回退系统默认）
+                {t("settings.voice.missingDevice", { name: selectedDevice })}
               </option>
             ) : null}
             {audioDevices.map((device) => (
               <option key={device.name} value={device.name}>
                 {device.name}
-                {device.is_default ? " [系统默认]" : ""}
+                {device.is_default ? t("settings.voice.defaultTag") : ""}
               </option>
             ))}
           </select>
@@ -335,7 +343,7 @@ export function VoiceAudioSection({
               htmlFor={speedSliderId}
               className="text-xs font-medium text-foreground"
             >
-              说话语速
+              {t("settings.voice.speed")}
             </label>
             <span className="font-mono text-xs tabular-nums text-foreground">
               {ttsSpeed.toFixed(2)}×
@@ -349,7 +357,9 @@ export function VoiceAudioSection({
             max={2.0}
             step={0.02}
             value={clampedSpeed}
-            aria-valuetext={`${ttsSpeed.toFixed(2)} 倍速`}
+            aria-valuetext={t("settings.voice.speedAria", {
+              speed: ttsSpeed.toFixed(2),
+            })}
             onChange={(changeEvent) => setTtsSpeed(Number(changeEvent.target.value))}
             style={
               {
@@ -359,9 +369,9 @@ export function VoiceAudioSection({
             className="range-slider"
           />
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>0.50× 慢速</span>
-            <span>1.12× 推荐</span>
-            <span>2.00× 极速</span>
+            <span>{t("settings.voice.speedSlow")}</span>
+            <span>{t("settings.voice.speedRecommended")}</span>
+            <span>{t("settings.voice.speedFast")}</span>
           </div>
         </div>
 
@@ -371,7 +381,7 @@ export function VoiceAudioSection({
             htmlFor={modelInputId}
             className="block text-xs font-medium text-foreground"
           >
-            TTS 语音模型（OpenRouter）
+            {t("settings.voice.model")}
           </label>
           <div className="flex flex-wrap gap-1.5">
             {settings.presets.tts_models.map((preset) => {
@@ -415,7 +425,7 @@ export function VoiceAudioSection({
             htmlFor={voiceInputId}
             className="block text-xs font-medium text-foreground"
           >
-            音色 ID（Voice）
+            {t("settings.voice.voiceId")}
           </label>
           <div className="flex flex-wrap gap-1.5">
             {settings.presets.tts_voices.map((voicePreset) => {
@@ -459,7 +469,7 @@ export function VoiceAudioSection({
             htmlFor={instructionsInputId}
             className="block text-xs font-medium text-foreground"
           >
-            语气提示词（可选，留空保持最自然原生口吻）
+            {t("settings.voice.instructions")}
           </label>
           <input
             id={instructionsInputId}
@@ -469,7 +479,7 @@ export function VoiceAudioSection({
             onChange={(changeEvent) =>
               setTtsInstructions(changeEvent.target.value)
             }
-            placeholder="留空推荐；部分支持指令的模型可填如「轻快自然」"
+            placeholder={t("settings.voice.instructionsPlaceholder")}
             className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           />
         </div>
@@ -483,7 +493,7 @@ export function VoiceAudioSection({
             }
             className="h-3.5 w-3.5 rounded border-border"
           />
-          连接游戏开始观战时默认开启语音播报
+          {t("settings.voice.enableByDefault")}
         </label>
       </div>
 
@@ -513,14 +523,14 @@ export function VoiceAudioSection({
           ) : (
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
           )}
-          试听当前声音
+          {t("settings.voice.preview")}
         </Button>
 
         <Button type="submit" variant="primary" size="md" disabled={isSaving}>
           {isSaving ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : null}
-          保存声音设置
+          {t("settings.voice.save")}
         </Button>
 
         <Button
@@ -532,7 +542,7 @@ export function VoiceAudioSection({
           className="text-muted-foreground hover:text-foreground"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          恢复默认
+          {t("settings.voice.reset")}
         </Button>
       </div>
     </form>

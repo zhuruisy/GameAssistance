@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { RECENT_WINDOWS_STORAGE_KEY } from "../components/ConnectWindowCard";
@@ -290,7 +290,7 @@ describe("App interactive workflow", () => {
 
     // ConnectWindowCard starts expanded when there are no chat messages yet.
     const connectTrigger = screen.getByRole("button", {
-      name: /连接游戏窗口开始观战/,
+      name: /Connect Game Window/,
     });
     expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
 
@@ -298,18 +298,26 @@ describe("App interactive workflow", () => {
     expect(screen.getByRole("button", { name: "The Bazaar" })).toBeInTheDocument();
 
     // Composer is enabled in IDLE (locked to Agent mode; direct vision tiers disabled).
-    const composerTextarea = screen.getByLabelText("向游戏陪玩助手发送消息");
+    const composerTextarea = screen.getByLabelText(
+      "Send a message to your game companion",
+    );
     expect(composerTextarea).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /Agent/ })).toBeChecked();
-    expect(screen.getByRole("radio", { name: /快答/ })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: /战术/ })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: /教练/ })).toBeDisabled();
+    const askModeGroup = screen.getByRole("group", {
+      name: "Select reply mode or model tier",
+    });
+    expect(within(askModeGroup).getByRole("radio", { name: /Agent/ })).toBeChecked();
+    expect(within(askModeGroup).getByRole("radio", { name: /^Fast$/ })).toBeDisabled();
+    expect(within(askModeGroup).getByRole("radio", { name: /Tactical/ })).toBeDisabled();
+    expect(within(askModeGroup).getByRole("radio", { name: /Coach/ })).toBeDisabled();
 
-    // Enter a new window title and switch pacing to "快节奏" in one click.
-    const windowInput = screen.getByLabelText("游戏窗口标题关键字");
+    // Enter a new window title and switch pacing to "Fast" in one click.
+    const windowInput = screen.getByLabelText("Game Window Title Keyword");
     fireEvent.change(windowInput, { target: { value: "Dota 2" } });
-    fireEvent.click(screen.getByRole("radio", { name: /快节奏/ }));
-    fireEvent.click(screen.getByRole("button", { name: "开始观战" }));
+    const pacingGroup = screen.getByRole("group", {
+      name: "Select game pacing preset",
+    });
+    fireEvent.click(within(pacingGroup).getByRole("radio", { name: /^Fast$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start Watching" }));
 
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(1);
@@ -327,7 +335,7 @@ describe("App interactive workflow", () => {
     expect(
       await screen.findByText("上路有一大波空线，顺路收掉很肥。"),
     ).toBeInTheDocument();
-    expect(screen.getByText("[开口前已打断]")).toBeInTheDocument();
+    expect(screen.getByText("[Interrupted before speaking]")).toBeInTheDocument();
 
     // Saved to localStorage (deduplicated, newest first).
     const storedRecent = JSON.parse(
@@ -398,13 +406,15 @@ describe("App interactive workflow", () => {
       });
     });
 
-    const textarea = screen.getByLabelText("向游戏陪玩助手发送消息");
+    const textarea = screen.getByLabelText(
+      "Send a message to your game companion",
+    );
     expect(textarea).toBeEnabled();
 
     // All 4 in-game pills are enabled when active.
-    expect(screen.getByRole("radio", { name: /快答/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /战术/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /教练/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Fast/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Tactical/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Coach/ })).toBeEnabled();
     expect(screen.getByRole("radio", { name: /Agent/ })).toBeEnabled();
 
     // Typing never calls /api/session/cancel.
@@ -453,8 +463,8 @@ describe("App interactive workflow", () => {
     });
     expect(fetchCalls).toHaveLength(0);
 
-    // Switch mode to "教练 Neon" ("strong") in one click, then press clean Enter (> 50ms later).
-    fireEvent.click(screen.getByRole("radio", { name: /教练/ }));
+    // Switch mode to "Coach Neon" ("strong") in one click, then press clean Enter (> 50ms later).
+    fireEvent.click(screen.getByRole("radio", { name: /Coach/ }));
     const cleanEnter = new KeyboardEvent("keydown", {
       key: "Enter",
       bubbles: true,
@@ -473,10 +483,10 @@ describe("App interactive workflow", () => {
       body: { text: "先出BKB还是林肯？", mode: "strong" },
     });
 
-    // Switch to "Agent 工具" in-game and submit.
+    // Switch to "Agent Tools" in-game and submit.
     fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
     fireEvent.change(textarea, { target: { value: "帮我锁一下开局阵容" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(2);
     });
@@ -485,8 +495,8 @@ describe("App interactive workflow", () => {
       body: { text: "帮我锁一下开局阵容", mode: "agent" },
     });
 
-    // Click "■ 闭嘴" button -> triggers POST /api/session/cancel.
-    fireEvent.click(screen.getByRole("button", { name: /闭嘴/ }));
+    // Click "Silence" button -> triggers POST /api/session/cancel.
+    fireEvent.click(screen.getByRole("button", { name: /Silence/ }));
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(3);
     });
@@ -564,7 +574,7 @@ describe("App interactive workflow", () => {
     });
 
     // MatchStateDrawer starts collapsed and expands on click.
-    const drawerTrigger = screen.getByRole("button", { name: /局势记忆/ });
+    const drawerTrigger = screen.getByRole("button", { name: /Match Memory/ });
     expect(drawerTrigger).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(drawerTrigger);
     expect(drawerTrigger).toHaveAttribute("aria-expanded", "true");
@@ -574,16 +584,18 @@ describe("App interactive workflow", () => {
     expect(drawerTrigger).toHaveAttribute("aria-expanded", "false");
 
     // Telemetry toggle flips aria-pressed and reveals model & frame telemetry.
-    const telemetryButton = screen.getByRole("button", { name: "显示遥测信息" });
+    const telemetryButton = screen.getByRole("button", {
+      name: "Toggle telemetry",
+    });
     expect(telemetryButton).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByText("gemini-4-helium")).not.toBeInTheDocument();
     fireEvent.click(telemetryButton);
     expect(telemetryButton).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("gemini-4-helium")).toBeInTheDocument();
-    expect(screen.getByText("首字 2.15s")).toBeInTheDocument();
+    expect(screen.getByText("TTFT 2.15s")).toBeInTheDocument();
 
     // Mute toggle calls /api/session/mute and updates aria-pressed to true.
-    const muteButton = screen.getByRole("button", { name: "语音静音" });
+    const muteButton = screen.getByRole("button", { name: "Mute voice" });
     expect(muteButton).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(muteButton);
     await waitFor(() => {
@@ -660,16 +672,18 @@ describe("App interactive workflow", () => {
     });
 
     const connectTrigger = screen.getByRole("button", {
-      name: /连接游戏窗口开始观战/,
+      name: /Connect Game Window/,
     });
     expect(connectTrigger).toHaveAttribute("aria-expanded", "true");
 
     // Send IDLE chat message -> posts to /api/chat with mode="agent".
-    const textarea = screen.getByLabelText("向游戏陪玩助手发送消息");
+    const textarea = screen.getByLabelText(
+      "Send a message to your game companion",
+    );
     fireEvent.change(textarea, {
       target: { value: "帮我联网建一个 Dota 2 wiki" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(1);
@@ -730,7 +744,7 @@ describe("App interactive workflow", () => {
 
     // ConnectWindowCard auto-collapsed to 1-line bar as soon as first message arrived!
     expect(connectTrigger).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("构建/更新游戏 Wiki")).toBeInTheDocument();
+    expect(screen.getByText("Build / Update Game Wiki")).toBeInTheDocument();
     expect(screen.getByText("game_name=Dota 2")).toBeInTheDocument();
 
     // Can still manually expand/collapse the connect bar in 1 click.
@@ -848,14 +862,14 @@ describe("App interactive workflow", () => {
     expect(screen.getByText("已帮你联网整理好 Dota 2 Wiki！")).toBeInTheDocument();
 
     // Turning on telemetry reveals raw tool name and latency.
-    fireEvent.click(screen.getByRole("button", { name: "显示遥测信息" }));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle telemetry" }));
     expect(screen.getByText("build_or_update_game_wiki")).toBeInTheDocument();
     expect(screen.getByText("1.42s")).toBeInTheDocument();
 
     // Expand MatchStateDrawer to verify bootstrap array formatting & OCR source pills.
-    fireEvent.click(screen.getByRole("button", { name: /局势记忆/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Match Memory/ }));
     expect(screen.getByText("风暴之灵 / 水晶室女")).toBeInTheDocument();
-    expect(screen.getByText("[阵容锚点]")).toBeInTheDocument();
+    expect(screen.getByText("[Roster]")).toBeInTheDocument();
     expect(screen.getByText("2450")).toBeInTheDocument();
     expect(screen.getByText("[OCR]")).toBeInTheDocument();
 
@@ -870,8 +884,8 @@ describe("App interactive workflow", () => {
     });
     expect(fetchCalls[1].url).toBe("/api/session/cancel");
 
-    // Clicking "清空对话" calls POST /api/chat/clear and re-expands ConnectWindowCard.
-    fireEvent.click(screen.getByRole("button", { name: "清空对话" }));
+    // Clicking "Clear chat" calls POST /api/chat/clear and re-expands ConnectWindowCard.
+    fireEvent.click(screen.getByRole("button", { name: "Clear chat" }));
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(3);
       expect(connectTrigger).toHaveAttribute("aria-expanded", "true");

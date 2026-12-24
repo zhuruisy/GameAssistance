@@ -1,5 +1,6 @@
 import {
   Activity,
+  Languages,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -12,6 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useI18n, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
 import type { DesktopWindowLayoutMode } from "../lib/tauriDesktop";
 import type {
@@ -45,6 +47,7 @@ export interface SessionHeaderProps {
   onToggleTelemetry: () => void;
   onToggleAlwaysOnTop?: () => void;
   onToggleDesktopLayoutMode?: () => void;
+  onToggleLanguage?: () => void;
   onToggleSettings?: () => void;
   onClearChat?: () => void;
   onToggleMute: () => void;
@@ -52,20 +55,34 @@ export interface SessionHeaderProps {
   onStop: () => void;
 }
 
-const PACING_LABELS: Record<PacingMode, string> = {
-  fast: "快节奏",
-  balanced: "均衡",
-  strategy: "策略",
-};
+function getPacingLabel(pacingMode: PacingMode, t: TranslateFn): string {
+  if (pacingMode === "fast") {
+    return t("header.pacing.fast");
+  }
+  if (pacingMode === "balanced") {
+    return t("header.pacing.balanced");
+  }
+  return t("header.pacing.strategy");
+}
 
-const TTS_DISABLED_REASONS: Record<string, string> = {
-  idle: "语音待命（发送消息或开始观战时自动按需唤醒）",
-  dry_run: "Dry-run 模式下未启用语音",
-  disabled_by_request: "本次会话已手动关闭语音",
-  missing_api_key: "未配置 OPENROUTER_API_KEY，已降级为纯文字",
-  audio_device_unavailable: "未检测到可用扬声器设备，已降级为纯文字",
-  tts_unavailable: "TTS 服务暂不可用，已降级为纯文字",
-};
+function getTtsDisabledReason(reason: string, t: TranslateFn): string {
+  switch (reason) {
+    case "idle":
+      return t("header.ttsDisabled.idle");
+    case "dry_run":
+      return t("header.ttsDisabled.dry_run");
+    case "disabled_by_request":
+      return t("header.ttsDisabled.disabled_by_request");
+    case "missing_api_key":
+      return t("header.ttsDisabled.missing_api_key");
+    case "audio_device_unavailable":
+      return t("header.ttsDisabled.audio_device_unavailable");
+    case "tts_unavailable":
+      return t("header.ttsDisabled.tts_unavailable");
+    default:
+      return t("header.ttsDisabled.default");
+  }
+}
 
 function getStatusDotClass(
   connectionState: ConnectionState,
@@ -89,26 +106,27 @@ function getStatusDotClass(
 function getStatusTitle(
   connectionState: ConnectionState,
   status: SessionStatus,
+  t: TranslateFn,
 ): string {
   if (connectionState === "reconnecting") {
-    return "连接断开，正在重连";
+    return t("header.status.reconnecting");
   }
   if (connectionState === "connecting") {
-    return "正在连接后端";
+    return t("header.status.connecting");
   }
   if (status === "running") {
-    return "实时观战中";
+    return t("header.status.running");
   }
   if (status === "paused") {
-    return "已暂停自动观战";
+    return t("header.status.paused");
   }
   if (status === "stopping") {
-    return "正在停止";
+    return t("header.status.stopping");
   }
   if (status === "stopped") {
-    return "观战已结束";
+    return t("header.status.stopped");
   }
-  return "等待连接游戏窗口";
+  return t("header.status.idle");
 }
 
 export function SessionHeader({
@@ -133,20 +151,24 @@ export function SessionHeader({
   onToggleTelemetry,
   onToggleAlwaysOnTop,
   onToggleDesktopLayoutMode,
+  onToggleLanguage,
   onToggleSettings,
   onClearChat,
   onToggleMute,
   onPauseOrResume,
   onStop,
 }: SessionHeaderProps) {
+  const { language, t } = useI18n();
   const displayTitle = gameSlug || targetLabel || "GameAssistance";
-  const ttsDisabledReason =
-    TTS_DISABLED_REASONS[tts.status_reason] ?? "当前未启用语音输出";
+  const statusTitle = getStatusTitle(connectionState, status, t);
+  const ttsDisabledReason = getTtsDisabledReason(tts.status_reason, t);
   const muteButtonTitle = tts.enabled
     ? tts.muted
-      ? "取消静音（恢复语音播报）"
-      : "静音语音播报（节省 TTS 费用）"
+      ? t("header.mute.unmuteTitle")
+      : t("header.mute.muteTitle")
     : ttsDisabledReason;
+
+  const isEnglish = language === "en";
 
   return (
     <header className="shrink-0 select-none border-b border-border bg-sidebar/95 px-3 py-2.5">
@@ -157,15 +179,15 @@ export function SessionHeader({
               "inline-block h-2.5 w-2.5 shrink-0 rounded-full",
               getStatusDotClass(connectionState, status),
             )}
-            title={getStatusTitle(connectionState, status)}
-            aria-label={getStatusTitle(connectionState, status)}
+            title={statusTitle}
+            aria-label={statusTitle}
           />
           <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
             {displayTitle}
           </h1>
           {pacingMode ? (
             <Badge variant="muted" className="font-mono">
-              {PACING_LABELS[pacingMode]}
+              {getPacingLabel(pacingMode, t)}
             </Badge>
           ) : null}
           {dryRun ? (
@@ -177,19 +199,19 @@ export function SessionHeader({
 
         <div
           role="toolbar"
-          aria-label="会话控制"
+          aria-label={t("header.toolbarAriaLabel")}
           className="flex shrink-0 items-center gap-1"
         >
           {showLayoutModeToggle && onToggleDesktopLayoutMode ? (
             <Button
               variant="ghost"
               size="sm"
-              aria-label="切换标准窗与伴玩窄栏"
+              aria-label={t("header.layout.ariaLabel")}
               aria-pressed={desktopLayoutMode === "compact"}
               title={
                 desktopLayoutMode === "compact"
-                  ? "展开为标准双栏窗口 (1080×720)"
-                  : "收窄为伴玩窄栏窗口 (420×780)"
+                  ? t("header.layout.toStandardTitle")
+                  : t("header.layout.toCompactTitle")
               }
               onClick={onToggleDesktopLayoutMode}
               className="h-8 min-w-8 px-2"
@@ -200,7 +222,9 @@ export function SessionHeader({
                 <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               <span className="hidden @[560px]:inline">
-                {desktopLayoutMode === "compact" ? "标准窗" : "窄栏"}
+                {desktopLayoutMode === "compact"
+                  ? t("header.layout.standard")
+                  : t("header.layout.compact")}
               </span>
             </Button>
           ) : null}
@@ -209,9 +233,13 @@ export function SessionHeader({
             <Button
               variant={isAlwaysOnTop ? "secondary" : "ghost"}
               size="sm"
-              aria-label="窗口置顶"
+              aria-label={t("header.pin.ariaLabel")}
               aria-pressed={isAlwaysOnTop}
-              title={isAlwaysOnTop ? "取消窗口置顶" : "将窗口置顶钉在最前"}
+              title={
+                isAlwaysOnTop
+                  ? t("header.pin.unpinTitle")
+                  : t("header.pin.pinTitle")
+              }
               disabled={isAlwaysOnTopBusy}
               onClick={onToggleAlwaysOnTop}
               className="h-8 min-w-8 px-2"
@@ -222,7 +250,7 @@ export function SessionHeader({
                 <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               <span className="hidden @[480px]:inline">
-                {isAlwaysOnTop ? "已置顶" : "置顶"}
+                {isAlwaysOnTop ? t("header.pin.pinned") : t("header.pin.pin")}
               </span>
             </Button>
           ) : null}
@@ -230,35 +258,39 @@ export function SessionHeader({
           <Button
             variant={showTelemetry ? "secondary" : "ghost"}
             size="sm"
-            aria-label="显示遥测信息"
+            aria-label={t("header.telemetry.ariaLabel")}
             aria-pressed={showTelemetry}
-            title="切换帧号、模型与耗时遥测显示"
+            title={t("header.telemetry.title")}
             onClick={onToggleTelemetry}
             className="h-8 min-w-8 px-2"
           >
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden @[440px]:inline">遥测</span>
+            <span className="hidden @[440px]:inline">
+              {t("header.telemetry.label")}
+            </span>
           </Button>
 
           {canClearChat && onClearChat ? (
             <Button
               variant="ghost"
               size="sm"
-              aria-label="清空对话"
-              title="清空当前对话历史"
+              aria-label={t("header.clearChat.ariaLabel")}
+              title={t("header.clearChat.title")}
               disabled={isControlBusy}
               onClick={onClearChat}
               className="h-8 min-w-8 px-2 text-muted-foreground hover:text-foreground"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden @[440px]:inline">清空</span>
+              <span className="hidden @[440px]:inline">
+                {t("header.clearChat.label")}
+              </span>
             </Button>
           ) : null}
 
           <Button
             variant={tts.muted ? "dangerSoft" : "ghost"}
             size="sm"
-            aria-label="语音静音"
+            aria-label={t("header.voice.ariaLabel")}
             aria-pressed={tts.muted}
             title={muteButtonTitle}
             disabled={!tts.enabled || isControlBusy}
@@ -271,7 +303,11 @@ export function SessionHeader({
               <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             <span className="hidden @[440px]:inline">
-              {!tts.enabled ? "无语音" : tts.muted ? "已静音" : "语音"}
+              {!tts.enabled
+                ? t("header.voice.noVoice")
+                : tts.muted
+                  ? t("header.voice.muted")
+                  : t("header.voice.active")}
             </span>
           </Button>
 
@@ -280,11 +316,15 @@ export function SessionHeader({
               <Button
                 variant="secondary"
                 size="sm"
-                aria-label={status === "paused" ? "恢复观战" : "暂停观战"}
+                aria-label={
+                  status === "paused"
+                    ? t("header.pause.resumeAria")
+                    : t("header.pause.pauseAria")
+                }
                 title={
                   status === "paused"
-                    ? "恢复定时主动观察"
-                    : "暂停主动发言（保持抓屏，仍可看图提问）"
+                    ? t("header.pause.resumeTitle")
+                    : t("header.pause.pauseTitle")
                 }
                 disabled={isControlBusy || status === "stopping"}
                 onClick={onPauseOrResume}
@@ -296,32 +336,64 @@ export function SessionHeader({
                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 <span className="hidden @[440px]:inline">
-                  {status === "paused" ? "恢复" : "暂停"}
+                  {status === "paused"
+                    ? t("header.pause.resume")
+                    : t("header.pause.pause")}
                 </span>
               </Button>
 
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label="停止观战"
-                title="停止当前观战会话并释放采集子进程"
+                aria-label={t("header.stop.ariaLabel")}
+                title={t("header.stop.title")}
                 disabled={isControlBusy || status === "stopping"}
                 onClick={onStop}
                 className="h-8 min-w-8 px-2 text-muted-foreground hover:text-destructive"
               >
                 <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden @[440px]:inline">停止</span>
+                <span className="hidden @[440px]:inline">
+                  {t("header.stop.label")}
+                </span>
               </Button>
             </>
+          ) : null}
+
+          {onToggleLanguage ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={
+                isEnglish
+                  ? t("header.language.switchToZhAria")
+                  : t("header.language.switchToEnAria")
+              }
+              title={
+                isEnglish
+                  ? t("header.language.switchToZhTitle")
+                  : t("header.language.switchToEnTitle")
+              }
+              onClick={onToggleLanguage}
+              className="h-8 min-w-8 px-2 font-mono text-[11px]"
+            >
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <span lang={isEnglish ? "zh-CN" : "en"}>
+                {isEnglish ? "中文" : "EN"}
+              </span>
+            </Button>
           ) : null}
 
           {onToggleSettings ? (
             <Button
               variant={isSettingsOpen ? "secondary" : "ghost"}
               size="sm"
-              aria-label="应用设置"
+              aria-label={t("header.settings.ariaLabel")}
               aria-pressed={isSettingsOpen}
-              title={isSettingsOpen ? "关闭设置并返回对话" : "打开应用设置中心"}
+              title={
+                isSettingsOpen
+                  ? t("header.settings.closeTitle")
+                  : t("header.settings.openTitle")
+              }
               onClick={onToggleSettings}
               className="h-8 min-w-8 px-2"
             >
@@ -329,7 +401,9 @@ export function SessionHeader({
                 className={cn("h-3.5 w-3.5", isSettingsOpen && "text-primary")}
                 aria-hidden="true"
               />
-              <span className="hidden @[440px]:inline">设置</span>
+              <span className="hidden @[440px]:inline">
+                {t("header.settings.label")}
+              </span>
             </Button>
           ) : null}
         </div>
@@ -345,7 +419,7 @@ export function SessionHeader({
         </p>
         {tts.enabled && tts.stats?.is_speaking ? (
           <span className="shrink-0 font-mono text-[10px] text-primary">
-            TTS 播报中
+            {t("header.ttsSpeaking")}
           </span>
         ) : null}
       </div>

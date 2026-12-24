@@ -10,7 +10,14 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
 import { MatchStateDrawer } from "./components/MatchStateDrawer";
@@ -22,12 +29,15 @@ import {
 } from "./components/settings/SettingsView";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
-import { useAppSettings } from "./hooks/useAppSettings";
+import { useAppSettings, type UseAppSettingsResult } from "./hooks/useAppSettings";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
   useWatchSession,
   type UseWatchSessionOptions,
+  type WatchSessionActions,
 } from "./hooks/useWatchSession";
+import { I18nProvider, useI18n, type AppLanguage } from "./i18n";
+import type { WatchSessionState } from "./lib/sessionReducer";
 import {
   applyDesktopWindowLayoutMode,
   fetchDesktopBackendStatus,
@@ -46,17 +56,15 @@ export interface AppProps {
   sessionOptions?: UseWatchSessionOptions;
 }
 
-export function App({ sessionOptions }: AppProps) {
-  const sidebarVolumeId = useId();
-  const { state, actions } = useWatchSession(sessionOptions);
-  const appSettings = useAppSettings({
-    connectionState: state.connectionState,
-    sseSettingsSnapshot: state.settingsSnapshot,
-    sseTtsVolume: state.tts.volume,
-    apiBaseUrl: sessionOptions?.apiBaseUrl,
-    fetchImplementation: sessionOptions?.fetchImplementation,
-  });
+interface AppContentProps {
+  state: WatchSessionState;
+  actions: WatchSessionActions;
+  appSettings: UseAppSettingsResult;
+}
 
+function AppContent({ state, actions, appSettings }: AppContentProps) {
+  const { language, setLanguage, t } = useI18n();
+  const sidebarVolumeId = useId();
   const isWideLayout = useMediaQuery("(min-width: 840px)");
   const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
   const [desktopLayoutMode, setDesktopLayoutMode] =
@@ -273,6 +281,23 @@ export function App({ sessionOptions }: AppProps) {
     void handleChangeDesktopLayoutMode(nextMode);
   };
 
+  const handleSwitchAppLanguage = useCallback(
+    async (nextLanguage: AppLanguage): Promise<void> => {
+      setLanguage(nextLanguage);
+      try {
+        await appSettings.saveSettings({ app_language: nextLanguage });
+      } catch {
+        // Keep local UI language active even if backend is offline or stubbed.
+      }
+    },
+    [appSettings, setLanguage],
+  );
+
+  const handleToggleLanguage = useCallback((): void => {
+    const nextLanguage: AppLanguage = language === "en" ? "zh-CN" : "en";
+    void handleSwitchAppLanguage(nextLanguage);
+  }, [handleSwitchAppLanguage, language]);
+
   const handleOpenSettings = (tab?: SettingsTabId): void => {
     if (tab) {
       setSettingsTab(tab);
@@ -356,10 +381,14 @@ export function App({ sessionOptions }: AppProps) {
   )}%`;
 
   const savedValues = appSettings.settings?.values;
+  const localizedActivityPulse = t(
+    state.activityPulseDescriptor.key,
+    state.activityPulseDescriptor.params,
+  );
 
   return (
     <LazyMotion features={domAnimation}>
-      <div className="flex h-full w-full flex-col bg-background text-foreground @container">
+      <div className="flex h-full w-full flex-col overflow-clip bg-background text-foreground @container">
         <SessionHeader
           connectionState={state.connectionState}
           active={state.active}
@@ -368,7 +397,7 @@ export function App({ sessionOptions }: AppProps) {
           targetLabel={state.targetLabel}
           pacingMode={state.pacingMode}
           dryRun={state.dryRun}
-          activityPulse={state.activityPulse}
+          activityPulse={localizedActivityPulse}
           tts={state.tts}
           showTelemetry={showTelemetry}
           isControlBusy={isControlBusy}
@@ -384,6 +413,7 @@ export function App({ sessionOptions }: AppProps) {
           onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
           onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
           onToggleDesktopLayoutMode={handleToggleDesktopLayoutMode}
+          onToggleLanguage={handleToggleLanguage}
           onToggleSettings={handleToggleSettings}
           onClearChat={() => void handleClearChat()}
           onToggleMute={() => void handleToggleMute()}
@@ -409,7 +439,7 @@ export function App({ sessionOptions }: AppProps) {
                 aria-hidden="true"
               />
               <span className="min-w-0 truncate">
-                {backendStatus.detail ?? "正在自动启动本地 Python 后端..."}
+                {backendStatus.detail ?? t("app.backendStartingFallback")}
               </span>
             </m.div>
           ) : null}
@@ -435,8 +465,7 @@ export function App({ sessionOptions }: AppProps) {
                   [backend_supervisor]
                 </span>{" "}
                 <span>
-                  {backendStatus.detail ??
-                    "未能自动启动本地 Python 后端，请检查 uv 与 Python 环境。"}
+                  {backendStatus.detail ?? t("app.backendFailedFallback")}
                 </span>
               </div>
             </m.div>
@@ -459,9 +488,7 @@ export function App({ sessionOptions }: AppProps) {
                   className="h-3.5 w-3.5 shrink-0 text-primary"
                   aria-hidden="true"
                 />
-                <span className="min-w-0">
-                  尚未配置任何模型 API Key，请前往设置中心填写 Gemini / OpenRouter / OpenAI 密钥后开始使用。
-                </span>
+                <span className="min-w-0">{t("app.missingKeyBanner")}</span>
               </div>
               <Button
                 type="button"
@@ -470,7 +497,7 @@ export function App({ sessionOptions }: AppProps) {
                 onClick={() => handleOpenSettings("api_keys")}
                 className="h-7 shrink-0 px-2.5"
               >
-                前往配置 API 密钥
+                {t("app.configureApiKeys")}
               </Button>
             </m.div>
           ) : null}
@@ -501,7 +528,7 @@ export function App({ sessionOptions }: AppProps) {
               </div>
               <button
                 type="button"
-                aria-label="关闭错误提示"
+                aria-label={t("app.dismissError")}
                 onClick={actions.dismissError}
                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-destructive/20 focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
               >
@@ -541,12 +568,13 @@ export function App({ sessionOptions }: AppProps) {
             onSuspendGlobalShortcuts={handleSuspendGlobalShortcuts}
             onCaptureShortcutChange={setIsCapturingShortcut}
             onChangeDesktopLayoutMode={handleChangeDesktopLayoutMode}
+            onChangeAppLanguage={handleSwitchAppLanguage}
           />
         ) : (
           <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
             {isWideLayout ? (
               <aside
-                aria-label="观战工作台"
+                aria-label={t("app.workbenchAriaLabel")}
                 className="flex w-80 shrink-0 flex-col border-r border-border bg-sidebar/55 min-h-0 overflow-hidden"
               >
                 {!state.active ? (
@@ -570,10 +598,12 @@ export function App({ sessionOptions }: AppProps) {
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[11px] text-muted-foreground">
-                          当前观战窗口
+                          {t("app.activeWatchWindow")}
                         </div>
                         <div className="truncate text-sm font-semibold text-foreground">
-                          {state.targetLabel || state.gameSlug || "已连接游戏"}
+                          {state.targetLabel ||
+                            state.gameSlug ||
+                            t("app.connectedGameFallback")}
                         </div>
                       </div>
                       <Badge
@@ -600,7 +630,9 @@ export function App({ sessionOptions }: AppProps) {
                         ) : (
                           <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                        {state.status === "paused" ? "恢复观战" : "暂停自动发言"}
+                        {state.status === "paused"
+                          ? t("app.resumeWatch")
+                          : t("app.pauseAutoTalk")}
                       </Button>
                       <Button
                         type="button"
@@ -611,7 +643,7 @@ export function App({ sessionOptions }: AppProps) {
                         className="h-8 text-muted-foreground hover:text-destructive"
                       >
                         <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        停止
+                        {t("app.stop")}
                       </Button>
                     </div>
                   </div>
@@ -635,7 +667,7 @@ export function App({ sessionOptions }: AppProps) {
                           aria-hidden="true"
                         />
                       )}
-                      快捷语音音量
+                      {t("app.quickVoiceVolume")}
                     </label>
                     <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                       {sidebarVolumePercent}%
@@ -758,6 +790,23 @@ export function App({ sessionOptions }: AppProps) {
         )}
       </div>
     </LazyMotion>
+  );
+}
+
+export function App({ sessionOptions }: AppProps) {
+  const { state, actions } = useWatchSession(sessionOptions);
+  const appSettings = useAppSettings({
+    connectionState: state.connectionState,
+    sseSettingsSnapshot: state.settingsSnapshot,
+    sseTtsVolume: state.tts.volume,
+    apiBaseUrl: sessionOptions?.apiBaseUrl,
+    fetchImplementation: sessionOptions?.fetchImplementation,
+  });
+
+  return (
+    <I18nProvider syncedLanguage={appSettings.settings?.values.app_language ?? null}>
+      <AppContent state={state} actions={actions} appSettings={appSettings} />
+    </I18nProvider>
   );
 }
 

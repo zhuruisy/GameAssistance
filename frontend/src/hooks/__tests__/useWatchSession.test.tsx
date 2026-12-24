@@ -325,7 +325,9 @@ describe("useWatchSession", () => {
       });
     });
     expect(result.current.state.active).toBe(false);
-    expect(result.current.state.activityPulse).toBe("游戏窗口已关闭，观战已自动结束");
+    expect(result.current.state.activityPulse).toBe(
+      "Game window closed — watch ended automatically",
+    );
 
     act(() => {
       firstSource.emitNamedEvent({

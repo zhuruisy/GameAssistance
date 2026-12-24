@@ -9,7 +9,8 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
+import { useI18n } from "../../i18n";
 import type {
   ApiKeyProvider,
   AppSettingsViewPayload,
@@ -31,35 +32,6 @@ interface ProviderCardSpec {
   readonly keyPortalHint: string;
 }
 
-const PROVIDER_CARDS: readonly ProviderCardSpec[] = [
-  {
-    provider: "gemini",
-    fieldName: "gemini_api_key",
-    title: "Google Gemini",
-    description:
-      "主力视觉理解、Decision 2 路由与内置 Google 联网搜索（推荐必配）。",
-    placeholder: "粘贴 Google AI Studio API Key（AIza...）",
-    keyPortalHint: "aistudio.google.com/apikey",
-  },
-  {
-    provider: "openrouter",
-    fieldName: "openrouter_api_key",
-    title: "OpenRouter",
-    description:
-      "驱动实时语音播报（Seed-TTS 3.0）及 Qwen / DeepSeek 等开源视觉模型混搭。",
-    placeholder: "粘贴 OpenRouter API Key（sk-or-v1-...）",
-    keyPortalHint: "openrouter.ai/keys",
-  },
-  {
-    provider: "openai",
-    fieldName: "openai_api_key",
-    title: "OpenAI",
-    description: "可选备用视觉与外层 Agent 模型引擎（Responses API，store=False）。",
-    placeholder: "粘贴 OpenAI API Key（sk-...）",
-    keyPortalHint: "platform.openai.com/api-keys",
-  },
-];
-
 export interface ApiKeysSectionProps {
   settings: AppSettingsViewPayload;
   isSaving: boolean;
@@ -77,7 +49,39 @@ export function ApiKeysSection({
   onSaveSettings,
   onTestApiKey,
 }: ApiKeysSectionProps) {
+  const { t } = useI18n();
   const idPrefix = useId();
+
+  const providerCards = useMemo<readonly ProviderCardSpec[]>(
+    () => [
+      {
+        provider: "gemini",
+        fieldName: "gemini_api_key",
+        title: "Google Gemini",
+        description: t("settings.apiKeys.geminiDesc"),
+        placeholder: t("settings.apiKeys.geminiPlaceholder"),
+        keyPortalHint: "aistudio.google.com/apikey",
+      },
+      {
+        provider: "openrouter",
+        fieldName: "openrouter_api_key",
+        title: "OpenRouter",
+        description: t("settings.apiKeys.openrouterDesc"),
+        placeholder: t("settings.apiKeys.openrouterPlaceholder"),
+        keyPortalHint: "openrouter.ai/keys",
+      },
+      {
+        provider: "openai",
+        fieldName: "openai_api_key",
+        title: "OpenAI",
+        description: t("settings.apiKeys.openaiDesc"),
+        placeholder: t("settings.apiKeys.openaiPlaceholder"),
+        keyPortalHint: "platform.openai.com/api-keys",
+      },
+    ],
+    [t],
+  );
+
   const [draftKeys, setDraftKeys] = useState<Record<SecretFieldName, string>>({
     gemini_api_key: "",
     openrouter_api_key: "",
@@ -111,7 +115,7 @@ export function ApiKeysSection({
         ...previous,
         [card.provider]: {
           kind: "error",
-          text: "请先粘贴新的 API Key 再保存。",
+          text: t("settings.apiKeys.errorEmpty"),
         },
       }));
       return;
@@ -132,8 +136,8 @@ export function ApiKeysSection({
         [card.provider]: {
           kind: "success",
           text: settings.dpapi_supported
-            ? "已使用 Windows DPAPI 加密保存，立即生效。"
-            : "已保存至本地应用配置，立即生效。",
+            ? t("settings.apiKeys.savedDpapi")
+            : t("settings.apiKeys.savedPlain"),
         },
       }));
     } catch (error) {
@@ -144,7 +148,7 @@ export function ApiKeysSection({
           text:
             error instanceof Error && error.message
               ? error.message
-              : "保存密钥失败，请稍后重试。",
+              : t("settings.apiKeys.saveFailed"),
         },
       }));
     } finally {
@@ -166,8 +170,8 @@ export function ApiKeysSection({
         [card.provider]: {
           kind: "success",
           text: settings.api_keys[card.fieldName].has_env_fallback
-            ? "已清除应用内保存的密钥，现已回退使用 .env / 环境变量。"
-            : "已清除应用内保存的密钥。",
+            ? t("settings.apiKeys.clearedFallback")
+            : t("settings.apiKeys.cleared"),
         },
       }));
     } catch (error) {
@@ -178,7 +182,7 @@ export function ApiKeysSection({
           text:
             error instanceof Error && error.message
               ? error.message
-              : "清除密钥失败。",
+              : t("settings.apiKeys.clearFailed"),
         },
       }));
     } finally {
@@ -206,7 +210,7 @@ export function ApiKeysSection({
           detail:
             error instanceof Error && error.message
               ? error.message
-              : "测试连接失败，请检查本地后端服务。",
+              : t("settings.apiKeys.testFailed"),
         },
       }));
     } finally {
@@ -217,17 +221,17 @@ export function ApiKeysSection({
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-base font-semibold text-foreground">API 密钥</h2>
+        <h2 className="text-base font-semibold text-foreground">
+          {t("settings.apiKeys.title")}
+        </h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          填写的密钥仅保存在本机用户目录，绝不会随代码提交，后端也永远不会向界面回传明文。
-          {settings.dpapi_supported
-            ? " Windows 下自动使用系统 DPAPI（当前登录账号）加密落盘。"
-            : ""}
+          {t("settings.apiKeys.subtitle")}
+          {settings.dpapi_supported ? t("settings.apiKeys.dpapiNote") : ""}
         </p>
       </div>
 
       <div className="space-y-3">
-        {PROVIDER_CARDS.map((card) => {
+        {providerCards.map((card) => {
           const status = settings.api_keys[card.fieldName];
           const inputId = `${idPrefix}-${card.fieldName}`;
           const helpId = `${inputId}-help`;
@@ -240,7 +244,7 @@ export function ApiKeysSection({
 
           let statusBadge = (
             <Badge variant="warning" className="font-mono">
-              未配置
+              {t("settings.apiKeys.badgeMissing")}
             </Badge>
           );
           if (status.source === "user_settings") {
@@ -248,14 +252,14 @@ export function ApiKeysSection({
               <Badge variant="success" className="gap-1 font-mono">
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 {status.storage_protection === "dpapi"
-                  ? "已加密保存 (DPAPI)"
-                  : "已保存"}
+                  ? t("settings.apiKeys.badgeDpapi")
+                  : t("settings.apiKeys.badgeSaved")}
               </Badge>
             );
           } else if (status.source === "env") {
             statusBadge = (
               <Badge variant="muted" className="font-mono">
-                来自 .env / 环境变量
+                {t("settings.apiKeys.badgeEnv")}
               </Badge>
             );
           }
@@ -301,7 +305,9 @@ export function ApiKeysSection({
                   htmlFor={inputId}
                   className="block text-xs font-medium text-foreground"
                 >
-                  {status.configured ? "更新密钥（留空保持当前配置）" : "填写 API Key"}
+                  {status.configured
+                    ? t("settings.apiKeys.updateLabel")
+                    : t("settings.apiKeys.enterLabel")}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -334,7 +340,15 @@ export function ApiKeysSection({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-label={isVisible ? `隐藏 ${card.title} 密钥` : `显示 ${card.title} 密钥`}
+                    aria-label={
+                      isVisible
+                        ? t("settings.apiKeys.hideKeyAria", {
+                            provider: card.title,
+                          })
+                        : t("settings.apiKeys.showKeyAria", {
+                            provider: card.title,
+                          })
+                    }
                     aria-pressed={isVisible}
                     onClick={() =>
                       setVisibleKeys((previous) => ({
@@ -361,9 +375,12 @@ export function ApiKeysSection({
                   disabled={isCardBusy || !draftValue.trim()}
                 >
                   {busyProvider === card.provider ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
                   ) : null}
-                  保存密钥
+                  {t("settings.apiKeys.save")}
                 </Button>
 
                 <Button
@@ -376,11 +393,14 @@ export function ApiKeysSection({
                   onClick={() => void handleTestProviderKey(card)}
                 >
                   {isCardTesting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  测试连接
+                  {t("settings.apiKeys.test")}
                 </Button>
 
                 {status.source === "user_settings" ? (
@@ -393,7 +413,7 @@ export function ApiKeysSection({
                     className="text-muted-foreground hover:text-destructive"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    清除已保存
+                    {t("settings.apiKeys.clearSaved")}
                   </Button>
                 ) : null}
               </div>
@@ -421,9 +441,15 @@ export function ApiKeysSection({
                   }
                 >
                   {testResult.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   ) : (
-                    <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <XCircle
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   )}
                   <span className="min-w-0 flex-1 break-words">
                     {testResult.detail}
@@ -439,7 +465,10 @@ export function ApiKeysSection({
       </div>
 
       <div className="rounded-md border border-border/70 bg-sidebar/70 px-3 py-2 text-[11px] text-muted-foreground">
-        本地配置文件路径：<span className="font-mono break-all text-foreground/85">{settings.settings_path}</span>
+        {t("settings.apiKeys.configPathLabel")}{" "}
+        <span className="font-mono break-all text-foreground/85">
+          {settings.settings_path}
+        </span>
       </div>
     </div>
   );

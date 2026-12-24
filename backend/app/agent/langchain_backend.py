@@ -44,6 +44,7 @@ OPENROUTER_API_BASE_URL = "https://openrouter.ai/api/v1"
 _MAX_SUMMARY_CHARS = 160
 _TOOL_FAILURE_PREFIX = "[工具执行失败] "
 _RECURSION_LIMIT_NOTICE = "（工具连续调用次数已达上限，请把问题拆分得更具体一些再试。）"
+_RECURSION_LIMIT_NOTICE_EN = "(Tool call limit reached for this turn. Try breaking the question into a smaller step.)"
 
 
 def _is_openrouter_slug(model_name: str) -> bool:
@@ -592,8 +593,13 @@ class LangChainAgentBackend:
             if not visible_chunks:
                 if first_token_seconds is None:
                     first_token_seconds = time.perf_counter() - started_monotonic
-                visible_chunks.append(_RECURSION_LIMIT_NOTICE)
-                yield TextDelta(text=_RECURSION_LIMIT_NOTICE)
+                notice = (
+                    _RECURSION_LIMIT_NOTICE_EN
+                    if request.reply_language == "en"
+                    else _RECURSION_LIMIT_NOTICE
+                )
+                visible_chunks.append(notice)
+                yield TextDelta(text=notice)
         except asyncio.CancelledError:
             raise
         except EngineError:

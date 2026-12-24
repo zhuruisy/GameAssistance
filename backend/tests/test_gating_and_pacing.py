@@ -831,7 +831,7 @@ class TestWatchSessionStep9cEndToEnd(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(dual_request.images), 2)
             self.assertEqual(dual_request.images[0], prior_jpeg)
             self.assertEqual(dual_request.mime_type, "image/jpeg")
-            self.assertIn("5.2 秒前的参考旧帧", dual_request.text)
+            self.assertIn("5.2s ago", dual_request.text)
             self.assertEqual(session_dual.snapshot().video_escalations, 1)
 
             # Case B: MP4 mode attaches [mp4_bytes] with video/mp4 MIME type.
@@ -867,7 +867,7 @@ class TestWatchSessionStep9cEndToEnd(unittest.IsolatedAsyncioTestCase):
             mp4_request = engine_mp4.stream_requests[0]
             self.assertEqual(mp4_request.images, [fake_mp4])
             self.assertEqual(mp4_request.mime_type, "video/mp4")
-            self.assertIn("5.5 秒的连续短视频", mp4_request.text)
+            self.assertIn("5.5-second gameplay clip", mp4_request.text)
             self.assertEqual(session_mp4.snapshot().video_escalations, 1)
 
             # Case C: CaptureError during escalation degrades silently to single JPEG.

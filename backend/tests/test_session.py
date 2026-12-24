@@ -29,6 +29,7 @@ from app.session import (
     FAST_REPLY_MAX_OUTPUT_TOKENS,
     STATE_UPDATE_MAX_OUTPUT_TOKENS,
     TACTICAL_ADVICE_SYSTEM_PROMPT,
+    TACTICAL_ADVICE_SYSTEM_PROMPT_EN,
     UNIVERSAL_DECISION_QUESTIONS,
     USER_ASK_SYSTEM_PROMPT,
     DecisionCapable,
@@ -1916,7 +1917,7 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
             request = engine.stream_requests[0]
             self.assertEqual(request.tier, "medium")
             self.assertIsNone(request.max_output_tokens)
-            self.assertIn(TACTICAL_ADVICE_SYSTEM_PROMPT, request.instructions)
+            self.assertIn(TACTICAL_ADVICE_SYSTEM_PROMPT_EN, request.instructions)
 
             started_events = [
                 event for event in collected if isinstance(event, ReplyStartedEvent)

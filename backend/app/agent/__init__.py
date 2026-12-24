@@ -36,7 +36,9 @@ _WIKI_EXPORTS = frozenset(
     {
         "GAME_WIKI_JSON_SCHEMA",
         "GAME_WIKI_SYSTEM_PROMPT",
+        "GAME_WIKI_SYSTEM_PROMPT_EN",
         "GROUNDED_SEARCH_SYSTEM_PROMPT",
+        "GROUNDED_SEARCH_SYSTEM_PROMPT_EN",
         "GroundedSearchResult",
         "GroundedWebSearcher",
         "build_game_wiki_files",
@@ -51,9 +53,11 @@ _TOOLS_EXPORTS = frozenset(
         "GetWatchStatusAndStateInput",
         "InspectLiveGameMediaInput",
         "OUTER_AGENT_SYSTEM_PROMPT",
+        "OUTER_AGENT_SYSTEM_PROMPT_EN",
         "ReadGameKnowledgeInput",
         "WebSearchGameInfoInput",
         "build_agent_tools",
+        "get_outer_agent_system_prompt",
         "summarize_latest_session_log",
     }
 )

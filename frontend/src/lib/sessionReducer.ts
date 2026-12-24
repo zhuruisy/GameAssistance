@@ -1,3 +1,8 @@
+import {
+  translateMessage,
+  type TranslationKey,
+  type TranslationParams,
+} from "../i18n";
 import type {
   AppSettingsViewPayload,
   AskMode,
@@ -66,6 +71,11 @@ export interface SessionErrorNotice {
   eventId: number | null;
 }
 
+export interface ActivityPulseDescriptor {
+  readonly key: TranslationKey;
+  readonly params?: TranslationParams;
+}
+
 export interface WatchSessionState {
   connectionState: ConnectionState;
   reconnectAttempt: number;
@@ -95,6 +105,7 @@ export interface WatchSessionState {
   isReplyStreaming: boolean;
   activeReplyId: number | null;
   activityPulse: string;
+  activityPulseDescriptor: ActivityPulseDescriptor;
   lastError: SessionErrorNotice | null;
   settingsSnapshot: AppSettingsViewPayload | null;
 }
@@ -157,6 +168,19 @@ export const DEFAULT_VOICE_STATUS: VoiceStatusPayload = {
   error_message: null,
 };
 
+function makePulse(
+  key: TranslationKey,
+  params?: TranslationParams,
+): { activityPulse: string; activityPulseDescriptor: ActivityPulseDescriptor } {
+  const activityPulseDescriptor: ActivityPulseDescriptor = params
+    ? { key, params }
+    : { key };
+  return {
+    activityPulse: translateMessage("en", key, params),
+    activityPulseDescriptor,
+  };
+}
+
 export function createInitialWatchSessionState(): WatchSessionState {
   return {
     connectionState: "connecting",
@@ -186,7 +210,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     chatMessages: [],
     isReplyStreaming: false,
     activeReplyId: null,
-    activityPulse: "正在连接本地服务...",
+    ...makePulse("pulse.connecting"),
     lastError: null,
     settingsSnapshot: null,
   };
@@ -306,100 +330,112 @@ function upsertToolActivity(
   return updated;
 }
 
-function describeToolActivityPulse(payload: ToolActivityEventPayload): string {
+function describeToolActivityPulse(
+  payload: ToolActivityEventPayload,
+): ActivityPulseDescriptor {
   if (payload.status === "started") {
-    return `正在调用工具：${payload.tool_name}...`;
+    return { key: "pulse.toolStarted", params: { tool: payload.tool_name } };
   }
   if (payload.status === "failed") {
-    return `工具调用失败：${payload.tool_name}`;
+    return { key: "pulse.toolFailed", params: { tool: payload.tool_name } };
   }
-  return `工具已完成：${payload.tool_name}`;
+  return { key: "pulse.toolCompleted", params: { tool: payload.tool_name } };
 }
 
-function describeSnapshotActivityPulse(payload: ControllerSnapshotPayload): string {
+function describeSnapshotActivityPulse(
+  payload: ControllerSnapshotPayload,
+): ActivityPulseDescriptor {
   if (!payload.active) {
-    return payload.status === "stopped" ? "观战已结束" : "尚未连接游戏窗口";
+    return {
+      key: payload.status === "stopped" ? "pulse.watchEnded" : "pulse.noWindow",
+    };
   }
   if (payload.status === "paused") {
-    return "已暂停自动观战（仍可看图提问）";
+    return { key: "pulse.paused" };
   }
   if (payload.status === "stopping") {
-    return "正在结束观战...";
+    return { key: "pulse.stopping" };
   }
   const latestFrame = payload.session?.last_frame_sequence;
   if (latestFrame !== null && latestFrame !== undefined) {
-    return `监听中 (#${latestFrame})`;
+    return { key: "pulse.watchingFrame", params: { frame: latestFrame } };
   }
-  return "已连接，等待游戏画面...";
+  return { key: "pulse.waitingFrames" };
 }
 
 function describeStatusActivityPulse(
   status: SessionStatus,
   reason: string,
-): string {
+): ActivityPulseDescriptor {
   if (reason === "window_closed") {
-    return "游戏窗口已关闭，观战已自动结束";
+    return { key: "pulse.windowClosed" };
   }
   if (reason === "capture_stopped") {
-    return "采集进程已停止，观战已结束";
+    return { key: "pulse.captureStopped" };
   }
   if (reason === "user_pause") {
-    return "已暂停自动观战（仍可看图提问）";
+    return { key: "pulse.paused" };
   }
   if (reason === "user_resume") {
-    return "已恢复实时观战";
+    return { key: "pulse.resumed" };
   }
   if (reason === "user_stop") {
-    return "观战已手动停止";
+    return { key: "pulse.userStopped" };
   }
   if (reason === "server_shutdown") {
-    return "后端服务已关闭";
+    return { key: "pulse.serverShutdown" };
   }
   if (status === "running") {
-    return reason === "started" ? "已连接，等待游戏画面..." : "实时观战中...";
+    return {
+      key: reason === "started" ? "pulse.waitingFrames" : "pulse.watchingLive",
+    };
   }
   if (status === "paused") {
-    return "已暂停自动观战（仍可看图提问）";
+    return { key: "pulse.paused" };
   }
   if (status === "stopping") {
-    return "正在结束观战...";
+    return { key: "pulse.stopping" };
   }
   if (status === "stopped") {
-    return "观战已结束";
+    return { key: "pulse.watchEnded" };
   }
-  return "尚未连接游戏窗口";
+  return { key: "pulse.noWindow" };
 }
 
 function describeTickSkippedPulse(
   reason: string,
   frameSequence: number | null,
-): string {
+): ActivityPulseDescriptor {
   if (reason === "low_motion") {
     return frameSequence !== null
-      ? `画面静止 (L0 跳过 #${frameSequence})`
-      : "画面静止 (L0 跳过)";
+      ? { key: "pulse.lowMotionFrame", params: { frame: frameSequence } }
+      : { key: "pulse.lowMotion" };
   }
   if (reason === "same_frame") {
-    return frameSequence !== null ? `无新帧 (#${frameSequence})` : "无新帧";
+    return frameSequence !== null
+      ? { key: "pulse.sameFrameNum", params: { frame: frameSequence } }
+      : { key: "pulse.sameFrame" };
   }
   if (reason === "no_frame" || reason === "no_frame_yet") {
-    return "等待游戏画面...";
+    return { key: "pulse.waitingScreen" };
   }
-  return `已跳过本拍 (${reason})`;
+  return { key: "pulse.tickSkipped", params: { reason } };
 }
 
-function describeDecisionPulse(payload: DecisionEventPayload): string {
-  const frameTag = `#${payload.frame_sequence}`;
+function describeDecisionPulse(
+  payload: DecisionEventPayload,
+): ActivityPulseDescriptor {
+  const frame = payload.frame_sequence;
   if (payload.effective_route === "none_silent") {
-    return `监听中 · 本拍保持安静 (${frameTag})`;
+    return { key: "pulse.decisionSilent", params: { frame } };
   }
   if (payload.effective_route === "fast_companion") {
-    return `准备发言 (${frameTag})...`;
+    return { key: "pulse.decisionFast", params: { frame } };
   }
   if (payload.effective_route === "tactical_advice") {
-    return `准备给战术建议 (${frameTag})...`;
+    return { key: "pulse.decisionTactical", params: { frame } };
   }
-  return `教练分析局势中 (${frameTag})...`;
+  return { key: "pulse.decisionStrong", params: { frame } };
 }
 
 function upsertMessage(
@@ -496,7 +532,10 @@ function applySnapshotPayload(
     chatMessages: nextMessages,
     isReplyStreaming: streamingReplyId !== null,
     activeReplyId: streamingReplyId,
-    activityPulse: describeSnapshotActivityPulse(payload),
+    ...makePulse(
+      describeSnapshotActivityPulse(payload).key,
+      describeSnapshotActivityPulse(payload).params,
+    ),
     lastError: sessionChanged ? null : state.lastError,
   };
 }
@@ -507,20 +546,23 @@ export function watchSessionReducer(
 ): WatchSessionState {
   if (action.type === "connection_state") {
     const nextAttempt = action.reconnectAttempt ?? state.reconnectAttempt;
-    let nextPulse = state.activityPulse;
+    let nextDescriptor = state.activityPulseDescriptor;
     if (action.connectionState === "reconnecting") {
-      nextPulse = `连接已断开，正在重连 (第 ${Math.max(1, nextAttempt)} 次)...`;
+      nextDescriptor = {
+        key: "pulse.reconnecting",
+        params: { attempt: Math.max(1, nextAttempt) },
+      };
     } else if (
       action.connectionState === "connecting" &&
       !state.hasReceivedSnapshot
     ) {
-      nextPulse = "正在连接本地服务...";
+      nextDescriptor = { key: "pulse.connecting" };
     }
     return {
       ...state,
       connectionState: action.connectionState,
       reconnectAttempt: nextAttempt,
-      activityPulse: nextPulse,
+      ...makePulse(nextDescriptor.key, nextDescriptor.params),
     };
   }
 
@@ -532,12 +574,15 @@ export function watchSessionReducer(
   }
 
   if (action.type === "clear_chat") {
+    const nextDescriptor: ActivityPulseDescriptor = state.active
+      ? state.activityPulseDescriptor
+      : { key: "pulse.chatCleared" };
     return {
       ...state,
       chatMessages: [],
       isReplyStreaming: false,
       activeReplyId: null,
-      activityPulse: state.active ? state.activityPulse : "对话已清空",
+      ...makePulse(nextDescriptor.key, nextDescriptor.params),
     };
   }
 
@@ -588,12 +633,13 @@ export function watchSessionReducer(
         (status === "stopped" || status === "idle" || isFreshSessionStart) &&
         !keepAgentStream;
 
+      const statusPulse = describeStatusActivityPulse(status, reason);
       return {
         ...state,
         lastEventId: nextEventId,
         active: isActiveStatus,
         status,
-        activityPulse: describeStatusActivityPulse(status, reason),
+        ...makePulse(statusPulse.key, statusPulse.params),
         chatMessages: state.chatMessages,
         matchState: isFreshSessionStart ? null : state.matchState,
         notesMarkdown: isFreshSessionStart ? "" : state.notesMarkdown,
@@ -612,23 +658,25 @@ export function watchSessionReducer(
 
     case "tick_skipped": {
       const { reason, frame_sequence } = envelope.payload;
+      const skippedPulse = describeTickSkippedPulse(reason, frame_sequence);
       return {
         ...state,
         lastEventId: nextEventId,
         lastFrameSequence:
           frame_sequence !== null ? frame_sequence : state.lastFrameSequence,
-        activityPulse: describeTickSkippedPulse(reason, frame_sequence),
+        ...makePulse(skippedPulse.key, skippedPulse.params),
       };
     }
 
     case "decision": {
       const payload = envelope.payload;
+      const decisionPulse = describeDecisionPulse(payload);
       return {
         ...state,
         lastEventId: nextEventId,
         lastDecision: payload,
         lastFrameSequence: payload.frame_sequence,
-        activityPulse: describeDecisionPulse(payload),
+        ...makePulse(decisionPulse.key, decisionPulse.params),
       };
     }
 
@@ -645,12 +693,12 @@ export function watchSessionReducer(
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
-      const nextPulse =
+      const userAskPulseKey: TranslationKey =
         payload.tier === "agent"
           ? state.active
-            ? "Agent 正在结合画面思考..."
-            : "助手正在思考..."
-          : "正在看图思考你的问题...";
+            ? "pulse.userAskAgentActive"
+            : "pulse.userAskAgentIdle"
+          : "pulse.userAskScreen";
       return {
         ...state,
         lastEventId: nextEventId,
@@ -659,7 +707,7 @@ export function watchSessionReducer(
             ? payload.frame_sequence
             : state.lastFrameSequence,
         chatMessages: upsertMessage(state.chatMessages, userMessage),
-        activityPulse: nextPulse,
+        ...makePulse(userAskPulseKey),
       };
     }
 
@@ -691,11 +739,12 @@ export function watchSessionReducer(
           };
         }
       }
+      const toolPulse = describeToolActivityPulse(payload);
       return {
         ...state,
         lastEventId: nextEventId,
         chatMessages: nextMessages,
-        activityPulse: describeToolActivityPulse(payload),
+        ...makePulse(toolPulse.key, toolPulse.params),
       };
     }
 
@@ -730,15 +779,15 @@ export function watchSessionReducer(
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
-      let nextPulse = "陪玩正在发言...";
+      let replyStartKey: TranslationKey = "pulse.replyCompanion";
       if (payload.origin === "agent_chat") {
-        nextPulse = "助手正在回复...";
+        replyStartKey = "pulse.replyAgent";
       } else if (payload.origin === "user_ask") {
-        nextPulse = "正在回答你的问题...";
+        replyStartKey = "pulse.replyUserAsk";
       } else if (payload.route === "strong_advice") {
-        nextPulse = "教练正在发言...";
+        replyStartKey = "pulse.replyCoach";
       } else if (payload.route === "tactical_advice") {
-        nextPulse = "正在给局内建议...";
+        replyStartKey = "pulse.replyTactical";
       }
       return {
         ...state,
@@ -750,7 +799,7 @@ export function watchSessionReducer(
         chatMessages: upsertMessage(state.chatMessages, assistantMessage),
         isReplyStreaming: true,
         activeReplyId: payload.reply_id,
-        activityPulse: nextPulse,
+        ...makePulse(replyStartKey),
       };
     }
 
@@ -821,16 +870,25 @@ export function watchSessionReducer(
       };
       const nextMessages = upsertMessage(state.chatMessages, completedItem);
       const remainingStreamingId = findStreamingReplyId(nextMessages);
-      let nextPulse: string;
+      let completedPulse: ActivityPulseDescriptor;
       if (payload.origin === "agent_chat") {
-        nextPulse =
+        completedPulse =
           state.active && payload.frame_sequence > 0
-            ? `助手已回复 (#${payload.frame_sequence})`
-            : "助手已回复";
+            ? {
+                key: "pulse.replyAgentDoneFrame",
+                params: { frame: payload.frame_sequence },
+              }
+            : { key: "pulse.replyAgentDone" };
       } else if (payload.origin === "user_ask") {
-        nextPulse = `已回答提问 (#${payload.frame_sequence})`;
+        completedPulse = {
+          key: "pulse.replyAskDone",
+          params: { frame: payload.frame_sequence },
+        };
       } else {
-        nextPulse = `监听中 (#${payload.frame_sequence})`;
+        completedPulse = {
+          key: "pulse.watchingFrame",
+          params: { frame: payload.frame_sequence },
+        };
       }
       return {
         ...state,
@@ -842,7 +900,7 @@ export function watchSessionReducer(
         chatMessages: nextMessages,
         isReplyStreaming: remainingStreamingId !== null,
         activeReplyId: remainingStreamingId,
-        activityPulse: nextPulse,
+        ...makePulse(completedPulse.key, completedPulse.params),
       };
     }
 
@@ -871,7 +929,7 @@ export function watchSessionReducer(
         chatMessages: nextMessages,
         isReplyStreaming: remainingStreamingId !== null,
         activeReplyId: remainingStreamingId,
-        activityPulse: "已打断当前发言",
+        ...makePulse("pulse.replyCancelled"),
       };
     }
 
@@ -915,7 +973,7 @@ export function watchSessionReducer(
           payload.frame_sequence > 0
             ? payload.frame_sequence
             : state.lastFrameSequence,
-        activityPulse: `已刷新局势记忆 (#${payload.frame_sequence})`,
+        ...makePulse("pulse.stateUpdated", { frame: payload.frame_sequence }),
       };
     }
 
@@ -928,19 +986,22 @@ export function watchSessionReducer(
 
     case "voice_status": {
       const payload = envelope.payload;
-      let nextPulse = state.activityPulse;
+      let nextDescriptor = state.activityPulseDescriptor;
       if (payload.state === "recording") {
-        nextPulse = "正在聆听语音提问...";
+        nextDescriptor = { key: "pulse.voiceRecording" };
       } else if (payload.state === "transcribing") {
-        nextPulse = "正在转写语音...";
+        nextDescriptor = { key: "pulse.voiceTranscribing" };
       } else if (payload.state === "error" && payload.error_message) {
-        nextPulse = `语音提示：${payload.error_message}`;
+        nextDescriptor = {
+          key: "pulse.voiceError",
+          params: { message: payload.error_message },
+        };
       }
       return {
         ...state,
         lastEventId: nextEventId,
         voice: payload,
-        activityPulse: nextPulse,
+        ...makePulse(nextDescriptor.key, nextDescriptor.params),
       };
     }
 
@@ -953,6 +1014,9 @@ export function watchSessionReducer(
 
     case "session_error": {
       const payload = envelope.payload;
+      const nextDescriptor: ActivityPulseDescriptor = payload.recoverable
+        ? state.activityPulseDescriptor
+        : { key: "pulse.fatalError", params: { message: payload.message } };
       return {
         ...state,
         lastEventId: nextEventId,
@@ -963,9 +1027,7 @@ export function watchSessionReducer(
           timestampIso: envelope.timestamp_iso,
           eventId: envelope.event_id,
         },
-        activityPulse: payload.recoverable
-          ? state.activityPulse
-          : `错误：${payload.message}`,
+        ...makePulse(nextDescriptor.key, nextDescriptor.params),
       };
     }
 

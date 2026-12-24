@@ -281,7 +281,7 @@ describe("watchSessionReducer", () => {
       },
     });
     expect(state.chatMessages).toHaveLength(0);
-    expect(state.activityPulse).toContain("画面静止");
+    expect(state.activityPulse).toContain("Scene still");
     expect(state.lastFrameSequence).toBe(12);
 
     state = watchSessionReducer(state, {
@@ -299,7 +299,7 @@ describe("watchSessionReducer", () => {
     });
     expect(state.chatMessages).toHaveLength(0);
     expect(state.lastFrameSequence).toBe(18);
-    expect(state.activityPulse).toBe("监听中 · 本拍保持安静 (#18)");
+    expect(state.activityPulse).toBe("Watching · staying quiet (#18)");
     expect(state.lastDecision?.outcome.gameplay_active).toBe(true);
   });
 
@@ -546,7 +546,7 @@ describe("watchSessionReducer", () => {
     });
     expect(state.active).toBe(false);
     expect(state.status).toBe("stopped");
-    expect(state.activityPulse).toBe("游戏窗口已关闭，观战已自动结束");
+    expect(state.activityPulse).toBe("Game window closed — watch ended automatically");
     expect(state.chatMessages).toHaveLength(1);
 
     // Session #2 starts on the same persistent stream -> match state resets, chat history persists.
@@ -873,7 +873,7 @@ describe("watchSessionReducer", () => {
       },
     });
     expect(state.voice.state).toBe("recording");
-    expect(state.activityPulse).toContain("正在聆听");
+    expect(state.activityPulse).toContain("Listening");
 
     state = watchSessionReducer(state, {
       type: "sse_event",
@@ -897,7 +897,7 @@ describe("watchSessionReducer", () => {
       },
     });
     expect(state.voice.state).toBe("transcribing");
-    expect(state.activityPulse).toContain("转写");
+    expect(state.activityPulse).toContain("Transcribing");
 
     state = watchSessionReducer(state, {
       type: "sse_event",

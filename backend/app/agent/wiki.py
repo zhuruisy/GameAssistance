@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.base import redact_configured_secrets
-from app.config import Settings
+from app.config import AppLanguage, Settings
 from app.engines.base import (
     Engine,
     EngineError,
@@ -28,6 +28,7 @@ from app.state import (
     GAMES_DIR,
     PacingMode,
     atomic_write_text,
+    default_state_template_markdown,
     infer_default_pacing,
     slugify_game_name,
 )
@@ -40,6 +41,12 @@ GROUNDED_SEARCH_SYSTEM_PROMPT = (
     "你是游戏资料实时检索助手。请利用 Google 搜索查证用户询问的游戏机制、最新补丁、装备/卡牌/英雄改动"
     "或常见玩法要点，输出简洁、准确、重点突出的中文摘要（300–600 字以内），"
     "明确标注版本号或时间背景，不编造未查证的数据。"
+)
+
+GROUNDED_SEARCH_SYSTEM_PROMPT_EN = (
+    "You are a live game knowledge researcher. Use Google Search to verify game mechanics, recent patches, "
+    "item/card/hero changes, or gameplay tips, and output a crisp, accurate, high-signal English summary "
+    "(roughly 150–350 words). Note patch numbers or dates clearly and never invent unverified stats."
 )
 
 GAME_WIKI_JSON_SCHEMA: dict[str, Any] = {
@@ -70,6 +77,21 @@ GAME_WIKI_SYSTEM_PROMPT = (
     "只输出合法 JSON 对象，不要输出额外说明。"
 )
 
+GAME_WIKI_SYSTEM_PROMPT_EN = (
+    "You are a game knowledge architect for a desktop game companion. Combine the live search notes and your own knowledge "
+    "to generate three fields for the specified game as a strict JSON object:\n"
+    "1. `pacing`: choose one of `\"fast\"` (fast-paced MOBA/FPS/action like Dota 2, CS2, LoL), "
+    "`\"balanced\"` (mid-tempo RPG/survival/hybrid action), or `\"strategy\"` (slower card/roguelike/turn-based like The Bazaar, Slay the Spire).\n"
+    "2. `wiki_markdown`: a concise, practical English game reference guide (roughly 400–1100 words, Markdown) covering:\n"
+    "   - Core rules & win conditions\n"
+    "   - Screen & HUD layout guide (telling allies vs enemies apart, key resource bars, important status icons)\n"
+    "   - Current patch tempo highlights and common mistakes\n"
+    "3. `state_template_markdown`: 3 to 5 bullet lines (`- **Title**: guidance`) for low-frequency durable match notes "
+    "(character/side/core completed build/turning points). **Strictly forbid** volatile per-second numbers "
+    "(match clock, live gold, exact HP/mana, CS, or FPS/Ping).\n"
+    "Return a valid JSON object only with no extra text."
+)
+
 
 @dataclass(frozen=True)
 class GroundedSearchResult:
@@ -81,12 +103,17 @@ class GroundedSearchResult:
     model: str = ""
     available: bool = True
 
-    def render_for_tool(self) -> str:
+    def render_for_tool(self, *, language: AppLanguage = "zh-CN") -> str:
         """Render the search summary and verifiable citations as tool output text."""
-        lines: list[str] = [self.summary_markdown.strip() or "未检索到相关内容。"]
+        empty_fallback = (
+            "No matching results found."
+            if language == "en"
+            else "未检索到相关内容。"
+        )
+        lines: list[str] = [self.summary_markdown.strip() or empty_fallback]
         if self.sources:
             lines.append("")
-            lines.append("参考来源：")
+            lines.append("Sources:" if language == "en" else "参考来源：")
             for title, url in self.sources:
                 label = title.strip() or url
                 lines.append(f"- [{label}]({url})")
@@ -150,13 +177,23 @@ class GroundedWebSearcher:
         self._owns_client = True
         return self._genai_client
 
-    async def search(self, query: str) -> GroundedSearchResult:
+    async def search(
+        self,
+        query: str,
+        *,
+        language: AppLanguage = "zh-CN",
+    ) -> GroundedSearchResult:
         """Run one stateless grounded web search and return summary + citations."""
+        is_english = language == "en"
         cleaned_query = query.strip()
         if not cleaned_query:
             return GroundedSearchResult(
                 query="",
-                summary_markdown="搜索关键词为空，请提供具体的游戏名称或机制问题。",
+                summary_markdown=(
+                    "Search query is empty. Please provide a specific game title or mechanic."
+                    if is_english
+                    else "搜索关键词为空，请提供具体的游戏名称或机制问题。"
+                ),
                 available=False,
             )
 
@@ -168,8 +205,13 @@ class GroundedWebSearcher:
             return GroundedSearchResult(
                 query=cleaned_query,
                 summary_markdown=(
-                    "未配置 GEMINI_API_KEY，当前无法执行实时 Google 联网检索；"
-                    "请依据已有知识或本地游戏档案作答，并向用户说明未经实时联网核验。"
+                    "GEMINI_API_KEY is not configured, so live Google Search grounding is unavailable. "
+                    "Answer from existing knowledge or local game files and note that live search was skipped."
+                    if is_english
+                    else (
+                        "未配置 GEMINI_API_KEY，当前无法执行实时 Google 联网检索；"
+                        "请依据已有知识或本地游戏档案作答，并向用户说明未经实时联网核验。"
+                    )
                 ),
                 available=False,
             )
@@ -177,7 +219,11 @@ class GroundedWebSearcher:
         from google.genai import types
 
         config = types.GenerateContentConfig(
-            system_instruction=GROUNDED_SEARCH_SYSTEM_PROMPT,
+            system_instruction=(
+                GROUNDED_SEARCH_SYSTEM_PROMPT_EN
+                if is_english
+                else GROUNDED_SEARCH_SYSTEM_PROMPT
+            ),
             tools=[types.Tool(google_search=types.GoogleSearch())],
         )
         try:
@@ -197,7 +243,12 @@ class GroundedWebSearcher:
         resolved_model = str(getattr(response, "model_version", "") or self._model)
         return GroundedSearchResult(
             query=cleaned_query,
-            summary_markdown=summary_text or "未检索到可引用的明确结果。",
+            summary_markdown=summary_text
+            or (
+                "No verifiable results found."
+                if is_english
+                else "未检索到可引用的明确结果。"
+            ),
             sources=sources,
             model=resolved_model,
             available=True,
@@ -260,8 +311,10 @@ async def build_game_wiki_files(
     searcher: GroundedWebSearcher | None,
     model_engine: Engine,
     games_directory: Path = GAMES_DIR,
+    language: AppLanguage = "zh-CN",
 ) -> dict[str, Any]:
     """Research a game and atomically generate ``wiki.md``, ``state_template.md``, and ``profile.json``."""
+    is_english = language == "en"
     cleaned_game_name = game_name.strip()
     if not cleaned_game_name:
         raise ValueError("game_name must not be empty.")
@@ -270,30 +323,57 @@ async def build_game_wiki_files(
 
     grounded_result: GroundedSearchResult | None = None
     if searcher is not None:
-        search_query = f"{cleaned_game_name} 核心玩法 HUD界面 关键机制 最新版本要点"
+        search_query = (
+            f"{cleaned_game_name} core gameplay HUD layout key mechanics latest patch tips"
+            if is_english
+            else f"{cleaned_game_name} 核心玩法 HUD界面 关键机制 最新版本要点"
+        )
         if cleaned_focus:
             search_query = f"{search_query} {cleaned_focus}"
-        grounded_result = await searcher.search(search_query)
+        try:
+            grounded_result = await searcher.search(search_query, language=language)
+        except TypeError:
+            grounded_result = await searcher.search(search_query)
 
-    prompt_sections: list[str] = [
-        f"目标游戏：`{cleaned_game_name}`（目录 slug：`{game_slug}`）",
-    ]
-    if cleaned_focus:
-        prompt_sections.append(f"用户特别关注的主题：{cleaned_focus}")
-    if grounded_result is not None and grounded_result.available:
+    if is_english:
+        prompt_sections: list[str] = [
+            f"Target game: `{cleaned_game_name}` (directory slug: `{game_slug}`)",
+        ]
+        if cleaned_focus:
+            prompt_sections.append(f"Player's requested focus topic: {cleaned_focus}")
+        if grounded_result is not None and grounded_result.available:
+            prompt_sections.append(
+                f"## Live Grounded Search Reference\n{grounded_result.render_for_tool(language='en')}"
+            )
+        else:
+            prompt_sections.append(
+                "## Live Grounded Search Reference\nLive web search was unavailable; generate a practical guide from existing game knowledge."
+            )
         prompt_sections.append(
-            f"## 实时联网检索参考\n{grounded_result.render_for_tool()}"
+            "Generate `pacing`, `wiki_markdown`, and `state_template_markdown` in English and return strict JSON."
         )
     else:
+        prompt_sections = [
+            f"目标游戏：`{cleaned_game_name}`（目录 slug：`{game_slug}`）",
+        ]
+        if cleaned_focus:
+            prompt_sections.append(f"用户特别关注的主题：{cleaned_focus}")
+        if grounded_result is not None and grounded_result.available:
+            prompt_sections.append(
+                f"## 实时联网检索参考\n{grounded_result.render_for_tool(language='zh-CN')}"
+            )
+        else:
+            prompt_sections.append(
+                "## 实时联网检索参考\n当前未获取实时搜索结果，请基于已有游戏知识生成实用档案。"
+            )
         prompt_sections.append(
-            "## 实时联网检索参考\n当前未获取实时搜索结果，请基于已有游戏知识生成实用档案。"
+            "请生成 `pacing`、`wiki_markdown` 与 `state_template_markdown`，以严格 JSON 返回。"
         )
-    prompt_sections.append(
-        "请生成 `pacing`、`wiki_markdown` 与 `state_template_markdown`，以严格 JSON 返回。"
-    )
 
     request = EngineRequest(
-        instructions=GAME_WIKI_SYSTEM_PROMPT,
+        instructions=(
+            GAME_WIKI_SYSTEM_PROMPT_EN if is_english else GAME_WIKI_SYSTEM_PROMPT
+        ),
         text="\n\n".join(prompt_sections),
         tier="medium",
     )
@@ -310,14 +390,18 @@ async def build_game_wiki_files(
 
     raw_wiki_markdown = str(payload.get("wiki_markdown", "") or "").strip()
     if not raw_wiki_markdown:
-        raw_wiki_markdown = f"# {cleaned_game_name}\n\n（暂无详细条目）"
+        raw_wiki_markdown = (
+            f"# {cleaned_game_name}\n\n(No detailed notes available yet.)"
+            if is_english
+            else f"# {cleaned_game_name}\n\n（暂无详细条目）"
+        )
     wiki_markdown = raw_wiki_markdown[:_MAX_WIKI_MARKDOWN_CHARS].rstrip() + "\n"
 
     raw_template_markdown = str(
         payload.get("state_template_markdown", "") or ""
     ).strip()
     if not raw_template_markdown:
-        raw_template_markdown = DEFAULT_STATE_TEMPLATE_MARKDOWN
+        raw_template_markdown = default_state_template_markdown(language)
     template_markdown = (
         raw_template_markdown[:_MAX_TEMPLATE_MARKDOWN_CHARS].rstrip() + "\n"
     )
@@ -363,7 +447,9 @@ async def build_game_wiki_files(
 __all__ = [
     "GAME_WIKI_JSON_SCHEMA",
     "GAME_WIKI_SYSTEM_PROMPT",
+    "GAME_WIKI_SYSTEM_PROMPT_EN",
     "GROUNDED_SEARCH_SYSTEM_PROMPT",
+    "GROUNDED_SEARCH_SYSTEM_PROMPT_EN",
     "GroundedSearchResult",
     "GroundedWebSearcher",
     "build_game_wiki_files",

@@ -26,7 +26,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from app.config import REPO_ROOT
+from app.config import REPO_ROOT, AppLanguage
 
 # Local per-game data root (git-ignored): <repo>/games/<game_slug>/
 GAMES_DIR = REPO_ROOT / "games"
@@ -62,6 +62,18 @@ DEFAULT_STATE_TEMPLATE_MARKDOWN = """\
 - **阶段与定位**：（玩家操控的英雄/角色名、所属阵营与血条颜色区分，以及当前大阶段；不写秒表与倒计时）
 - **核心成型资产**：（已成型的核心装备、关键卡牌与联动组合；不写跳动金钱、补刀、精确血蓝或 FPS/Ping）
 - **近期关键转折**：（最近一次实质性变化，如刚买大件、刚打完关键团、刚进商店或刚买活）"""
+
+DEFAULT_STATE_TEMPLATE_MARKDOWN_EN = """\
+- **Phase & Role**: (Player-controlled hero/character, team side & health-bar color, and current match phase; omit timers and countdowns)
+- **Core Completed Build**: (Completed core items, key cards, and active synergies; omit live gold, CS, exact HP/mana, or FPS/Ping)
+- **Latest Turning Point**: (Most recent meaningful shift, such as finishing a major item, closing a big fight, entering a shop, or buying back)"""
+
+
+def default_state_template_markdown(language: AppLanguage = "zh-CN") -> str:
+    """Return the built-in low-frequency state template for ``language``."""
+    if language == "en":
+        return DEFAULT_STATE_TEMPLATE_MARKDOWN_EN
+    return DEFAULT_STATE_TEMPLATE_MARKDOWN
 
 
 def slugify_game_name(raw_name: str) -> str:
@@ -450,6 +462,7 @@ def load_game_profile(
     game_name: str = DEFAULT_GAME_SLUG,
     *,
     games_directory: Path = GAMES_DIR,
+    default_language: AppLanguage = "zh-CN",
 ) -> GameProfile:
     """Load optional static files from ``games/<slug>/`` without side effects.
 
@@ -474,7 +487,7 @@ def load_game_profile(
         state_template_markdown=(
             custom_template
             if custom_template is not None
-            else DEFAULT_STATE_TEMPLATE_MARKDOWN
+            else default_state_template_markdown(default_language)
         ),
         has_custom_wiki=wiki_markdown is not None,
         has_custom_template=custom_template is not None,

@@ -36,6 +36,7 @@ from app.tts.base import (
 from app.tts.chunker import (
     DEFAULT_FIRST_CLAUSE_MIN_CHARS,
     DEFAULT_HARD_SPLIT_CHARS,
+    DEFAULT_NON_CJK_CHAR_WEIGHT,
     DEFAULT_SOFT_SPLIT_CHARS,
     SentenceChunker,
     sanitize_text_for_speech,
@@ -156,6 +157,7 @@ __all__ = [
     "DEFAULT_CHANNELS",
     "DEFAULT_FIRST_CLAUSE_MIN_CHARS",
     "DEFAULT_HARD_SPLIT_CHARS",
+    "DEFAULT_NON_CJK_CHAR_WEIGHT",
     "DEFAULT_SAMPLE_RATE_HZ",
     "DEFAULT_SAMPLE_WIDTH_BYTES",
     "DEFAULT_SOFT_SPLIT_CHARS",

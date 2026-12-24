@@ -19,12 +19,17 @@ deltas into natural, TTS-ready spoken clauses:
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 
 DEFAULT_FIRST_CLAUSE_MIN_CHARS = 24
 DEFAULT_SOFT_SPLIT_CHARS = 28
 DEFAULT_HARD_SPLIT_CHARS = 60
+# Weight applied to non-CJK characters when measuring clause length against
+# CJK-calibrated thresholds: 24 / 0.45 ~= 53 ASCII chars (~9-10 English words),
+# 28 / 0.45 ~= 62 ASCII chars (~11-12 words), 60 / 0.45 ~= 133 ASCII chars.
+DEFAULT_NON_CJK_CHAR_WEIGHT = 0.45
 
 _STRONG_TERMINATORS = frozenset("。！？!?\n…")
 _WEAK_TERMINATORS = frozenset("，,；;、")
@@ -106,6 +111,35 @@ def _is_cjk_character(character: str) -> bool:
     )
 
 
+def _is_cjk_or_fullwidth_character(character: str) -> bool:
+    code_point = ord(character)
+    return (
+        _is_cjk_character(character)
+        or 0x3000 <= code_point <= 0x303F
+        or 0xFF00 <= code_point <= 0xFFEF
+    )
+
+
+def _effective_speech_length(
+    text: str,
+    *,
+    non_cjk_char_weight: float = DEFAULT_NON_CJK_CHAR_WEIGHT,
+) -> float:
+    """Measure spoken clause length normalized across CJK and Latin scripts.
+
+    CJK characters count as ``1.0`` unit each while Latin/ASCII characters count
+    as ``non_cjk_char_weight`` (default ``0.45``) so English sentences are not
+    chopped mid-phrase at CJK character thresholds.
+    """
+    total = 0.0
+    for character in text:
+        if _is_cjk_or_fullwidth_character(character):
+            total += 1.0
+        else:
+            total += non_cjk_char_weight
+    return total
+
+
 def _is_ascii_digit(character: str) -> bool:
     return "0" <= character <= "9"
 
@@ -180,6 +214,7 @@ class SentenceChunker:
         first_clause_min_chars: int = DEFAULT_FIRST_CLAUSE_MIN_CHARS,
         soft_split_chars: int = DEFAULT_SOFT_SPLIT_CHARS,
         hard_split_chars: int = DEFAULT_HARD_SPLIT_CHARS,
+        non_cjk_char_weight: float = DEFAULT_NON_CJK_CHAR_WEIGHT,
     ) -> None:
         _validate_threshold(
             first_clause_min_chars,
@@ -196,9 +231,20 @@ class SentenceChunker:
             parameter_name="hard_split_chars",
             minimum=soft_split_chars,
         )
+        if (
+            isinstance(non_cjk_char_weight, bool)
+            or not isinstance(non_cjk_char_weight, (int, float))
+            or not math.isfinite(float(non_cjk_char_weight))
+            or not (0.0 < float(non_cjk_char_weight) <= 1.0)
+        ):
+            raise ValueError(
+                "non_cjk_char_weight must be a finite number in (0.0, 1.0] "
+                f"(got {non_cjk_char_weight!r})."
+            )
         self._first_clause_min_chars = first_clause_min_chars
         self._soft_split_chars = soft_split_chars
         self._hard_split_chars = hard_split_chars
+        self._non_cjk_char_weight = float(non_cjk_char_weight)
         self._buffer: str = ""
         self._has_emitted_sentence: bool = False
         self._just_split: bool = False
@@ -362,7 +408,11 @@ class SentenceChunker:
             if not self._has_emitted_sentence
             else self._soft_split_chars
         )
-        if len(cleaned_candidate) >= threshold:
+        effective_length = _effective_speech_length(
+            cleaned_candidate,
+            non_cjk_char_weight=self._non_cjk_char_weight,
+        )
+        if effective_length >= threshold:
             return split_end
         return None
 
@@ -371,12 +421,14 @@ class SentenceChunker:
         buffer_length = len(self._buffer)
         maximum_index = min(self._hard_split_chars, buffer_length)
 
-        # If Markdown prefixes inflate the raw index before we reach hard_split_chars
-        # of cleaned text, expand the search window up to the point where cleaned text
-        # hits hard_split_chars.
+        # Expand the search window until cleaned effective length reaches
+        # hard_split_chars (handles Markdown prefixes and English Latin text).
         while (
             maximum_index < buffer_length
-            and len(sanitize_text_for_speech(self._buffer[:maximum_index]))
+            and _effective_speech_length(
+                sanitize_text_for_speech(self._buffer[:maximum_index]),
+                non_cjk_char_weight=self._non_cjk_char_weight,
+            )
             < self._hard_split_chars
         ):
             maximum_index += 1
@@ -469,7 +521,13 @@ class SentenceChunker:
 
             if split_end is None:
                 cleaned_buffer = sanitize_text_for_speech(self._buffer)
-                if len(cleaned_buffer) >= self._hard_split_chars:
+                if (
+                    _effective_speech_length(
+                        cleaned_buffer,
+                        non_cjk_char_weight=self._non_cjk_char_weight,
+                    )
+                    >= self._hard_split_chars
+                ):
                     split_end = self._find_hard_split_index()
 
             if split_end is None:

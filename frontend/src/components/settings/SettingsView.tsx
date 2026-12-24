@@ -7,11 +7,12 @@ import {
   Sliders,
   Volume2,
 } from "lucide-react";
+import { useI18n, type AppLanguage, type TranslationKey } from "../../i18n";
+import { cn } from "../../lib/cn";
 import type {
   DesktopWindowLayoutMode,
   ShortcutRegistrationStatusPayload,
 } from "../../lib/tauriDesktop";
-import { cn } from "../../lib/cn";
 import type {
   AppSettingsViewPayload,
   AudioInputDevicePayload,
@@ -42,16 +43,20 @@ export type SettingsTabId =
 
 interface SettingsTabItem {
   readonly id: SettingsTabId;
-  readonly label: string;
+  readonly labelKey: TranslationKey;
   readonly icon: typeof KeyRound;
 }
 
 const SETTINGS_TABS: readonly SettingsTabItem[] = [
-  { id: "api_keys", label: "API 密钥", icon: KeyRound },
-  { id: "voice_audio", label: "语音与声音", icon: Volume2 },
-  { id: "shortcuts_voice", label: "快捷键与语音", icon: Keyboard },
-  { id: "models", label: "模型偏好", icon: Cpu },
-  { id: "general", label: "常规默认", icon: Sliders },
+  { id: "api_keys", labelKey: "settings.tab.api_keys", icon: KeyRound },
+  { id: "voice_audio", labelKey: "settings.tab.voice_audio", icon: Volume2 },
+  {
+    id: "shortcuts_voice",
+    labelKey: "settings.tab.shortcuts_voice",
+    icon: Keyboard,
+  },
+  { id: "models", labelKey: "settings.tab.models", icon: Cpu },
+  { id: "general", labelKey: "settings.tab.general", icon: Sliders },
 ];
 
 export interface SettingsViewProps {
@@ -91,6 +96,7 @@ export interface SettingsViewProps {
   onSuspendGlobalShortcuts: (suspended: boolean) => Promise<void>;
   onCaptureShortcutChange?: (capturing: boolean) => void;
   onChangeDesktopLayoutMode: (mode: DesktopWindowLayoutMode) => Promise<void>;
+  onChangeAppLanguage?: (language: AppLanguage) => Promise<void>;
 }
 
 export function SettingsView({
@@ -122,11 +128,14 @@ export function SettingsView({
   onSuspendGlobalShortcuts,
   onCaptureShortcutChange,
   onChangeDesktopLayoutMode,
+  onChangeAppLanguage,
 }: SettingsViewProps) {
+  const { t } = useI18n();
+
   return (
     <section
-      aria-label="应用设置中心"
-      className="flex min-h-0 flex-1 flex-col bg-background"
+      aria-label={t("settings.sectionAria")}
+      className="flex min-h-0 flex-1 flex-col overflow-clip bg-background"
     >
       {/* Settings Header */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-sidebar/70 px-4 py-2.5">
@@ -139,21 +148,21 @@ export function SettingsView({
             className="h-8 px-2.5"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            返回对话
+            {t("settings.backToChat")}
           </Button>
           <span className="truncate text-sm font-semibold text-foreground">
-            应用设置中心
+            {t("settings.title")}
           </span>
         </div>
         <span className="hidden sm:inline text-[11px] text-muted-foreground">
-          按 Esc 返回 · 后台观战持续运行
+          {t("settings.escHint")}
         </span>
       </div>
 
       {/* Body: Left Rail on >=768px, Top Horizontal Tab Strip below 768px */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-clip md:flex-row">
         <nav
-          aria-label="设置分类导航"
+          aria-label={t("settings.navAria")}
           className="flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-sidebar/45 p-2 md:w-52 md:flex-col md:overflow-x-visible md:border-r md:border-b-0 md:p-3"
         >
           {SETTINGS_TABS.map((tab) => {
@@ -173,13 +182,13 @@ export function SettingsView({
                 )}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="whitespace-nowrap">{tab.label}</span>
+                <span className="whitespace-nowrap">{t(tab.labelKey)}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
+        <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-4 py-4 md:px-6 md:py-5">
           <div className="mx-auto max-w-2xl">
             {!settings ? (
               <div className="flex flex-col items-center justify-center rounded-lg border border-border bg-card/50 px-6 py-10 text-center">
@@ -190,16 +199,16 @@ export function SettingsView({
                       aria-hidden="true"
                     />
                     <p className="mt-2 text-xs text-muted-foreground">
-                      正在载入应用设置...
+                      {t("settings.loading")}
                     </p>
                   </>
                 ) : (
                   <>
                     <p className="text-sm font-medium text-foreground">
-                      暂未获取到后端配置
+                      {t("settings.unavailableTitle")}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      请确认本地 Python 后端服务（:8000）已连接后重试。
+                      {t("settings.unavailableBody")}
                     </p>
                     <Button
                       type="button"
@@ -208,7 +217,7 @@ export function SettingsView({
                       onClick={() => void onRefreshSettings()}
                       className="mt-3"
                     >
-                      重新载入
+                      {t("settings.reload")}
                     </Button>
                   </>
                 )}
@@ -264,6 +273,7 @@ export function SettingsView({
                 desktopLayoutMode={desktopLayoutMode}
                 isSaving={isSaving}
                 onChangeDesktopLayoutMode={onChangeDesktopLayoutMode}
+                onChangeAppLanguage={onChangeAppLanguage}
                 onSaveSettings={onSaveSettings}
               />
             )}

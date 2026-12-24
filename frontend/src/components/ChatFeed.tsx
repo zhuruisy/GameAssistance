@@ -1,6 +1,7 @@
 import { ArrowDown, Sparkles } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import type { ChatMessageItem } from "../lib/sessionReducer";
 import type { DecisionEventPayload } from "../types/events";
 import { ChatMessageRow } from "./ChatMessageRow";
@@ -23,6 +24,7 @@ export function ChatFeed({
   lastDecision,
   isPaused,
 }: ChatFeedProps) {
+  const { t } = useI18n();
   const scrollContainerReference = useRef<HTMLDivElement | null>(null);
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
 
@@ -76,7 +78,7 @@ export function ChatFeed({
         ref={scrollContainerReference}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto pb-14"
-        aria-label="聊天与陪玩消息流"
+        aria-label={t("chat.feedAria")}
       >
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
@@ -85,17 +87,17 @@ export function ChatFeed({
             </div>
             <p className="mt-3 text-sm font-medium text-foreground">
               {!active
-                ? "随时开始聊天或准备新游戏档案"
+                ? t("chat.emptyIdleTitle")
                 : isPaused
-                  ? "自动观战已暂停"
-                  : "正在安静盯着游戏画面"}
+                  ? t("chat.emptyPausedTitle")
+                  : t("chat.emptyWatchingTitle")}
             </p>
             <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
               {!active
-                ? "可以直接聊玩法、让我联网生成游戏 Wiki，或在上方连接游戏窗口开始观战。"
+                ? t("chat.emptyIdleBody")
                 : isPaused
-                  ? "你可以随时在下方输入问题，选档位看图快答或切到 Agent 调用工具。"
-                  : "出现精彩操作或局势转折时会自动开口；你也可以随时输入问题或让 Agent 锁阵容、校准 OCR。"}
+                  ? t("chat.emptyPausedBody")
+                  : t("chat.emptyWatchingBody")}
             </p>
           </div>
         ) : (
@@ -137,7 +139,7 @@ export function ChatFeed({
               className="pointer-events-auto rounded-full shadow-md"
             >
               <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-              回到最新
+              {t("chat.jumpToLatest")}
             </Button>
           </m.div>
         ) : null}

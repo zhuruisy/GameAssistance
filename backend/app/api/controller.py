@@ -34,6 +34,7 @@ from app.agent import (
     create_agent_backend,
 )
 from app.api.schemas import (
+    DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE,
     ApiKeyProvider,
     ChatMode,
     ChatRequest,
@@ -46,7 +47,7 @@ from app.api.schemas import (
     VoiceTestRequest,
 )
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
-from app.config import EngineName, Settings, load_settings
+from app.config import AppLanguage, EngineName, Settings, load_settings
 from app.encode import encode_jpeg
 from app.engines import (
     Engine,
@@ -1527,7 +1528,11 @@ class SessionController:
             )
             game_slug = slugify_game_name(raw_game_name)
             games_dir = self._resolved_games_directory()
-            profile = load_game_profile(game_slug, games_directory=games_dir)
+            profile = load_game_profile(
+                game_slug,
+                games_directory=games_dir,
+                default_language=settings.app_language,
+            )
             pacing_mode = resolve_pacing_mode(request_body.pacing, profile)
 
             config_overrides: dict[str, Any] = dict(profile.tuning_overrides_dict)
@@ -1535,6 +1540,7 @@ class SessionController:
                 {
                     "game_name": game_slug,
                     "games_directory": games_dir,
+                    "reply_language": settings.app_language,
                     "video_escalation_mode": request_body.video_mode,
                     "enable_motion_gate": request_body.enable_motion_gate,
                     "enable_reply": not request_body.dry_run,
@@ -1912,38 +1918,69 @@ class SessionController:
         *,
         game_name_hint: str | None,
         speak_tts: bool = True,
+        language: AppLanguage = "zh-CN",
     ) -> str:
-        from app.agent.tools import OUTER_AGENT_SYSTEM_PROMPT
+        from app.agent.tools import get_outer_agent_system_prompt
 
-        sections: list[str] = [OUTER_AGENT_SYSTEM_PROMPT]
+        is_english = language == "en"
+        sections: list[str] = [get_outer_agent_system_prompt(language)]
         if speak_tts and not self._preferred_muted:
-            sections.append(
-                "## 语音播报风格提示\n"
-                "本条回复会同步进行实时中文语音朗读：请尽量用简练自然的口语句子回答，"
-                "不要堆砌路径扩展名（.md/.json）、下划线标识符、表格竖线或裸代码符号。"
-            )
+            if is_english:
+                sections.append(
+                    "## Voice Playback Style Hint\n"
+                    "This reply will be spoken aloud via real-time English TTS: keep sentences crisp and natural, "
+                    "and avoid reciting file extensions (.md/.json), snake_case identifiers, table pipes, or raw code tokens."
+                )
+            else:
+                sections.append(
+                    "## 语音播报风格提示\n"
+                    "本条回复会同步进行实时中文语音朗读：请尽量用简练自然的口语句子回答，"
+                    "不要堆砌路径扩展名（.md/.json）、下划线标识符、表格竖线或裸代码符号。"
+                )
         run = self._active_run
         if run is not None and self.is_active:
             session_snapshot = run.session.snapshot()
-            sections.append(
-                "## 当前运行时上下文\n"
-                f"- 观战状态：`{session_snapshot.status.value}`（窗口：`{run.target_label}`，游戏：`{session_snapshot.game_slug}`）\n"
-                f"- 开局阵容锚点锁死：`{'已完成' if session_snapshot.bootstrap_completed else '尚未完成'}`\n"
-                f"- 实时画面帧已随本轮消息附上（如有需要可再调用 `inspect_live_game_media` 看最新单帧或回看最近录屏）。\n\n"
-                f"{session_snapshot.context_markdown.strip()}"
-            )
+            if is_english:
+                sections.append(
+                    "## Current Runtime Context\n"
+                    f"- Watch status: `{session_snapshot.status.value}` (window: `{run.target_label}`, game: `{session_snapshot.game_slug}`)\n"
+                    f"- Match roster anchor bootstrap: `{'completed' if session_snapshot.bootstrap_completed else 'pending'}`\n"
+                    "- The latest live game frame is attached to this turn (you can also call `inspect_live_game_media` for a fresh frame or recent clip).\n\n"
+                    f"{session_snapshot.context_markdown.strip()}"
+                )
+            else:
+                sections.append(
+                    "## 当前运行时上下文\n"
+                    f"- 观战状态：`{session_snapshot.status.value}`（窗口：`{run.target_label}`，游戏：`{session_snapshot.game_slug}`）\n"
+                    f"- 开局阵容锚点锁死：`{'已完成' if session_snapshot.bootstrap_completed else '尚未完成'}`\n"
+                    f"- 实时画面帧已随本轮消息附上（如有需要可再调用 `inspect_live_game_media` 看最新单帧或回看最近录屏）。\n\n"
+                    f"{session_snapshot.context_markdown.strip()}"
+                )
         else:
-            hint_line = (
-                f"- 玩家提及/当前倾向的游戏：`{game_name_hint}`\n"
-                if game_name_hint
-                else ""
-            )
-            sections.append(
-                "## 当前运行时上下文\n"
-                "- 观战状态：`idle`（当前未连接游戏窗口，处于全时段自由聊天/开局前准备/赛后复盘模式）。\n"
-                f"{hint_line}"
-                "- 如需启动观战，必须先确认玩家明确提供的游戏窗口标题，再调用 `control_watch_session(action=\"start\")`。"
-            )
+            if is_english:
+                hint_line = (
+                    f"- Player-mentioned / active game hint: `{game_name_hint}`\n"
+                    if game_name_hint
+                    else ""
+                )
+                sections.append(
+                    "## Current Runtime Context\n"
+                    "- Watch status: `idle` (no game window connected yet; currently in always-on chat / pre-match prep / post-match review mode).\n"
+                    f"{hint_line}"
+                    "- Before starting watch mode, always confirm an explicit game window title provided by the player before calling `control_watch_session(action=\"start\")`."
+                )
+            else:
+                hint_line = (
+                    f"- 玩家提及/当前倾向的游戏：`{game_name_hint}`\n"
+                    if game_name_hint
+                    else ""
+                )
+                sections.append(
+                    "## 当前运行时上下文\n"
+                    "- 观战状态：`idle`（当前未连接游戏窗口，处于全时段自由聊天/开局前准备/赛后复盘模式）。\n"
+                    f"{hint_line}"
+                    "- 如需启动观战，必须先确认玩家明确提供的游戏窗口标题，再调用 `control_watch_session(action=\"start\")`。"
+                )
         return "\n\n".join(sections)
 
     async def _capture_optional_agent_frame(
@@ -2093,6 +2130,7 @@ class SessionController:
                 instructions = self._build_agent_instructions(
                     game_name_hint=request_body.game_name,
                     speak_tts=request_body.speak_tts,
+                    language=settings.app_language,
                 )
                 history_snapshot = tuple(self._conversation_turns)
 
@@ -2110,6 +2148,7 @@ class SessionController:
                     searcher=searcher,
                     engine_factory=self._engine_factory,
                     ocr_callable=self._ocr_callable,
+                    reply_language=settings.app_language,
                 )
                 agent_backend = self._agent_backend_factory(
                     settings,
@@ -2156,6 +2195,7 @@ class SessionController:
                     images=images,
                     mime_type="image/jpeg",
                     tools=tools,
+                    reply_language=settings.app_language,
                 )
 
                 async def _consume_agent_stream() -> tuple[
@@ -2450,6 +2490,9 @@ class SessionController:
             openrouter_key_changed = previous_openrouter_key != new_openrouter_key
 
             volume_changed = new_settings.tts_volume != previous_settings.tts_volume
+            language_changed = (
+                new_settings.app_language != previous_settings.app_language
+            )
             tts_config_changed = any(
                 getattr(new_settings, field_name) != getattr(previous_settings, field_name)
                 for field_name in (
@@ -2468,9 +2511,17 @@ class SessionController:
 
             volume_applied_live = False
             tts_config_applied = False
+            language_applied_live = False
             updated_tts_config = create_tts_config(new_settings)
 
             run = self._active_run
+            if run is not None and language_changed:
+                set_reply_language = getattr(
+                    run.session, "set_reply_language", None
+                )
+                if callable(set_reply_language):
+                    set_reply_language(new_settings.app_language)
+                    language_applied_live = True
             if run is not None and run.speech_consumer is not None:
                 if tts_config_changed:
                     update_method = getattr(run.speech_consumer, "update_config", None)
@@ -2551,6 +2602,7 @@ class SessionController:
                 "hot_reload": {
                     "volume_applied_live": volume_applied_live,
                     "tts_config_applied": tts_config_applied,
+                    "language_applied_live": language_applied_live or language_changed,
                     "requires_session_restart_for_models": bool(
                         self.is_active and model_settings_changed
                     ),
@@ -3066,7 +3118,17 @@ class SessionController:
             self._speech_provider_factory is create_speech_provider
             and settings.openrouter_api_key is None
         ):
-            raise TTSError("请先在「API 密钥」中配置 OpenRouter Key，再试听语音。")
+            raise TTSError(
+                "Configure an OpenRouter API Key in Settings -> API Keys before previewing voice output."
+                if settings.app_language == "en"
+                else "请先在「API 密钥」中配置 OpenRouter Key，再试听语音。"
+            )
+
+        preview_text = (
+            request_body.text
+            if request_body.text is not None
+            else DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE[settings.app_language]
+        )
 
         preview_output_device = (
             request_body.output_device
@@ -3101,7 +3163,7 @@ class SessionController:
 
         try:
             pcm_stream = await speech_provider.synthesize_stream(
-                request_body.text,
+                preview_text,
                 preview_config,
             )
             audio_player.start(pcm_stream.audio_spec)
@@ -3116,7 +3178,11 @@ class SessionController:
             if first_chunk is not None:
                 audio_player.enqueue(first_chunk, generation_id=0)
             else:
-                raise TTSError("语音试听未返回任何音频数据，请检查模型或音色 ID。")
+                raise TTSError(
+                    "Voice preview returned no audio data. Check the TTS model or voice ID."
+                    if settings.app_language == "en"
+                    else "语音试听未返回任何音频数据，请检查模型或音色 ID。"
+                )
 
             async def _drain_preview_playback() -> None:
                 try:
