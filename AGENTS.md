@@ -357,6 +357,7 @@ local Python backend automatically) runs via:
     .\frontend\src-tauri\target\release\game-assistance-desktop.exe
     npm --prefix frontend run tauri dev
     npm --prefix frontend run tauri build -- --no-bundle
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.1.0
 
 Or run the React + TypeScript interface and FastAPI backend separately in a
 browser during development:
@@ -371,7 +372,7 @@ Verification commands:
     npm --prefix frontend run build
     uv --directory backend run python -m unittest discover -s tests
 
-`frontend/src-tauri/` (Tasks 013, 015, 016 & 017, `Tauri v2` + `Rust 2021` + `windows-sys 0.61` + `tauri-plugin-global-shortcut 2.4` + `jpeg-encoder 0.6` + `base64 0.22`):
+`frontend/src-tauri/` (Tasks 013, 015, 016, 017 & 019, `Tauri v2` + `Rust 2021` + `windows-sys 0.61` + `tauri-plugin-global-shortcut 2.4` + `jpeg-encoder 0.6` + `base64 0.22`):
 
 - `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`:
   minimal desktop crate with Rust-managed `tauri-plugin-global-shortcut`
@@ -384,25 +385,28 @@ Verification commands:
 - `src/backend.rs`, `src/shortcuts.rs`, `src/windows.rs`, `src/lib.rs`, `src/main.rs`:
   `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` release
   entry point, background `BackendSupervisor` (`std::net::TcpStream` JSON
-  `/api/health` probe for Reuse vs Managed spawn vs foreign-port detection,
-  `CREATE_NO_WINDOW` `uv` launch, Win32 `WindowsJobObject` with
+  `/api/health` probe for Reuse vs Managed spawn vs foreign-port dynamic
+  localhost relocation via `TcpListener::bind("127.0.0.1:0")`, portable
+  `runtime/python/python.exe` launcher injecting `PYTHONPATH`, `PYTHONUTF8=1`,
+  `PYTHONNOUSERSITE=1`, and `GAME_ASSISTANCE_DATA_DIR=%LOCALAPPDATA%\GameAssistance`
+  ahead of dev `uv` fallback, `CREATE_NO_WINDOW`, Win32 `WindowsJobObject` with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, idempotent `shutdown()` sending
   `POST /api/session/stop` before kernel Job reap and `taskkill /T /F`
   fallback), `GlobalShortcutController` (binding validation/dedup, Hold/Toggle
   PTT + Cancel/Mute/TogglePause with OS auto-repeat filtering, key-capture
   suspension, and dedicated worker thread dispatching direct localhost HTTP
-  POSTs to `127.0.0.1:8000` immune to WebView2 background throttling), local-only
-  click-triggered Win32 window enumerator & RAII GDI thumbnailer
-  (`windows.rs`: `EnumWindows` Z-order + `DWMWA_CLOAKED` +
-  `PROCESS_QUERY_LIMITED_INFORMATION` + `GetWindowPlacement` +
-  `PrintWindow(PW_RENDERFULLCONTENT)` → `StretchBlt(HALFTONE)` → in-memory JPEG
-  data URL with blank-frame detection, never written to disk or exposed to
+  POSTs resolved dynamically via `BackendSupervisor::current_address()` immune
+  to WebView2 background throttling), local-only click-triggered Win32 window
+  enumerator & RAII GDI thumbnailer (`windows.rs`: `EnumWindows` Z-order +
+  `DWMWA_CLOAKED` + `PROCESS_QUERY_LIMITED_INFORMATION` + `GetWindowPlacement`
+  + `PrintWindow(PW_RENDERFULLCONTENT)` → `StretchBlt(HALFTONE)` → in-memory
+  JPEG data URL with blank-frame detection, never written to disk or exposed to
   Python/LLMs), Tauri commands (`get_backend_status`, `list_capturable_windows`,
   `capture_window_thumbnail`, `sync_global_shortcuts`,
-  `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **13**
+  `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **16**
   Rust unit tests (`cargo test`).
 
-`frontend/` (Tasks 011, 012, 013, 015, 016, 017 & 018, `Vite 8` + `React 19` + `TypeScript` +
+`frontend/` (Tasks 011, 012, 013, 015, 016, 017, 018 & 019, `Vite 8` + `React 19` + `TypeScript` +
 `Tailwind CSS v4` + `@radix-ui/react-collapsible` + `@radix-ui/react-dialog` +
 `Streamdown` + `Motion` `LazyMotion` + `@tauri-apps/api`):
 
@@ -445,8 +449,8 @@ Verification commands:
   missing-key onboarding banner, automatic Tauri global shortcut sync, and
   single-scroller main-pane full-page 5-section `components/settings/`
   (`SettingsView`, `ApiKeysSection`, `VoiceAudioSection`,
-  `ShortcutsVoiceSection`, `ModelsSection`, `GeneralSection`; **32** Vitest
-  tests).
+  `ShortcutsVoiceSection`, `ModelsSection`, `GeneralSection`; **33** Vitest
+  tests, including dynamic relocated backend `base_url` SSE/REST handoff).
 
 The FastAPI backend exposes REST session lifecycle controls, unified always-on
 chat (`POST /api/chat` & `POST /api/chat/clear`), Push-to-Talk voice capture &
@@ -831,6 +835,15 @@ thumbnails), and **Task 018 (Steps 18a–18c)** (full English / Simplified Chine
 bilingual desktop UI, live zero-restart AI/TTS language switching via
 `app_language` defaulting to `"en"`, CJK-vs-Latin weighted `SentenceChunker`,
 single-scroller Settings view fix, and GitHub bilingual `README.md` +
-`README.zh-CN.md`; `9.02 MB` Release `.exe`, **279 backend tests + 32 frontend
-Vitest tests + 13 Rust tests** passing) are complete (2026-12-24).
-Next up is **Task 019** (portable zero-install `.zip` packaging, MIT `LICENSE`, and GitHub Actions Draft Release) tracked in `tasks/roadmap.md`. Record further decisions here as they are made.
+`README.zh-CN.md`), and **Task 019 (Steps 19a–19b)** (`GAME_ASSISTANCE_DATA_DIR`
+writable user-data separation under `%LOCALAPPDATA%\GameAssistance\`,
+`opencv-python-headless` with `[tool.uv] exclude-dependencies = ["opencv-python"]`,
+Rust portable `runtime/python/python.exe` launcher + automatic `:8000` conflict
+relocation synced to frontend SSE/REST & global shortcuts, shared
+`scripts/package-portable.ps1`, MIT `LICENSE`, human-toned bilingual READMEs
+with Google Antigravity + Gemini credit, and `.github/workflows/release.yml`
+building and publishing **`v0.1.0`** public portable Windows `.zip`
+(`164.64 MB`); **284 backend tests + 33 frontend Vitest tests + 16 Rust
+tests** passing) are complete (2026-12-24).
+Future candidate items (`Task 020+`) are tracked in `tasks/roadmap.md`. Record
+further decisions here as they are made.
