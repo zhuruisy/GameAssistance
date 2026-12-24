@@ -480,6 +480,7 @@ class WatchSession:
         question_text: str,
         *,
         tier: Tier = "medium",
+        input_source: Literal["text", "voice"] = "text",
     ) -> UserAskOutcome:
         """Preempt any ongoing reply and answer an in-game question with the live frame."""
         stripped_question = question_text.strip()
@@ -550,6 +551,7 @@ class WatchSession:
                         tier=tier,
                         frame_sequence=frame.sequence,
                         timestamp_epoch=time.time(),
+                        input_source=input_source,
                     )
                 )
 

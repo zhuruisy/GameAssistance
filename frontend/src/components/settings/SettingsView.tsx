@@ -1,15 +1,20 @@
 import {
   ArrowLeft,
   Cpu,
+  Keyboard,
   KeyRound,
   Loader2,
   Sliders,
   Volume2,
 } from "lucide-react";
-import type { DesktopWindowLayoutMode } from "../../lib/tauriDesktop";
+import type {
+  DesktopWindowLayoutMode,
+  ShortcutRegistrationStatusPayload,
+} from "../../lib/tauriDesktop";
 import { cn } from "../../lib/cn";
 import type {
   AppSettingsViewPayload,
+  AudioInputDevicePayload,
   AudioOutputDevicePayload,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
@@ -18,14 +23,22 @@ import type {
   TTSPreviewRequestPayload,
   TTSPreviewResponsePayload,
   TTSStatusPayload,
+  VoiceTestRequestPayload,
+  VoiceTestResponsePayload,
 } from "../../types/events";
 import { Button } from "../ui/button";
 import { ApiKeysSection } from "./ApiKeysSection";
 import { GeneralSection } from "./GeneralSection";
 import { ModelsSection } from "./ModelsSection";
+import { ShortcutsVoiceSection } from "./ShortcutsVoiceSection";
 import { VoiceAudioSection } from "./VoiceAudioSection";
 
-export type SettingsTabId = "api_keys" | "voice_audio" | "models" | "general";
+export type SettingsTabId =
+  | "api_keys"
+  | "voice_audio"
+  | "shortcuts_voice"
+  | "models"
+  | "general";
 
 interface SettingsTabItem {
   readonly id: SettingsTabId;
@@ -36,6 +49,7 @@ interface SettingsTabItem {
 const SETTINGS_TABS: readonly SettingsTabItem[] = [
   { id: "api_keys", label: "API 密钥", icon: KeyRound },
   { id: "voice_audio", label: "语音与声音", icon: Volume2 },
+  { id: "shortcuts_voice", label: "快捷键与语音", icon: Keyboard },
   { id: "models", label: "模型偏好", icon: Cpu },
   { id: "general", label: "常规默认", icon: Sliders },
 ];
@@ -49,12 +63,15 @@ export interface SettingsViewProps {
   activeSessionRunning: boolean;
   ttsStatus: TTSStatusPayload;
   audioDevices: AudioOutputDevicePayload[];
+  audioInputDevices: AudioInputDevicePayload[];
   isLoadingDevices: boolean;
   liveVolume: number;
   isSaving: boolean;
   isPreviewing: boolean;
+  isTestingVoice: boolean;
   isDesktopShell: boolean;
   desktopLayoutMode: DesktopWindowLayoutMode;
+  shortcutStatuses: ShortcutRegistrationStatusPayload[];
   onRefreshSettings: () => Promise<AppSettingsViewPayload | null>;
   onRefreshAudioDevices: () => Promise<AudioOutputDevicePayload[]>;
   onLiveVolumeChange: (volume: number, options?: { commit?: boolean }) => void;
@@ -68,6 +85,11 @@ export interface SettingsViewProps {
   onTestApiKey: (
     payload: TestApiKeyRequestPayload,
   ) => Promise<TestApiKeyResponsePayload>;
+  onTestVoiceInput: (
+    payload?: VoiceTestRequestPayload,
+  ) => Promise<VoiceTestResponsePayload>;
+  onSuspendGlobalShortcuts: (suspended: boolean) => Promise<void>;
+  onCaptureShortcutChange?: (capturing: boolean) => void;
   onChangeDesktopLayoutMode: (mode: DesktopWindowLayoutMode) => Promise<void>;
 }
 
@@ -80,12 +102,15 @@ export function SettingsView({
   activeSessionRunning,
   ttsStatus,
   audioDevices,
+  audioInputDevices,
   isLoadingDevices,
   liveVolume,
   isSaving,
   isPreviewing,
+  isTestingVoice,
   isDesktopShell,
   desktopLayoutMode,
+  shortcutStatuses,
   onRefreshSettings,
   onRefreshAudioDevices,
   onLiveVolumeChange,
@@ -93,6 +118,9 @@ export function SettingsView({
   onSaveSettings,
   onPreviewVoice,
   onTestApiKey,
+  onTestVoiceInput,
+  onSuspendGlobalShortcuts,
+  onCaptureShortcutChange,
   onChangeDesktopLayoutMode,
 }: SettingsViewProps) {
   return (
@@ -206,6 +234,21 @@ export function SettingsView({
                 onRefreshAudioDevices={onRefreshAudioDevices}
                 onSaveSettings={onSaveSettings}
                 onPreviewVoice={onPreviewVoice}
+              />
+            ) : activeTab === "shortcuts_voice" ? (
+              <ShortcutsVoiceSection
+                settings={settings}
+                isDesktopShell={isDesktopShell}
+                audioInputDevices={audioInputDevices}
+                isLoadingDevices={isLoadingDevices}
+                isSaving={isSaving}
+                isTestingVoice={isTestingVoice}
+                shortcutStatuses={shortcutStatuses}
+                onRefreshAudioDevices={onRefreshAudioDevices}
+                onSaveSettings={onSaveSettings}
+                onTestVoiceInput={onTestVoiceInput}
+                onSuspendGlobalShortcuts={onSuspendGlobalShortcuts}
+                onCaptureStateChange={onCaptureShortcutChange}
               />
             ) : activeTab === "models" ? (
               <ModelsSection

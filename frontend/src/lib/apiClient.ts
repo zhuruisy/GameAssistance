@@ -18,6 +18,13 @@ import type {
   TTSPreviewRequestPayload,
   TTSPreviewResponsePayload,
   TTSStatusPayload,
+  VoicePttCancelResponsePayload,
+  VoicePttStartRequestPayload,
+  VoicePttStartResponsePayload,
+  VoicePttStopResponsePayload,
+  VoicePttToggleResponsePayload,
+  VoiceTestRequestPayload,
+  VoiceTestResponsePayload,
 } from "../types/events";
 
 export interface ApiRequestOptions {
@@ -356,6 +363,75 @@ export function previewTts(
 ): Promise<TTSPreviewResponsePayload> {
   return requestJson<TTSPreviewResponsePayload>(
     "/api/tts/preview",
+    "POST",
+    requestBody ?? {},
+    options,
+  );
+}
+
+export function toggleSessionPause(
+  options?: ApiRequestOptions,
+): Promise<ControllerSnapshotPayload> {
+  return requestJson<ControllerSnapshotPayload>(
+    "/api/session/toggle-pause",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function startVoicePtt(
+  requestBody?: VoicePttStartRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<VoicePttStartResponsePayload> {
+  return requestJson<VoicePttStartResponsePayload>(
+    "/api/voice/ptt/start",
+    "POST",
+    requestBody ?? { source: "ui" },
+    options,
+  );
+}
+
+export function stopVoicePtt(
+  options?: ApiRequestOptions,
+): Promise<VoicePttStopResponsePayload> {
+  return requestJson<VoicePttStopResponsePayload>(
+    "/api/voice/ptt/stop",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function toggleVoicePtt(
+  requestBody?: VoicePttStartRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<VoicePttToggleResponsePayload> {
+  return requestJson<VoicePttToggleResponsePayload>(
+    "/api/voice/ptt/toggle",
+    "POST",
+    requestBody ?? { source: "ui" },
+    options,
+  );
+}
+
+export function cancelVoicePtt(
+  options?: ApiRequestOptions,
+): Promise<VoicePttCancelResponsePayload> {
+  return requestJson<VoicePttCancelResponsePayload>(
+    "/api/voice/ptt/cancel",
+    "POST",
+    undefined,
+    options,
+  );
+}
+
+export function testVoiceInput(
+  requestBody?: VoiceTestRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<VoiceTestResponsePayload> {
+  return requestJson<VoiceTestResponsePayload>(
+    "/api/voice/test",
     "POST",
     requestBody ?? {},
     options,

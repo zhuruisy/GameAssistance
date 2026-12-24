@@ -52,6 +52,7 @@ SSEEventType = Literal[
     "reply_cancelled",
     "state_updated",
     "tts_status",
+    "voice_status",
     "settings_updated",
     "session_error",
 ]
@@ -362,6 +363,58 @@ def build_tts_status_payload(
     }
 
 
+def build_voice_status_payload(
+    *,
+    state: Literal["idle", "recording", "transcribing", "error"] = "idle",
+    trigger_mode: Literal["hold", "toggle"] = "hold",
+    input_device: str | None = None,
+    started_at_epoch: float | None = None,
+    duration_seconds: float | None = None,
+    rms_level: float | None = None,
+    last_transcript: str | None = None,
+    last_stt_latency_seconds: float | None = None,
+    last_stt_model: str | None = None,
+    error_message: str | None = None,
+) -> dict[str, Any]:
+    """Build the normalized payload for ``voice_status`` events and controller snapshots."""
+    if state not in ("idle", "recording", "transcribing", "error"):
+        raise ValueError(
+            f"state must be 'idle', 'recording', 'transcribing', or 'error' (got {state!r})."
+        )
+    if trigger_mode not in ("hold", "toggle"):
+        raise ValueError(
+            f"trigger_mode must be 'hold' or 'toggle' (got {trigger_mode!r})."
+        )
+    return {
+        "state": state,
+        "trigger_mode": trigger_mode,
+        "input_device": input_device,
+        "started_at_epoch": _round_optional(
+            started_at_epoch,
+            3,
+            parameter_name="started_at_epoch",
+        ),
+        "duration_seconds": _round_optional(
+            duration_seconds,
+            3,
+            parameter_name="duration_seconds",
+        ),
+        "rms_level": _round_optional(
+            rms_level,
+            5,
+            parameter_name="rms_level",
+        ),
+        "last_transcript": last_transcript,
+        "last_stt_latency_seconds": _round_optional(
+            last_stt_latency_seconds,
+            3,
+            parameter_name="last_stt_latency_seconds",
+        ),
+        "last_stt_model": last_stt_model,
+        "error_message": error_message,
+    }
+
+
 def build_tool_activity_payload(
     *,
     reply_id: int,
@@ -444,6 +497,7 @@ def build_controller_snapshot_payload(
     dry_run: bool = False,
     session_log_path: Path | str | None = None,
     tts_status: Mapping[str, Any] | None = None,
+    voice_status: Mapping[str, Any] | None = None,
     subscribers_count: int = 0,
     last_event_id: int = 0,
     chat_history: Sequence[Mapping[str, Any]] = (),
@@ -481,6 +535,11 @@ def build_controller_snapshot_payload(
         if tts_status is not None
         else build_tts_status_payload(enabled=False, status_reason="idle")
     )
+    resolved_voice = (
+        _sanitize_json_value(dict(voice_status))
+        if voice_status is not None
+        else build_voice_status_payload()
+    )
 
     return {
         "active": bool(active),
@@ -499,6 +558,7 @@ def build_controller_snapshot_payload(
         "subscribers_count": subscribers_count,
         "last_event_id": last_event_id,
         "tts": resolved_tts,
+        "voice": resolved_voice,
         "session": serialized_session,
         "chat_history": _sanitize_json_value(list(chat_history)),
     }
@@ -591,6 +651,7 @@ def serialize_session_event(
                 "text": event.text,
                 "tier": event.tier,
                 "frame_sequence": event.frame_sequence,
+                "input_source": event.input_source,
             },
         )
 
@@ -788,6 +849,7 @@ __all__ = [
     "build_outbound_tool_activity_event",
     "build_tool_activity_payload",
     "build_tts_status_payload",
+    "build_voice_status_payload",
     "format_sse_event",
     "format_sse_keepalive",
     "serialize_decision_outcome",

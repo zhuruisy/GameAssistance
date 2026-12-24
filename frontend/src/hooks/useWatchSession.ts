@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import {
   askQuestion as askQuestionRequest,
   cancelReply as cancelReplyRequest,
+  cancelVoicePtt as cancelVoicePttRequest,
   clearChat as clearChatRequest,
   pauseSession as pauseSessionRequest,
   resolveApiUrl,
@@ -9,7 +10,10 @@ import {
   sendChat as sendChatRequest,
   setMute as setMuteRequest,
   startSession as startSessionRequest,
+  startVoicePtt as startVoicePttRequest,
   stopSession as stopSessionRequest,
+  stopVoicePtt as stopVoicePttRequest,
+  toggleVoicePtt as toggleVoicePttRequest,
 } from "../lib/apiClient";
 import {
   createInitialWatchSessionState,
@@ -30,6 +34,11 @@ import {
   type SSEEventType,
   type TTSStatusPayload,
   type TypedSSEEnvelope,
+  type VoicePttCancelResponsePayload,
+  type VoicePttStartRequestPayload,
+  type VoicePttStartResponsePayload,
+  type VoicePttStopResponsePayload,
+  type VoicePttToggleResponsePayload,
 } from "../types/events";
 
 export interface EventSourceLike {
@@ -68,6 +77,14 @@ export interface WatchSessionActions {
   ) => Promise<SessionAskResponsePayload>;
   sendChat: (requestBody: ChatRequestPayload) => Promise<ChatResponsePayload>;
   clearChat: () => Promise<ClearChatResponsePayload>;
+  startVoicePtt: (
+    requestBody?: VoicePttStartRequestPayload,
+  ) => Promise<VoicePttStartResponsePayload>;
+  stopVoicePtt: () => Promise<VoicePttStopResponsePayload>;
+  toggleVoicePtt: (
+    requestBody?: VoicePttStartRequestPayload,
+  ) => Promise<VoicePttToggleResponsePayload>;
+  cancelVoicePtt: () => Promise<VoicePttCancelResponsePayload>;
   dismissError: () => void;
 }
 
@@ -315,6 +332,44 @@ export function useWatchSession(
     return result;
   }, [requestOptions]);
 
+  const startVoicePtt = useCallback(
+    async (requestBody?: VoicePttStartRequestPayload) => {
+      const response = await startVoicePttRequest(requestBody, requestOptions);
+      if (response?.voice) {
+        dispatch({ type: "apply_voice_status", payload: response.voice });
+      }
+      return response;
+    },
+    [requestOptions],
+  );
+
+  const stopVoicePtt = useCallback(async () => {
+    const response = await stopVoicePttRequest(requestOptions);
+    if (response?.voice) {
+      dispatch({ type: "apply_voice_status", payload: response.voice });
+    }
+    return response;
+  }, [requestOptions]);
+
+  const toggleVoicePtt = useCallback(
+    async (requestBody?: VoicePttStartRequestPayload) => {
+      const response = await toggleVoicePttRequest(requestBody, requestOptions);
+      if (response?.voice) {
+        dispatch({ type: "apply_voice_status", payload: response.voice });
+      }
+      return response;
+    },
+    [requestOptions],
+  );
+
+  const cancelVoicePtt = useCallback(async () => {
+    const response = await cancelVoicePttRequest(requestOptions);
+    if (response?.voice) {
+      dispatch({ type: "apply_voice_status", payload: response.voice });
+    }
+    return response;
+  }, [requestOptions]);
+
   const dismissError = useCallback(() => {
     dispatch({ type: "dismiss_error" });
   }, []);
@@ -331,6 +386,10 @@ export function useWatchSession(
       askQuestion,
       sendChat,
       clearChat,
+      startVoicePtt,
+      stopVoicePtt,
+      toggleVoicePtt,
+      cancelVoicePtt,
       dismissError,
     },
   };

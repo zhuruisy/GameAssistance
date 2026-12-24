@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
 import { MatchStateDrawer } from "./components/MatchStateDrawer";
@@ -34,9 +34,12 @@ import {
   isTauriDesktopRuntime,
   loadSavedDesktopLayoutMode,
   readWindowAlwaysOnTop,
+  setDesktopShortcutsSuspended,
   setWindowAlwaysOnTop,
+  syncDesktopGlobalShortcuts,
   type BackendStatusSnapshot,
   type DesktopWindowLayoutMode,
+  type ShortcutRegistrationStatusPayload,
 } from "./lib/tauriDesktop";
 
 export interface AppProps {
@@ -67,6 +70,10 @@ export function App({ sessionOptions }: AppProps) {
   const [isControlBusy, setIsControlBusy] = useState(false);
   const [activeView, setActiveView] = useState<"chat" | "settings">("chat");
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("api_keys");
+  const [shortcutStatuses, setShortcutStatuses] = useState<
+    ShortcutRegistrationStatusPayload[]
+  >([]);
+  const [isCapturingShortcut, setIsCapturingShortcut] = useState(false);
 
   const hasChatMessages = state.chatMessages.length > 0;
   const [isConnectCardOpen, setIsConnectCardOpen] = useState(!hasChatMessages);
@@ -155,9 +162,64 @@ export function App({ sessionOptions }: AppProps) {
     };
   }, [isDesktopShell, state.connectionState]);
 
+  // Sync OS global shortcuts inside Tauri whenever saved settings change.
+  const shortcutPtt = appSettings.settings?.values.shortcut_ptt;
+  const shortcutCancel = appSettings.settings?.values.shortcut_cancel;
+  const shortcutMute = appSettings.settings?.values.shortcut_mute;
+  const shortcutPause = appSettings.settings?.values.shortcut_pause;
+  const voiceTriggerMode =
+    appSettings.settings?.values.voice_trigger_mode ?? "hold";
+
+  useEffect(() => {
+    if (!isDesktopShell || !appSettings.settings) {
+      return;
+    }
+    let isDisposed = false;
+    void syncDesktopGlobalShortcuts({
+      shortcut_ptt: shortcutPtt ?? null,
+      shortcut_cancel: shortcutCancel ?? null,
+      shortcut_mute: shortcutMute ?? null,
+      shortcut_pause: shortcutPause ?? null,
+      voice_trigger_mode: voiceTriggerMode,
+    })
+      .then((statuses) => {
+        if (!isDisposed && Array.isArray(statuses)) {
+          setShortcutStatuses(statuses);
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal IPC sync errors in dev/test environments.
+      });
+    return () => {
+      isDisposed = true;
+    };
+  }, [
+    isDesktopShell,
+    appSettings.settings,
+    shortcutPtt,
+    shortcutCancel,
+    shortcutMute,
+    shortcutPause,
+    voiceTriggerMode,
+  ]);
+
+  const handleSuspendGlobalShortcuts = useCallback(
+    async (suspended: boolean): Promise<void> => {
+      if (!isDesktopShell) {
+        return;
+      }
+      try {
+        await setDesktopShortcutsSuspended(suspended);
+      } catch {
+        // Ignore non-fatal IPC errors.
+      }
+    },
+    [isDesktopShell],
+  );
+
   // Pressing Escape in Settings view returns cleanly to Chat without firing watch cancel.
   useEffect(() => {
-    if (activeView !== "settings") {
+    if (activeView !== "settings" || isCapturingShortcut) {
       return;
     }
     const handleSettingsEscape = (keyboardEvent: globalThis.KeyboardEvent) => {
@@ -174,7 +236,7 @@ export function App({ sessionOptions }: AppProps) {
     return () => {
       window.removeEventListener("keydown", handleSettingsEscape);
     };
-  }, [activeView]);
+  }, [activeView, isCapturingShortcut]);
 
   const handleToggleAlwaysOnTop = async (): Promise<void> => {
     if (!isDesktopShell || isAlwaysOnTopBusy) {
@@ -458,12 +520,15 @@ export function App({ sessionOptions }: AppProps) {
             activeSessionRunning={state.active}
             ttsStatus={state.tts}
             audioDevices={appSettings.audioDevices}
+            audioInputDevices={appSettings.audioInputDevices}
             isLoadingDevices={appSettings.isLoadingDevices}
             liveVolume={appSettings.liveVolume}
             isSaving={appSettings.isSaving}
             isPreviewing={appSettings.isPreviewing}
+            isTestingVoice={appSettings.isTestingVoice}
             isDesktopShell={isDesktopShell}
             desktopLayoutMode={desktopLayoutMode}
+            shortcutStatuses={shortcutStatuses}
             onRefreshSettings={appSettings.refreshSettings}
             onRefreshAudioDevices={appSettings.refreshAudioDevices}
             onLiveVolumeChange={appSettings.setLiveVolume}
@@ -471,6 +536,9 @@ export function App({ sessionOptions }: AppProps) {
             onSaveSettings={appSettings.saveSettings}
             onPreviewVoice={appSettings.previewVoice}
             onTestApiKey={appSettings.runTestApiKey}
+            onTestVoiceInput={appSettings.runTestVoiceInput}
+            onSuspendGlobalShortcuts={handleSuspendGlobalShortcuts}
+            onCaptureShortcutChange={setIsCapturingShortcut}
             onChangeDesktopLayoutMode={handleChangeDesktopLayoutMode}
           />
         ) : (
@@ -668,8 +736,16 @@ export function App({ sessionOptions }: AppProps) {
                 active={state.active}
                 isReplyStreaming={state.isReplyStreaming}
                 isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
+                voice={state.voice}
+                voiceTriggerMode={voiceTriggerMode}
+                shortcutPttLabel={savedValues?.shortcut_ptt ?? null}
+                isDesktopShell={isDesktopShell}
                 onSendChat={actions.sendChat}
                 onCancel={actions.cancelReply}
+                onStartVoicePtt={actions.startVoicePtt}
+                onStopVoicePtt={actions.stopVoicePtt}
+                onToggleVoicePtt={actions.toggleVoicePtt}
+                onCancelVoicePtt={actions.cancelVoicePtt}
               />
             </main>
           </div>

@@ -1,27 +1,75 @@
 pub mod backend;
+pub mod shortcuts;
 
 use backend::{BackendStatusSnapshot, BackendSupervisor};
-use tauri::Manager;
+use shortcuts::{
+    GlobalShortcutController, ShortcutRegistrationStatus, ShortcutSyncRequest,
+};
+use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 fn get_backend_status(supervisor: tauri::State<'_, BackendSupervisor>) -> BackendStatusSnapshot {
     supervisor.status_snapshot()
 }
 
+#[tauri::command]
+fn sync_global_shortcuts(
+    app_handle: AppHandle,
+    controller: tauri::State<'_, GlobalShortcutController>,
+    request: ShortcutSyncRequest,
+) -> Vec<ShortcutRegistrationStatus> {
+    controller.sync_shortcuts(&app_handle, request)
+}
+
+#[tauri::command]
+fn get_global_shortcut_statuses(
+    controller: tauri::State<'_, GlobalShortcutController>,
+) -> Vec<ShortcutRegistrationStatus> {
+    controller.statuses()
+}
+
+#[tauri::command]
+fn set_global_shortcuts_suspended(
+    app_handle: AppHandle,
+    controller: tauri::State<'_, GlobalShortcutController>,
+    suspended: bool,
+) -> Result<(), String> {
+    controller.set_suspended(&app_handle, suspended)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend_supervisor = BackendSupervisor::new_default();
     let startup_supervisor = backend_supervisor.clone();
+    let shortcut_controller = GlobalShortcutController::new_default();
 
     let application = tauri::Builder::default()
         .manage(backend_supervisor)
-        .invoke_handler(tauri::generate_handler![get_backend_status])
+        .manage(shortcut_controller)
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app_handle, shortcut, event| {
+                    app_handle
+                        .state::<GlobalShortcutController>()
+                        .handle_plugin_event(shortcut, event.state());
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            get_backend_status,
+            sync_global_shortcuts,
+            get_global_shortcut_statuses,
+            set_global_shortcuts_suspended
+        ])
         .setup(move |_application| {
             startup_supervisor.start_in_background();
             Ok(())
         })
         .on_window_event(|window, window_event| {
             if matches!(window_event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                window
+                    .state::<GlobalShortcutController>()
+                    .unregister_all(window.app_handle());
                 window.state::<BackendSupervisor>().shutdown();
             }
         })
@@ -33,6 +81,9 @@ pub fn run() {
             run_event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
+            application_handle
+                .state::<GlobalShortcutController>()
+                .unregister_all(application_handle);
             application_handle.state::<BackendSupervisor>().shutdown();
         }
     });

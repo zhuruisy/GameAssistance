@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import type { VoiceTriggerMode } from "../types/events";
 import { isTauriRuntimeWindow, type RuntimeWindowLike } from "./apiClient";
 
 export type BackendLifecycleMode =
@@ -16,6 +17,33 @@ export interface BackendStatusSnapshot {
 }
 
 export type DesktopWindowLayoutMode = "standard" | "compact";
+
+export type ShortcutActionId =
+  | "push_to_talk"
+  | "cancel"
+  | "mute"
+  | "toggle_pause";
+
+export type ShortcutRegistrationState =
+  | "registered"
+  | "disabled"
+  | "conflict"
+  | "invalid";
+
+export interface ShortcutSyncRequestPayload {
+  readonly shortcut_ptt: string | null;
+  readonly shortcut_cancel: string | null;
+  readonly shortcut_mute: string | null;
+  readonly shortcut_pause: string | null;
+  readonly voice_trigger_mode: VoiceTriggerMode;
+}
+
+export interface ShortcutRegistrationStatusPayload {
+  readonly action: ShortcutActionId;
+  readonly shortcut: string | null;
+  readonly state: ShortcutRegistrationState;
+  readonly detail: string | null;
+}
 
 export const DESKTOP_LAYOUT_MODE_STORAGE_KEY =
   "game_assistance.desktop_layout_mode";
@@ -96,4 +124,38 @@ export async function fetchDesktopBackendStatus(
     return null;
   }
   return invoke<BackendStatusSnapshot>("get_backend_status");
+}
+
+export async function syncDesktopGlobalShortcuts(
+  request: ShortcutSyncRequestPayload,
+  targetWindow?: RuntimeWindowLike,
+): Promise<ShortcutRegistrationStatusPayload[]> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return [];
+  }
+  return invoke<ShortcutRegistrationStatusPayload[]>("sync_global_shortcuts", {
+    request,
+  });
+}
+
+export async function fetchDesktopShortcutStatuses(
+  targetWindow?: RuntimeWindowLike,
+): Promise<ShortcutRegistrationStatusPayload[]> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return [];
+  }
+  return invoke<ShortcutRegistrationStatusPayload[]>(
+    "get_global_shortcut_statuses",
+  );
+}
+
+export async function setDesktopShortcutsSuspended(
+  suspended: boolean,
+  targetWindow?: RuntimeWindowLike,
+): Promise<boolean> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return false;
+  }
+  await invoke<void>("set_global_shortcuts_suspended", { suspended });
+  return true;
 }

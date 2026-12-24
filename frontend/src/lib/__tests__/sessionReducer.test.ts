@@ -848,4 +848,79 @@ describe("watchSessionReducer", () => {
     expect(state.matchState?.structured_fields.gold.value).toBe(2450);
     expect(state.lastStateUpdateFrame).toBe(15);
   });
+
+  it("tracks voice_status SSE transitions and tags voice user_message inputSource", () => {
+    let state = createInitialWatchSessionState();
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 10,
+        event_type: "voice_status",
+        timestamp_epoch: 1020,
+        timestamp_iso: null,
+        payload: {
+          state: "recording",
+          trigger_mode: "hold",
+          input_device: "USB Gaming Mic",
+          started_at_epoch: 1020,
+          duration_seconds: null,
+          rms_level: null,
+          last_transcript: null,
+          last_stt_latency_seconds: null,
+          last_stt_model: null,
+          error_message: null,
+        },
+      },
+    });
+    expect(state.voice.state).toBe("recording");
+    expect(state.activityPulse).toContain("正在聆听");
+
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 11,
+        event_type: "voice_status",
+        timestamp_epoch: 1022,
+        timestamp_iso: null,
+        payload: {
+          state: "transcribing",
+          trigger_mode: "hold",
+          input_device: "USB Gaming Mic",
+          started_at_epoch: null,
+          duration_seconds: 2.1,
+          rms_level: 0.14,
+          last_transcript: null,
+          last_stt_latency_seconds: null,
+          last_stt_model: null,
+          error_message: null,
+        },
+      },
+    });
+    expect(state.voice.state).toBe("transcribing");
+    expect(state.activityPulse).toContain("转写");
+
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 12,
+        event_type: "user_message",
+        timestamp_epoch: 1023,
+        timestamp_iso: null,
+        payload: {
+          question_id: 88,
+          text: "对面幽鬼出 BKB 了吗？",
+          tier: "medium",
+          frame_sequence: 120,
+          input_source: "voice",
+        },
+      },
+    });
+    expect(state.chatMessages).toHaveLength(1);
+    expect(state.chatMessages[0]).toMatchObject({
+      kind: "user",
+      questionId: 88,
+      inputSource: "voice",
+      text: "对面幽鬼出 BKB 了吗？",
+    });
+  });
 });

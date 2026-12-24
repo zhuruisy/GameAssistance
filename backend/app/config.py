@@ -15,6 +15,9 @@ GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
 PacingOption = Literal["auto", "fast", "balanced", "strategy"]
 VideoModeOption = Literal["off", "dual_frame", "mp4"]
+VoiceTriggerModeOption = Literal["hold", "toggle"]
+VoiceInGameModeOption = Literal["fast", "medium", "strong", "agent"]
+VoiceSttProviderOption = Literal["auto", "gemini", "openrouter", "openai"]
 
 
 class Settings(BaseSettings):
@@ -76,9 +79,29 @@ class Settings(BaseSettings):
     default_video_mode: VideoModeOption = "dual_frame"
     enable_session_log_default: bool = True
 
-    @field_validator("tts_output_device", mode="before")
+    shortcut_ptt: str | None = "F8"
+    shortcut_cancel: str | None = "Alt+Shift+X"
+    shortcut_mute: str | None = "Alt+Shift+M"
+    shortcut_pause: str | None = "Alt+Shift+P"
+    voice_trigger_mode: VoiceTriggerModeOption = "hold"
+    voice_in_game_mode: VoiceInGameModeOption = "medium"
+    voice_input_device: str | None = None
+    voice_stt_provider: VoiceSttProviderOption = "auto"
+    voice_stt_model: str | None = None
+    voice_cue_enabled: bool = True
+
+    @field_validator(
+        "tts_output_device",
+        "shortcut_ptt",
+        "shortcut_cancel",
+        "shortcut_mute",
+        "shortcut_pause",
+        "voice_input_device",
+        "voice_stt_model",
+        mode="before",
+    )
     @classmethod
-    def _normalize_optional_output_device(cls, value: object) -> object:
+    def _normalize_optional_string_field(cls, value: object) -> object:
         if value is None:
             return None
         if isinstance(value, str):

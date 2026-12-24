@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, Mic } from "lucide-react";
 import { m } from "motion/react";
 import { Streamdown } from "streamdown/core";
 import { cn } from "../lib/cn";
@@ -137,6 +137,16 @@ export function ChatMessageRow({
           <div className="flex select-none flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <Badge variant="user">你</Badge>
+              {item.inputSource === "voice" ? (
+                <Badge
+                  variant="muted"
+                  title="语音提问"
+                  className="inline-flex items-center gap-1 text-[10px]"
+                >
+                  <Mic className="h-2.5 w-2.5" aria-hidden="true" />
+                  语音
+                </Badge>
+              ) : null}
               <Badge variant="muted" className="font-mono text-[10px]">
                 {TIER_SHORT_LABELS[item.tier]}
               </Badge>

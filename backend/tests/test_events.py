@@ -19,6 +19,7 @@ from app.events import (
     build_outbound_tool_activity_event,
     build_tool_activity_payload,
     build_tts_status_payload,
+    build_voice_status_payload,
     format_sse_event,
     format_sse_keepalive,
     serialize_session_event,
@@ -290,6 +291,7 @@ class TestSessionEventSerialization(unittest.TestCase):
                 "text": "先出 BKB 还是分身？",
                 "tier": "strong",
                 "frame_sequence": 21,
+                "input_source": "text",
             },
         )
 
@@ -757,12 +759,47 @@ class TestSSEFramingAndValidation(unittest.TestCase):
 
 
 class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
-    """Verify the 14 SSE events (including tool_activity & settings_updated), match_state delta, and agent_backend."""
+    """Verify the 15 SSE events (including voice_status), match_state delta, and agent_backend."""
 
-    def test_known_sse_event_types_has_fourteen_named_events(self) -> None:
-        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 14)
+    def test_known_sse_event_types_has_fifteen_named_events(self) -> None:
+        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 15)
         self.assertIn("tool_activity", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("settings_updated", KNOWN_SSE_EVENT_TYPES)
+        self.assertIn("voice_status", KNOWN_SSE_EVENT_TYPES)
+
+    def test_voice_status_payload_and_user_message_input_source(self) -> None:
+        voice_payload = build_voice_status_payload(
+            state="transcribing",
+            trigger_mode="toggle",
+            input_device="USB Gaming Mic",
+            duration_seconds=2.3456,
+            rms_level=0.123456,
+            last_transcript="这波能打吗？",
+            last_stt_latency_seconds=0.4567,
+            last_stt_model="gemini-3.5-transcribe",
+        )
+        self.assertEqual(voice_payload["state"], "transcribing")
+        self.assertEqual(voice_payload["trigger_mode"], "toggle")
+        self.assertEqual(voice_payload["duration_seconds"], 2.346)
+        self.assertEqual(voice_payload["rms_level"], 0.12346)
+        self.assertEqual(voice_payload["last_stt_latency_seconds"], 0.457)
+
+        event_type, _, user_payload = serialize_session_event(
+            UserQuestionEvent(
+                question_id=9,
+                text="对面幽鬼出 BKB 了吗？",
+                tier="medium",
+                frame_sequence=42,
+                timestamp_epoch=1766430105.0,
+                input_source="voice",
+            )
+        )
+        self.assertEqual(event_type, "user_message")
+        self.assertEqual(user_payload["input_source"], "voice")
+
+        idle_snapshot = build_controller_snapshot_payload(active=False)
+        self.assertEqual(idle_snapshot["voice"]["state"], "idle")
+        self.assertEqual(idle_snapshot["voice"]["trigger_mode"], "hold")
 
     def test_tool_activity_payload_and_single_line_sse_framing(self) -> None:
         started_payload = build_tool_activity_payload(

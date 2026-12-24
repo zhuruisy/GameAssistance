@@ -33,9 +33,12 @@ import { App } from "../App";
 import {
   DESKTOP_LAYOUT_MODE_STORAGE_KEY,
   fetchDesktopBackendStatus,
+  fetchDesktopShortcutStatuses,
   isTauriDesktopRuntime,
   readWindowAlwaysOnTop,
+  setDesktopShortcutsSuspended,
   setWindowAlwaysOnTop,
+  syncDesktopGlobalShortcuts,
 } from "../lib/tauriDesktop";
 
 class StubEventSource implements EventSourceLike {
@@ -78,6 +81,17 @@ describe("tauriDesktop integration", () => {
     expect(await readWindowAlwaysOnTop()).toBe(false);
     expect(await setWindowAlwaysOnTop(true)).toBe(false);
     expect(await fetchDesktopBackendStatus()).toBeNull();
+    expect(
+      await syncDesktopGlobalShortcuts({
+        shortcut_ptt: "F8",
+        shortcut_cancel: "Alt+Shift+X",
+        shortcut_mute: "Alt+Shift+M",
+        shortcut_pause: "Alt+Shift+P",
+        voice_trigger_mode: "hold",
+      }),
+    ).toEqual([]);
+    expect(await fetchDesktopShortcutStatuses()).toEqual([]);
+    expect(await setDesktopShortcutsSuspended(true)).toBe(false);
     expect(mockGetCurrentWindow).not.toHaveBeenCalled();
     expect(mockInvoke).not.toHaveBeenCalled();
 
@@ -218,5 +232,43 @@ describe("tauriDesktop integration", () => {
     const alertBanner = await screen.findByRole("alert");
     expect(alertBanner).toHaveTextContent("[backend_supervisor]");
     expect(alertBanner).toHaveTextContent("未找到 uv 可执行文件");
+  });
+
+  it("invokes Tauri global shortcut sync and suspend commands inside desktop runtime", async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+    mockInvoke.mockResolvedValueOnce([
+      {
+        action: "push_to_talk",
+        shortcut: "F8",
+        state: "registered",
+        detail: "已注册全局热键 F8",
+      },
+    ]);
+    mockInvoke.mockResolvedValueOnce(undefined);
+
+    const statuses = await syncDesktopGlobalShortcuts({
+      shortcut_ptt: "F8",
+      shortcut_cancel: "Alt+Shift+X",
+      shortcut_mute: "Alt+Shift+M",
+      shortcut_pause: "Alt+Shift+P",
+      voice_trigger_mode: "hold",
+    });
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].state).toBe("registered");
+    expect(mockInvoke).toHaveBeenCalledWith("sync_global_shortcuts", {
+      request: {
+        shortcut_ptt: "F8",
+        shortcut_cancel: "Alt+Shift+X",
+        shortcut_mute: "Alt+Shift+M",
+        shortcut_pause: "Alt+Shift+P",
+        voice_trigger_mode: "hold",
+      },
+    });
+
+    expect(await setDesktopShortcutsSuspended(true)).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("set_global_shortcuts_suspended", {
+      suspended: true,
+    });
   });
 });

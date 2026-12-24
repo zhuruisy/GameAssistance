@@ -26,12 +26,15 @@ from app.api.schemas import (
     ChatMode,
     ChatRequest,
     DEFAULT_TTS_PREVIEW_TEXT,
+    HotkeyActionRequest,
     MuteRequest,
     SessionAskRequest,
     SessionStartRequest,
     SettingsUpdateRequest,
     TTSPreviewRequest,
     TestApiKeyRequest,
+    VoicePttStartRequest,
+    VoiceTestRequest,
 )
 
 if TYPE_CHECKING:
@@ -62,6 +65,7 @@ __all__ = [
     "DEFAULT_KEEPALIVE_INTERVAL_SECONDS",
     "DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE",
     "DEFAULT_TTS_PREVIEW_TEXT",
+    "HotkeyActionRequest",
     "MuteRequest",
     "SessionAskRequest",
     "SessionConflictError",
@@ -70,6 +74,8 @@ __all__ = [
     "SettingsUpdateRequest",
     "TTSPreviewRequest",
     "TestApiKeyRequest",
+    "VoicePttStartRequest",
+    "VoiceTestRequest",
     "get_session_controller",
     "router",
 ]

@@ -114,6 +114,16 @@ function makeSettingsView(
       default_pacing: "auto",
       default_video_mode: "dual_frame",
       enable_session_log_default: true,
+      shortcut_ptt: "F8",
+      shortcut_cancel: "Alt+Shift+X",
+      shortcut_mute: "Alt+Shift+M",
+      shortcut_pause: "Alt+Shift+P",
+      voice_trigger_mode: "hold",
+      voice_in_game_mode: "medium",
+      voice_input_device: null,
+      voice_stt_provider: "auto",
+      voice_stt_model: null,
+      voice_cue_enabled: true,
     },
     overridden_fields: [],
     presets: {
@@ -162,6 +172,32 @@ function makeSettingsView(
           strong: ["gpt-6.2-sol"],
           agent: ["gpt-6.2-sol"],
         },
+      },
+      stt_models: {
+        gemini: [
+          {
+            id: "gemini-3.5-transcribe",
+            label: "Gemini 3.5 Transcribe（推荐）",
+          },
+        ],
+        openrouter: [
+          {
+            id: "openai/gpt-4o-mini-transcribe",
+            label: "GPT-4o Mini Transcribe（OpenRouter）",
+          },
+        ],
+        openai: [
+          {
+            id: "gpt-4o-mini-transcribe",
+            label: "GPT-4o Mini Transcribe（OpenAI）",
+          },
+        ],
+      },
+      default_shortcuts: {
+        shortcut_ptt: "F8",
+        shortcut_cancel: "Alt+Shift+X",
+        shortcut_mute: "Alt+Shift+M",
+        shortcut_pause: "Alt+Shift+P",
       },
     },
     ...overrides,
@@ -589,5 +625,218 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
         enable_session_log_default: true,
       });
     });
+  });
+
+  it("configures shortcuts & voice input tab, tests mic transcription, and supports composer hold-to-talk Mic button", async () => {
+    const sources: MockEventSource[] = [];
+    const fetchCalls: Array<{ method: string; url: string; body: unknown }> = [];
+    const baseSettings = makeSettingsView();
+
+    const mockFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        fetchCalls.push({ method, url, body });
+
+        if (url.endsWith("/api/settings") && method === "GET") {
+          return new Response(JSON.stringify(baseSettings), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/api/audio/devices")) {
+          return new Response(
+            JSON.stringify({
+              selected_device: null,
+              selected_output_device: null,
+              selected_input_device: null,
+              devices: [],
+              output_devices: [],
+              input_devices: [
+                {
+                  name: "UGREEN USB MIC",
+                  host_api: "Windows WASAPI",
+                  is_default: true,
+                  is_wasapi: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/settings") && method === "PATCH") {
+          return new Response(
+            JSON.stringify({
+              settings: baseSettings,
+              hot_reload: {
+                volume_applied_live: false,
+                tts_config_applied: false,
+                requires_session_restart_for_models: false,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/voice/test")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              device_name: "UGREEN USB MIC",
+              duration_seconds: 3.0,
+              rms_level: 0.12,
+              peak_level: 0.45,
+              silence_detected: false,
+              transcript: "测试一下语音识别",
+              stt_provider: "gemini",
+              stt_model: "gemini-3.5-transcribe",
+              stt_latency_seconds: 0.52,
+              error: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/voice/ptt/start")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              already_recording: false,
+              voice: {
+                state: "recording",
+                trigger_mode: "hold",
+                input_device: "UGREEN USB MIC",
+                started_at_epoch: 1001,
+                duration_seconds: null,
+                rms_level: null,
+                last_transcript: null,
+                last_stt_latency_seconds: null,
+                last_stt_model: null,
+                error_message: null,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/voice/ptt/stop")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              accepted: true,
+              reason: "transcribing",
+              voice: {
+                state: "transcribing",
+                trigger_mode: "hold",
+                input_device: "UGREEN USB MIC",
+                started_at_epoch: null,
+                duration_seconds: 1.5,
+                rms_level: 0.1,
+                last_transcript: null,
+                last_stt_latency_seconds: null,
+                last_stt_model: null,
+                error_message: null,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 200 });
+      },
+    ) as unknown as typeof fetch;
+
+    render(
+      <App
+        sessionOptions={{
+          apiBaseUrl: "",
+          eventSourceFactory: (url) => {
+            const source = new MockEventSource(url);
+            sources.push(source);
+            return source;
+          },
+          fetchImplementation: mockFetch,
+        }}
+      />,
+    );
+
+    act(() => {
+      sources[0].emitOpen();
+      sources[0].emitNamedEvent({
+        event_id: 1,
+        event_type: "snapshot",
+        timestamp_epoch: 1000,
+        timestamp_iso: null,
+        payload: makeIdleSnapshot(),
+      });
+    });
+
+    // Hold-to-talk Mic button in QuestionComposer calls /api/voice/ptt/start and /stop.
+    const micButton = await screen.findByRole("button", {
+      name: "按住说话语音提问",
+    });
+    fireEvent.pointerDown(micButton, { button: 0, pointerId: 1 });
+    expect(
+      await screen.findByText(/正在聆听语音提问... 松手自动转写发送/),
+    ).toBeInTheDocument();
+
+    fireEvent.pointerUp(micButton, { button: 0, pointerId: 1 });
+    expect(await screen.findByText("正在转写语音...")).toBeInTheDocument();
+
+    // Emit voice-origin user_message -> renders 语音 badge on user bubble.
+    act(() => {
+      sources[0].emitNamedEvent({
+        event_id: 2,
+        event_type: "user_message",
+        timestamp_epoch: 1003,
+        timestamp_iso: null,
+        payload: {
+          question_id: 1,
+          text: "帮我查一下新版本装备",
+          tier: "agent",
+          frame_sequence: null,
+          input_source: "voice",
+        },
+      });
+    });
+    expect(screen.getByText("语音")).toBeInTheDocument();
+
+    // Open Settings -> Shortcuts & Voice tab.
+    fireEvent.click(screen.getByRole("button", { name: "应用设置" }));
+    fireEvent.click(await screen.findByRole("button", { name: "快捷键与语音" }));
+
+    expect(
+      await screen.findByRole("option", { name: /UGREEN USB MIC/ }),
+    ).toBeInTheDocument();
+
+    // Rebind PTT shortcut to F6 via key capture.
+    const capturePttButton = screen.getByRole("button", {
+      name: "录制按键说话 / 语音提问快捷键",
+    });
+    fireEvent.click(capturePttButton);
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F6", code: "F6", bubbles: true }),
+      );
+    });
+    expect(capturePttButton).toHaveTextContent("F6");
+
+    // Switch in-game mode to Agent & save.
+    fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
+    fireEvent.click(screen.getByRole("button", { name: "保存快捷键与语音设置" }));
+    await waitFor(() => {
+      expect(
+        fetchCalls.some(
+          (call) =>
+            call.url.endsWith("/api/settings") &&
+            call.method === "PATCH" &&
+            (call.body as Record<string, unknown>)?.shortcut_ptt === "F6" &&
+            (call.body as Record<string, unknown>)?.voice_in_game_mode === "agent",
+        ),
+      ).toBe(true);
+    });
+
+    // Run 3-second mic & STT diagnostic test.
+    fireEvent.click(
+      screen.getByRole("button", { name: "测试麦克风与转写（3 秒）" }),
+    );
+    expect(await screen.findByText("测试一下语音识别")).toBeInTheDocument();
   });
 });

@@ -546,6 +546,7 @@ class UserQuestionEvent:
     tier: Tier | Literal["agent"]
     frame_sequence: int | None
     timestamp_epoch: float
+    input_source: Literal["text", "voice"] = "text"
 
 
 @dataclass(frozen=True)

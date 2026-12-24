@@ -45,7 +45,7 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["*"],
     )
     application.include_router(router)

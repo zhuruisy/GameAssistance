@@ -15,16 +15,20 @@ from fastapi.responses import StreamingResponse
 from app.api.controller import SessionConflictError, SessionController
 from app.api.schemas import (
     ChatRequest,
+    HotkeyActionRequest,
     MuteRequest,
     SessionAskRequest,
     SessionStartRequest,
     SettingsUpdateRequest,
     TTSPreviewRequest,
     TestApiKeyRequest,
+    VoicePttStartRequest,
+    VoiceTestRequest,
 )
 from app.capture import CaptureError
 from app.engines import EngineError
 from app.tts import TTSError
+from app.voice import VoiceError
 
 
 def get_session_controller(request: Request) -> SessionController:
@@ -115,12 +119,30 @@ async def resume_session(
         ) from None
 
 
+@router.post("/session/toggle-pause")
+async def toggle_pause_session(
+    request_body: HotkeyActionRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Atomically toggle an active watch session between running and paused."""
+    from_hotkey = request_body.from_hotkey if request_body is not None else False
+    try:
+        return await controller.toggle_pause(from_hotkey=from_hotkey)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+
+
 @router.post("/session/cancel")
 async def cancel_reply(
+    request_body: HotkeyActionRequest | None = None,
     controller: SessionController = Depends(get_session_controller),
 ) -> dict[str, bool]:
-    """Cancel any in-flight model reply and interrupt trailing TTS playback."""
-    return await controller.cancel()
+    """Cancel any in-flight voice capture, model reply, and trailing TTS playback."""
+    from_hotkey = request_body.from_hotkey if request_body is not None else False
+    return await controller.cancel(from_hotkey=from_hotkey)
 
 
 @router.post("/session/ask")
@@ -188,7 +210,8 @@ async def mute_tts(
 ) -> dict[str, Any]:
     """Toggle or set TTS mute state and broadcast ``tts_status`` to SSE clients."""
     requested_muted = request_body.muted if request_body is not None else None
-    return await controller.mute(muted=requested_muted)
+    from_hotkey = request_body.from_hotkey if request_body is not None else False
+    return await controller.mute(muted=requested_muted, from_hotkey=from_hotkey)
 
 
 @router.get("/settings")
@@ -238,8 +261,79 @@ async def test_api_key(
 async def list_audio_devices(
     controller: SessionController = Depends(get_session_controller),
 ) -> dict[str, Any]:
-    """Enumerate available Windows WASAPI audio output devices."""
+    """Enumerate available Windows WASAPI audio output and input devices."""
     return await controller.list_audio_devices()
+
+
+@router.post("/voice/ptt/start")
+async def start_voice_ptt(
+    request_body: VoicePttStartRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Interrupt ongoing speech and start push-to-talk microphone capture."""
+    try:
+        return await controller.start_voice_ptt(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except VoiceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/voice/ptt/stop")
+async def stop_voice_ptt(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Stop push-to-talk recording, transcribe speech, and dispatch into ``chat()``."""
+    return await controller.stop_voice_ptt()
+
+
+@router.post("/voice/ptt/toggle")
+async def toggle_voice_ptt(
+    request_body: VoicePttStartRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Toggle push-to-talk recording between started and stopped."""
+    try:
+        return await controller.toggle_voice_ptt(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
+    except VoiceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/voice/ptt/cancel")
+async def cancel_voice_ptt(
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Abort active push-to-talk recording or in-flight STT without sending chat."""
+    return await controller.cancel_voice_ptt()
+
+
+@router.post("/voice/test")
+async def test_voice_input(
+    request_body: VoiceTestRequest | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Record a short diagnostic microphone clip and test configured STT."""
+    try:
+        return await controller.test_voice_input(request_body)
+    except SessionConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
 
 
 @router.post("/tts/preview")

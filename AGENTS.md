@@ -371,25 +371,32 @@ Verification commands:
     npm --prefix frontend run build
     uv --directory backend run python -m unittest discover -s tests
 
-`frontend/src-tauri/` (Tasks 013 & 015, `Tauri v2` + `Rust 2021` + `windows-sys 0.61`):
+`frontend/src-tauri/` (Tasks 013, 015 & 016, `Tauri v2` + `Rust 2021` + `windows-sys 0.61` + `tauri-plugin-global-shortcut 2.4`):
 
 - `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`:
-  minimal desktop crate (no global shortcut plugin), native dark `1080×720`
-  window (`center: true`, `min 380×520`, `decorations: true`,
-  `transparent: false`), and least-privilege ACL granting `core:default`,
-  `core:window:allow-{set,is}-always-on-top`, plus
+  minimal desktop crate with Rust-managed `tauri-plugin-global-shortcut`
+  (`global-hotkey 0.8`, Win32 `RegisterHotKey`, anti-cheat safe, no extra
+  WebView shortcut permissions), native dark `1080×720` window (`center: true`,
+  `min 380×520`, `decorations: true`, `transparent: false`), and least-privilege
+  ACL granting `core:default`, `core:window:allow-{set,is}-always-on-top`, plus
   `core:window:allow-{set-size,inner-size,scale-factor}` for the one-click
   Standard (`1080×720`) ↔ Companion Narrow (`420×780`) layout toggle.
-- `src/backend.rs`, `src/lib.rs`, `src/main.rs`: `#![cfg_attr(not(debug_assertions),
-  windows_subsystem = "windows")]` release entry point, background
-  `BackendSupervisor` (`std::net::TcpStream` JSON `/api/health` probe for Reuse
-  vs Managed spawn vs foreign-port detection, `CREATE_NO_WINDOW` `uv` launch,
-  Win32 `WindowsJobObject` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, idempotent
-  `shutdown()` sending `POST /api/session/stop` before kernel Job reap and
-  `taskkill /T /F` fallback), `get_backend_status` Tauri command, and 4 Rust
-  unit tests (`cargo test`).
+- `src/backend.rs`, `src/shortcuts.rs`, `src/lib.rs`, `src/main.rs`:
+  `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` release
+  entry point, background `BackendSupervisor` (`std::net::TcpStream` JSON
+  `/api/health` probe for Reuse vs Managed spawn vs foreign-port detection,
+  `CREATE_NO_WINDOW` `uv` launch, Win32 `WindowsJobObject` with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, idempotent `shutdown()` sending
+  `POST /api/session/stop` before kernel Job reap and `taskkill /T /F`
+  fallback), `GlobalShortcutController` (binding validation/dedup, Hold/Toggle
+  PTT + Cancel/Mute/TogglePause with OS auto-repeat filtering, key-capture
+  suspension, and dedicated worker thread dispatching direct localhost HTTP
+  POSTs to `127.0.0.1:8000` immune to WebView2 background throttling), Tauri
+  commands (`get_backend_status`, `sync_global_shortcuts`,
+  `get_global_shortcut_statuses`, `set_global_shortcuts_suspended`), and **7**
+  Rust unit tests (`cargo test`).
 
-`frontend/` (Tasks 011, 012, 013 & 015, `Vite 8` + `React 19` + `TypeScript` +
+`frontend/` (Tasks 011, 012, 013, 015 & 016, `Vite 8` + `React 19` + `TypeScript` +
 `Tailwind CSS v4` + `@radix-ui/react-collapsible` + `Streamdown` + `Motion`
 `LazyMotion` + `@tauri-apps/api`):
 
@@ -402,62 +409,95 @@ Verification commands:
 - `src/types/events.ts`, `src/lib/apiClient.ts`, `src/lib/tauriDesktop.ts`,
   `src/lib/sessionReducer.ts`, `src/hooks/useWatchSession.ts`,
   `src/hooks/useAppSettings.ts`, `src/hooks/useMediaQuery.ts`: 1:1 TypeScript
-  wire contracts for all **14** named SSE events (`ALL_SSE_EVENT_TYPES`,
-  including `"tool_activity"` and `"settings_updated"`), full Settings /
-  Audio Devices / TTS Preview / Key Test contracts, typed `fetch` client
-  (`GET`/`POST`/`PATCH`, Tauri auto-targeting `http://127.0.0.1:8000`),
-  runtime-guarded Tauri desktop bridge (Pin + Standard/Compact `LogicalSize`
-  resizing + `get_backend_status`), deterministic reducer, throttled live
-  volume & settings hook, and persistent `EventSource` hook (`1s -> 10s`).
+  wire contracts for all **15** named SSE events (`ALL_SSE_EVENT_TYPES`,
+  including `"tool_activity"`, `"settings_updated"`, and `"voice_status"`),
+  full Settings / Audio Output+Input Devices / TTS Preview / Voice PTT & Test /
+  Key Test contracts, typed `fetch` client (`GET`/`POST`/`PATCH`, Tauri
+  auto-targeting `http://127.0.0.1:8000`), runtime-guarded Tauri desktop bridge
+  (Pin + Standard/Compact `LogicalSize` resizing + `get_backend_status` +
+  global shortcut sync/suspend), deterministic reducer, throttled live volume &
+  settings hook, and persistent `EventSource` hook (`1s -> 10s`).
 - `src/components/` & `src/App.tsx`: full-size responsive dark desktop shell
   (`>= 840px` left workbench sidebar housing Connect card or active session
   controls + inline live TTS volume slider + permanent `[阵容锚点]`/`[OCR]`
-  Match State Inspector, right `max-w-3xl` `ChatFeed` + `QuestionComposer`;
-  `< 840px` collapsing cleanly back into the compact single-column companion
-  layout), `SessionHeader` with Settings toggle and desktop-only Standard ↔
-  Companion Narrow toggle, missing-key onboarding banner, and main-pane
-  full-page `components/settings/` (`SettingsView`, `ApiKeysSection`,
-  `VoiceAudioSection`, `ModelsSection`, `GeneralSection`; **21** Vitest tests).
+  Match State Inspector, right `max-w-3xl` `ChatFeed` + `QuestionComposer` with
+  Hold/Toggle Microphone PTT button, live recording/transcribing status bar,
+  and voice-origin `Mic` message badges; `< 840px` collapsing cleanly back into
+  the compact single-column companion layout), `SessionHeader` with Settings
+  toggle and desktop-only Standard ↔ Companion Narrow toggle, missing-key
+  onboarding banner, automatic Tauri global shortcut sync, and main-pane
+  full-page 5-section `components/settings/` (`SettingsView`, `ApiKeysSection`,
+  `VoiceAudioSection`, `ShortcutsVoiceSection`, `ModelsSection`,
+  `GeneralSection`; **24** Vitest tests).
 
 The FastAPI backend exposes REST session lifecycle controls, unified always-on
-chat (`POST /api/chat` & `POST /api/chat/clear`), persistent DPAPI-protected
-App Settings / WASAPI Audio Devices / Voice Preview / Key Test endpoints,
-legacy screenshot-grounded Q&A (`POST /api/session/ask`), and a persistent
-native JSON SSE event stream (Tasks 010, 011, 012 & 015):
+chat (`POST /api/chat` & `POST /api/chat/clear`), Push-to-Talk voice capture &
+STT (`POST /api/voice/ptt/{start,stop,toggle,cancel}` & `POST /api/voice/test`),
+persistent DPAPI-protected App Settings / WASAPI Output+Input Audio Devices /
+Voice Preview / Key Test endpoints, legacy screenshot-grounded Q&A
+(`POST /api/session/ask`), and a persistent native JSON SSE event stream
+(Tasks 010, 011, 012, 015 & 016):
 
+- `backend/app/voice/` (PEP 562 lazy-loaded package, zero third-party imports
+  on bare `import app.voice`, zero new Python dependencies):
+  - `base.py`: pure-stdlib `AudioInputDevice`, `RecordedAudio`,
+    `TranscriptionRequest`, `TranscriptionResult`, `VoiceError`,
+    `AudioRecorder` / `SpeechToTextProvider` protocols, and
+    `extract_custom_vocabulary_from_match_state()` harvesting live locked
+    heroes/items/game terms for ASR biasing.
+  - `cues.py`: pure-stdlib `math.sin` in-memory ~38–65 ms audio cues
+    (`ptt_start`, `ptt_stop`, `ptt_error`, `hotkey_ack`) played asynchronously
+    via WASAPI Shared honoring user volume & output device.
+  - `recorder.py`: dual-lock deadlock-free `SoundDeviceRecorder` (Windows
+    WASAPI Shared `16 kHz` mono with automatic native-rate/stereo fallback +
+    `numpy` resampling into in-memory WAV, zero disk temp files, max-duration
+    timer), `compute_pcm_levels()`, and `list_audio_input_devices()`.
+  - `transcriber.py`: `GeminiSpeechToTextProvider` (default
+    `gemini-3.5-transcribe` via `v1beta` `interactions.create` + inline
+    `audio/wav` + `mode="smart"` + dynamic `custom_vocabulary`, plus
+    `gemini-3.6-flash` `generate_content` support),
+    `OpenRouterSpeechToTextProvider` (`openai/gpt-4o-mini-transcribe`),
+    `OpenAISpeechToTextProvider` (`gpt-4o-mini-transcribe`), secret redaction,
+    and `auto` precedence factory (`gemini -> openrouter -> openai`).
 - `backend/app/settings_store.py` (zero FastAPI imports): sparse user settings
   store (`%LOCALAPPDATA%\GameAssistance\settings.json`, overridable via
   `GAME_ASSISTANCE_SETTINGS_PATH`) merging `settings.json > .env/env > defaults`,
   zero-dependency Windows DPAPI encryption (`ctypes` `CryptProtectData` /
   `CryptUnprotectData` + `LocalFree`) for API keys (`dpapi:<base64>`),
-  atomic writes, tri-state key update/clear, curated presets, and secret-free
+  atomic writes, tri-state key update/clear, 10 nullable/resettable global
+  shortcut & voice input settings, curated presets, and secret-free
   `build_public_view()`.
 - `backend/app/events.py` (zero FastAPI imports): `OutboundSSEEvent` frozen
-  envelope, **14** named SSE event types (`KNOWN_SSE_EVENT_TYPES`, adding
-  `"tool_activity"` and `"settings_updated"`), 1:1 serializers for all 10
-  `WatchSession` events, uniform `build_controller_snapshot_payload`,
-  `build_tts_status_payload` (including `volume` and `output_device`), and
+  envelope, **15** named SSE event types (`KNOWN_SSE_EVENT_TYPES`, adding
+  `"tool_activity"`, `"settings_updated"`, and `"voice_status"`), 1:1
+  serializers for all 10 `WatchSession` events (with `input_source` on
+  `user_message`), uniform `build_controller_snapshot_payload` (including
+  `"voice"`), `build_tts_status_payload`, `build_voice_status_payload`, and
   RFC/WHATWG-compliant `format_sse_event` / `format_sse_keepalive`.
 - `backend/app/api/` package (PEP 562 lazy route exports so importing `schemas`
   / `controller` never loads FastAPI):
   - `schemas.py` (zero FastAPI imports): Pydantic v2 `SessionStartRequest`,
-    `MuteRequest`, `SessionAskRequest`, `ChatRequest`,
+    `MuteRequest`, `HotkeyActionRequest`, `SessionAskRequest`, `ChatRequest`,
     `SettingsUpdateRequest` (using `model_fields_set` + `reset_fields`),
-    `TTSPreviewRequest`, and `TestApiKeyRequest`.
+    `TTSPreviewRequest`, `TestApiKeyRequest`, `VoicePttStartRequest`, and
+    `VoiceTestRequest`.
   - `controller.py` (zero FastAPI imports): server-lifetime unified
-    `SessionController` coordinator backed by `UserSettingsStore` (live TTS
-    volume/voice/speed/device hot-reload across active/idle/preview players,
-    WASAPI device enumeration, isolated voice preview with immediate TTFA &
-    unified cancel, zero-token header-only API key probe with secret redaction,
-    dual locks, controller-lifetime `chat_history` & `conversation_turns`,
-    dual-track `chat()`, and `SessionRecorder`).
+    `SessionController` coordinator backed by `UserSettingsStore` (Push-to-Talk
+    mic recording with immediate TTS interrupt, `<0.25s` tap & RMS silence
+    guardrails, warm cached STT provider with live `MatchState` vocabulary,
+    cancellable async STT -> `chat()` dispatch, diagnostic 3s mic test, atomic
+    `toggle_pause`, live TTS volume/voice/speed/device hot-reload, WASAPI
+    output & input device enumeration, isolated voice preview, zero-token API
+    key probe, dual locks, controller-lifetime `chat_history` &
+    `conversation_turns`, dual-track `chat()`, and `SessionRecorder`).
   - `routes.py` (only FastAPI submodule in `app/api/`): thin
-    `router = APIRouter(prefix="/api")` serving **17** endpoints:
+    `router = APIRouter(prefix="/api")` serving **23** endpoints:
     `GET /api/health`, `GET /api/session`, `GET /api/events`,
     `POST /api/chat`, `POST /api/chat/clear`,
-    `POST /api/session/{start,stop,pause,resume,cancel,ask,mute}`,
+    `POST /api/session/{start,stop,pause,resume,toggle-pause,cancel,ask,mute}`,
     `GET /api/settings`, `PATCH /api/settings`, `POST /api/settings/test-key`,
-    `GET /api/audio/devices`, and `POST /api/tts/preview`.
+    `GET /api/audio/devices`, `POST /api/tts/preview`,
+    `POST /api/voice/ptt/{start,stop,toggle,cancel}`, and `POST /api/voice/test`.
 - `backend/app/main.py`: `create_app(controller=None)` with FastAPI `lifespan`
   teardown (`await controller.shutdown()`), localhost-only `CORSMiddleware`, and
   default `app = create_app()`.
@@ -754,16 +794,21 @@ guidance, rebalanced non-preachy companion/tactical/strong ratios & bidirectiona
 topic anti-repetition, two-stage post-draft Match Bootstrap with draft-anchor
 cleanup & 150 s sustained-lobby multi-match reset, and automatic post-bootstrap
 HUD OCR calibration + live `HudOcrRuntime` hot-mount with cross-game minimal-HUD
-safety guards), and **Task 015 (Steps 15a–15c)** (full-size `1080×720`
-responsive two-column desktop workbench with one-click `420×780` companion
-narrow toggle + `8.65 MB` Release `.exe`, Windows DPAPI-protected
-`%LOCALAPPDATA%\GameAssistance\settings.json` sparse overrides via
-`settings_store.py`, 15 ms per-frame smooth real-time `0%–150%` TTS volume
-scaling + WASAPI output device enumeration/matching/fallback, 5 Settings /
-Audio / Preview / Zero-Token Key-Test API routes + `settings_updated` 14th SSE
-event, and 4-section main-pane App Settings Center with missing-key onboarding;
-**257 backend tests + 21 frontend Vitest tests + 4 Rust tests** passing) are
-complete (2026-12-24).
-Next up is **Task 016** (global hotkeys + in-game Push-to-Talk voice input).
-The remaining steps are in `tasks/roadmap.md`. Record further decisions here
-as they are made.
+safety guards), and **Task 015 (Steps 15a–15c)** (full-size `1080×720` responsive two-column
+desktop workbench with one-click `420×780` companion narrow toggle, Windows
+DPAPI-protected `%LOCALAPPDATA%\GameAssistance\settings.json`, 15 ms smooth
+real-time `0%–150%` TTS volume + WASAPI output device selection/preview/key
+test, and 4-section App Settings Center), and **Task 016 (Steps 16a–16c)**
+(anti-cheat-safe Rust-managed `tauri-plugin-global-shortcut 2.4` /
+`global-hotkey 0.8` Win32 `RegisterHotKey` with direct non-blocking localhost
+HTTP dispatch for `F8` Hold/Toggle Push-to-Talk + `Alt+Shift+{X,M,P}` Cancel /
+Mute / Toggle-Pause, PEP 562 lazy `backend/app/voice/` WASAPI Shared 16 kHz WAV
+capture + pure-stdlib soft audio cues + `gemini-3.5-transcribe` `mode="smart"`
+with dynamic `MatchState` `custom_vocabulary` biasing and OpenRouter/OpenAI STT
+fallback, 23 REST / 15 SSE including `voice_status`, 5-section Settings Center
+with key-capture recorder & 3-second mic/STT diagnostic test, `QuestionComposer`
+Mic button & voice status bar, and `8.82 MB` Release `.exe`; **270 backend
+tests + 24 frontend Vitest tests + 7 Rust tests** passing) are complete
+(2026-12-24).
+Next up are **017+ enhancements** tracked in `tasks/roadmap.md`. Record further
+decisions here as they are made.

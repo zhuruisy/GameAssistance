@@ -41,6 +41,7 @@ export type SSEEventType =
   | "reply_cancelled"
   | "state_updated"
   | "tts_status"
+  | "voice_status"
   | "settings_updated"
   | "session_error";
 
@@ -57,9 +58,28 @@ export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
   "reply_cancelled",
   "state_updated",
   "tts_status",
+  "voice_status",
   "settings_updated",
   "session_error",
 ] as const;
+
+export type VoiceStatusState = "idle" | "recording" | "transcribing" | "error";
+export type VoiceTriggerMode = "hold" | "toggle";
+export type VoiceSttProvider = "auto" | "gemini" | "openrouter" | "openai";
+export type VoiceInputSource = "text" | "voice";
+
+export interface VoiceStatusPayload {
+  state: VoiceStatusState;
+  trigger_mode: VoiceTriggerMode;
+  input_device: string | null;
+  started_at_epoch: number | null;
+  duration_seconds: number | null;
+  rms_level: number | null;
+  last_transcript: string | null;
+  last_stt_latency_seconds: number | null;
+  last_stt_model: string | null;
+  error_message: string | null;
+}
 
 export type ToolActivityStatus = "started" | "completed" | "failed";
 
@@ -233,6 +253,21 @@ export interface AppSettingsValuesPayload {
   default_pacing: PacingRequestOption;
   default_video_mode: VideoEscalationMode;
   enable_session_log_default: boolean;
+  shortcut_ptt?: string | null;
+  shortcut_cancel?: string | null;
+  shortcut_mute?: string | null;
+  shortcut_pause?: string | null;
+  voice_trigger_mode?: VoiceTriggerMode;
+  voice_in_game_mode?: AskMode;
+  voice_input_device?: string | null;
+  voice_stt_provider?: VoiceSttProvider;
+  voice_stt_model?: string | null;
+  voice_cue_enabled?: boolean;
+}
+
+export interface SttModelPresetPayload {
+  id: string;
+  label: string;
 }
 
 export interface TTSModelPresetPayload {
@@ -251,6 +286,13 @@ export interface SettingsPresetsPayload {
   tts_models: TTSModelPresetPayload[];
   tts_voices: TTSVoicePresetPayload[];
   llm_models: Record<EngineName, Record<string, string[]>>;
+  stt_models?: Record<EngineName, SttModelPresetPayload[]>;
+  default_shortcuts?: {
+    shortcut_ptt: string;
+    shortcut_cancel: string;
+    shortcut_mute: string;
+    shortcut_pause: string;
+  };
 }
 
 export interface AppSettingsViewPayload {
@@ -293,6 +335,16 @@ export interface SettingsUpdateRequestPayload {
   default_pacing?: PacingRequestOption | null;
   default_video_mode?: VideoEscalationMode | null;
   enable_session_log_default?: boolean | null;
+  shortcut_ptt?: string | null;
+  shortcut_cancel?: string | null;
+  shortcut_mute?: string | null;
+  shortcut_pause?: string | null;
+  voice_trigger_mode?: VoiceTriggerMode | null;
+  voice_in_game_mode?: AskMode | null;
+  voice_input_device?: string | null;
+  voice_stt_provider?: VoiceSttProvider | null;
+  voice_stt_model?: string | null;
+  voice_cue_enabled?: boolean | null;
   reset_fields?: string[];
 }
 
@@ -314,9 +366,77 @@ export interface AudioOutputDevicePayload {
   is_wasapi: boolean;
 }
 
+export interface AudioInputDevicePayload {
+  name: string;
+  host_api: string;
+  is_default: boolean;
+  is_wasapi: boolean;
+  default_sample_rate_hz?: number;
+  max_input_channels?: number;
+}
+
 export interface AudioDevicesResponsePayload {
   selected_device: string | null;
+  selected_output_device?: string | null;
+  selected_input_device?: string | null;
   devices: AudioOutputDevicePayload[];
+  output_devices?: AudioOutputDevicePayload[];
+  input_devices?: AudioInputDevicePayload[];
+}
+
+export interface VoicePttStartRequestPayload {
+  mode?: AskMode | null;
+  source?: "hotkey" | "ui";
+}
+
+export interface VoicePttStartResponsePayload {
+  ok: boolean;
+  already_recording: boolean;
+  voice: VoiceStatusPayload;
+}
+
+export interface VoicePttStopResponsePayload {
+  ok: boolean;
+  accepted: boolean;
+  reason: string;
+  duration_seconds?: number | null;
+  rms_level?: number | null;
+  voice: VoiceStatusPayload;
+}
+
+export interface VoicePttToggleResponsePayload {
+  action: "started" | "stopped";
+  ok: boolean;
+  accepted?: boolean;
+  reason?: string;
+  voice: VoiceStatusPayload;
+}
+
+export interface VoicePttCancelResponsePayload {
+  ok: boolean;
+  cancelled: boolean;
+  voice: VoiceStatusPayload;
+}
+
+export interface VoiceTestRequestPayload {
+  duration_seconds?: number;
+  input_device?: string | null;
+  stt_provider?: VoiceSttProvider | null;
+  stt_model?: string | null;
+}
+
+export interface VoiceTestResponsePayload {
+  ok: boolean;
+  device_name: string | null;
+  duration_seconds: number;
+  rms_level: number;
+  peak_level: number;
+  silence_detected: boolean;
+  transcript: string;
+  stt_provider: string | null;
+  stt_model: string | null;
+  stt_latency_seconds: number | null;
+  error: string | null;
 }
 
 export interface TTSPreviewRequestPayload {
@@ -358,6 +478,7 @@ export interface UserChatHistoryItem {
   text: string;
   tier: AskMode;
   frame_sequence: number | null;
+  input_source?: VoiceInputSource;
   timestamp_epoch: number;
   timestamp_iso: string | null;
 }
@@ -399,6 +520,7 @@ export interface ControllerSnapshotPayload {
   subscribers_count: number;
   last_event_id: number;
   tts: TTSStatusPayload;
+  voice?: VoiceStatusPayload;
   session: SessionSnapshotPayload | null;
   chat_history: ChatHistoryItem[];
 }
@@ -429,6 +551,7 @@ export interface UserMessageEventPayload {
   text: string;
   tier: AskMode;
   frame_sequence: number | null;
+  input_source?: VoiceInputSource;
 }
 
 export interface ReplyStartedEventPayload {
@@ -529,6 +652,7 @@ export type TypedSSEEnvelope =
       event_type: "state_updated";
     })
   | (OutboundSSEEnvelope<TTSStatusPayload> & { event_type: "tts_status" })
+  | (OutboundSSEEnvelope<VoiceStatusPayload> & { event_type: "voice_status" })
   | (OutboundSSEEnvelope<AppSettingsViewPayload> & {
       event_type: "settings_updated";
     })
@@ -582,6 +706,7 @@ export interface SessionAskResponsePayload {
 export interface CancelResponsePayload {
   reply_cancelled: boolean;
   tts_interrupted: boolean;
+  voice_cancelled?: boolean;
 }
 
 export interface MuteRequestPayload {

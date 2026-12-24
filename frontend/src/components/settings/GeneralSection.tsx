@@ -1,4 +1,4 @@
-import { Keyboard, Loader2, Monitor, RotateCcw } from "lucide-react";
+import { Loader2, Monitor, RotateCcw } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import type { DesktopWindowLayoutMode } from "../../lib/tauriDesktop";
 import type {
@@ -194,16 +194,6 @@ export function GeneralSection({
           />
         </div>
       ) : null}
-
-      <div className="rounded-lg border border-dashed border-border/80 bg-sidebar/50 p-3.5">
-        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-          快捷键与语音提问（Task 016 预留）
-        </div>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground/85">
-          下一步将在本设置中心接入全局快捷键自定义与游戏内免切屏按键说话（Push-to-Talk）配置。
-        </p>
-      </div>
 
       {statusMessage ? (
         <div

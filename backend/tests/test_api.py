@@ -440,17 +440,31 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
                     "http://tauri.localhost",
                     "https://tauri.localhost",
                 ):
-                    preflight = await client.options(
-                        "/api/session/start",
-                        headers={
-                            "Origin": allowed_origin,
-                            "Access-Control-Request-Method": "POST",
-                        },
-                    )
-                    self.assertEqual(
-                        preflight.headers.get("access-control-allow-origin"),
-                        allowed_origin,
-                    )
+                    for target_path, method_name in (
+                        ("/api/session/start", "POST"),
+                        ("/api/settings", "PATCH"),
+                    ):
+                        preflight = await client.options(
+                            target_path,
+                            headers={
+                                "Origin": allowed_origin,
+                                "Access-Control-Request-Method": method_name,
+                                "Access-Control-Request-Headers": "content-type",
+                            },
+                        )
+                        self.assertEqual(
+                            preflight.status_code,
+                            200,
+                            msg=f"origin={allowed_origin!r} method={method_name}",
+                        )
+                        self.assertEqual(
+                            preflight.headers.get("access-control-allow-origin"),
+                            allowed_origin,
+                        )
+                        self.assertIn(
+                            method_name,
+                            preflight.headers.get("access-control-allow-methods", ""),
+                        )
 
                 # External and spoofed origins are NOT allowed.
                 for blocked_origin in (
@@ -507,7 +521,11 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cancel_response.status_code, 200)
             self.assertEqual(
                 cancel_response.json(),
-                {"reply_cancelled": False, "tts_interrupted": False},
+                {
+                    "reply_cancelled": False,
+                    "tts_interrupted": False,
+                    "voice_cancelled": False,
+                },
             )
 
     async def test_persistent_sse_across_window_closed_and_second_session(self) -> None:
@@ -774,7 +792,11 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cancel_response.status_code, 200)
                 self.assertEqual(
                     cancel_response.json(),
-                    {"reply_cancelled": True, "tts_interrupted": True},
+                    {
+                        "reply_cancelled": True,
+                        "tts_interrupted": True,
+                        "voice_cancelled": False,
+                    },
                 )
                 self.assertIn("user_cancel", created_tts[0].interrupt_reasons)
 
@@ -2104,6 +2126,332 @@ class TestSettingsAudioAndPreviewApi(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("[REDACTED]", invalid_key_res.json()["detail"])
 
                 await controller.shutdown()
+
+
+class TestVoicePushToTalkAndHotkeys(unittest.IsolatedAsyncioTestCase):
+    """Offline ASGI tests for Task 016 Step 16a PTT voice pipeline and hotkey endpoints."""
+
+    async def test_ptt_in_game_idle_guardrails_toggle_pause_and_voice_test(
+        self,
+    ) -> None:
+        from app.settings_store import UserSettingsStore
+        from app.tts.base import AudioOutputDevice
+        from app.voice.base import (
+            AudioInputDevice,
+            RecordedAudio,
+            TranscriptionRequest,
+            TranscriptionResult,
+        )
+        from app.voice.recorder import encode_pcm_to_wav_bytes
+
+        sample_wav = encode_pcm_to_wav_bytes(b"\x00\x20" * 4000)
+
+        class _ScriptedRecorder:
+            def __init__(self, clips: list[RecordedAudio]) -> None:
+                self._clips = list(clips)
+                self._recording = False
+                self._device: str | None = None
+                self.cancel_count = 0
+
+            @property
+            def is_recording(self) -> bool:
+                return self._recording
+
+            @property
+            def active_device_name(self) -> str | None:
+                return self._device
+
+            def start(
+                self,
+                *,
+                input_device_name: str | None = None,
+                max_duration_seconds: float = 25.0,
+                on_max_duration_reached: Any = None,
+            ) -> str | None:
+                del max_duration_seconds, on_max_duration_reached
+                self._recording = True
+                self._device = input_device_name or "USB Gaming Mic"
+                return self._device
+
+            def stop(self) -> RecordedAudio | None:
+                if not self._recording:
+                    return None
+                self._recording = False
+                return self._clips.pop(0) if self._clips else None
+
+            def cancel(self) -> bool:
+                was = self._recording
+                self._recording = False
+                if was:
+                    self.cancel_count += 1
+                return was
+
+            def close(self) -> None:
+                self._recording = False
+
+        stt_requests: list[TranscriptionRequest] = []
+        recorded_cues: list[str] = []
+        recorded_agent_requests: list[AgentRunRequest] = []
+
+        class _FakeSttProvider:
+            provider_name = "gemini"
+            model_name = "gemini-3.5-transcribe"
+
+            def __init__(self, transcripts: list[str]) -> None:
+                self._transcripts = list(transcripts)
+
+            async def transcribe(
+                self, request: TranscriptionRequest
+            ) -> TranscriptionResult:
+                stt_requests.append(request)
+                text = self._transcripts.pop(0) if self._transcripts else ""
+                return TranscriptionResult(
+                    text=text,
+                    provider="gemini",
+                    model="gemini-3.5-transcribe",
+                    latency_seconds=0.32,
+                )
+
+            async def aclose(self) -> None:
+                return None
+
+        recorder = _ScriptedRecorder(
+            [
+                # 1. IDLE voice question -> Agent
+                RecordedAudio(
+                    wav_bytes=sample_wav,
+                    duration_seconds=1.4,
+                    sample_rate_hz=16000,
+                    channels=1,
+                    rms_level=0.12,
+                    peak_level=0.45,
+                    device_name="USB Gaming Mic",
+                ),
+                # 2. Too-short tap guardrail
+                RecordedAudio(
+                    wav_bytes=sample_wav,
+                    duration_seconds=0.12,
+                    sample_rate_hz=16000,
+                    channels=1,
+                    rms_level=0.12,
+                    peak_level=0.4,
+                    device_name="USB Gaming Mic",
+                ),
+                # 3. Silence guardrail
+                RecordedAudio(
+                    wav_bytes=sample_wav,
+                    duration_seconds=1.2,
+                    sample_rate_hz=16000,
+                    channels=1,
+                    rms_level=0.0005,
+                    peak_level=0.002,
+                    device_name="USB Gaming Mic",
+                ),
+                # 4. In-game PTT question (default medium / Helium)
+                RecordedAudio(
+                    wav_bytes=sample_wav,
+                    duration_seconds=1.8,
+                    sample_rate_hz=16000,
+                    channels=1,
+                    rms_level=0.15,
+                    peak_level=0.5,
+                    device_name="USB Gaming Mic",
+                ),
+                # 5. Diagnostic /api/voice/test clip
+                RecordedAudio(
+                    wav_bytes=sample_wav,
+                    duration_seconds=1.0,
+                    sample_rate_hz=16000,
+                    channels=1,
+                    rms_level=0.18,
+                    peak_level=0.52,
+                    device_name="USB Gaming Mic",
+                ),
+            ]
+        )
+        stt_provider = _FakeSttProvider(
+            [
+                "帮我介绍一下 Dota 2 肉山机制",
+                "这波我先出 BKB 还是林肯？",
+                "麦克风测试一二三",
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            store = UserSettingsStore(
+                settings_path=temp_root / "settings.json",
+                base_settings_factory=lambda: _make_test_settings(),
+            )
+            controller = SessionController(
+                settings_store=store,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _: FakeDecisionAndStreamEngine(),
+                tts_consumer_factory=lambda settings, **kwargs: FakeSpeechConsumer(),
+                audio_devices_lister=lambda: [
+                    AudioOutputDevice(
+                        name="USB Headset",
+                        host_api="Windows WASAPI",
+                        is_default=True,
+                        is_wasapi=True,
+                    )
+                ],
+                audio_input_devices_lister=lambda: [
+                    AudioInputDevice(
+                        name="USB Gaming Mic",
+                        host_api="Windows WASAPI",
+                        is_default=True,
+                        is_wasapi=True,
+                    )
+                ],
+                audio_recorder_factory=lambda: recorder,
+                stt_provider_factory=lambda settings, **kwargs: stt_provider,
+                cue_player=lambda kind, **kwargs: recorded_cues.append(kind),
+                agent_backend_factory=lambda settings, tools=(), **kwargs: _ScriptedOuterAgentBackend(
+                    tools=tools,
+                    recorded_requests=recorded_agent_requests,
+                    reply_chunks=("肉山刷新在河道。",),
+                ),
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=application),
+                base_url="http://testserver",
+            ) as client:
+                sse_task = asyncio.create_task(client.get("/api/events"))
+                while controller.subscribers_count < 1:
+                    await asyncio.sleep(0.01)
+
+                # 1. GET /api/audio/devices returns both output & input lists.
+                dev_res = await client.get("/api/audio/devices")
+                self.assertEqual(dev_res.status_code, 200)
+                dev_json = dev_res.json()
+                self.assertEqual(len(dev_json["input_devices"]), 1)
+                self.assertEqual(dev_json["input_devices"][0]["name"], "USB Gaming Mic")
+
+                # 2. IDLE toggle-pause returns 409 and plays error cue when from_hotkey.
+                idle_tp = await client.post(
+                    "/api/session/toggle-pause",
+                    json={"from_hotkey": True},
+                )
+                self.assertEqual(idle_tp.status_code, 409)
+                self.assertIn("ptt_error", recorded_cues)
+
+                # 3. IDLE PTT start -> stop routes voice transcript into Outer Agent.
+                start_1 = await client.post(
+                    "/api/voice/ptt/start",
+                    json={"source": "hotkey"},
+                )
+                self.assertEqual(start_1.status_code, 200)
+                self.assertEqual(start_1.json()["voice"]["state"], "recording")
+                stop_1 = await client.post("/api/voice/ptt/stop")
+                self.assertEqual(stop_1.status_code, 200)
+                self.assertTrue(stop_1.json()["accepted"])
+
+                # Wait for async STT + Agent chat dispatch to finish.
+                for _ in range(50):
+                    if len(controller._chat_history) >= 2 and controller._voice_state == "idle":
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertEqual(len(recorded_agent_requests), 1)
+                self.assertEqual(
+                    recorded_agent_requests[0].user_text,
+                    "帮我介绍一下 Dota 2 肉山机制",
+                )
+                self.assertEqual(controller._chat_history[0]["input_source"], "voice")
+
+                # 4. Guardrail: too_short tap is discarded without invoking STT.
+                await client.post("/api/voice/ptt/toggle", json={"source": "hotkey"})
+                short_res = await client.post("/api/voice/ptt/toggle")
+                self.assertEqual(short_res.status_code, 200)
+                self.assertFalse(short_res.json()["accepted"])
+                self.assertEqual(short_res.json()["reason"], "too_short")
+                self.assertEqual(len(stt_requests), 1)
+
+                # 5. Guardrail: muted mic silence surfaces error without invoking STT.
+                await client.post("/api/voice/ptt/start", json={"source": "hotkey"})
+                silence_res = await client.post("/api/voice/ptt/stop")
+                self.assertEqual(silence_res.status_code, 200)
+                self.assertFalse(silence_res.json()["accepted"])
+                self.assertEqual(silence_res.json()["reason"], "silence")
+                self.assertEqual(len(stt_requests), 1)
+
+                # 6. Start active session, test toggle-pause & in-game PTT -> medium ask.
+                start_watch = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "Dota 2",
+                        "interval_seconds": 60.0,
+                        "enable_tts": False,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(start_watch.status_code, 200)
+
+                tp_pause = await client.post(
+                    "/api/session/toggle-pause",
+                    json={"from_hotkey": True},
+                )
+                self.assertEqual(tp_pause.status_code, 200)
+                self.assertEqual(tp_pause.json()["status"], "paused")
+
+                tp_resume = await client.post(
+                    "/api/session/toggle-pause",
+                    json={"from_hotkey": True},
+                )
+                self.assertEqual(tp_resume.status_code, 200)
+                self.assertEqual(tp_resume.json()["status"], "running")
+
+                # Start & cancel recording via /api/voice/ptt/cancel.
+                await client.post("/api/voice/ptt/start", json={"source": "ui"})
+                cancel_ptt = await client.post("/api/voice/ptt/cancel")
+                self.assertEqual(cancel_ptt.status_code, 200)
+                self.assertTrue(cancel_ptt.json()["cancelled"])
+                self.assertEqual(recorder.cancel_count, 1)
+
+                # Active in-game PTT start -> stop sends vocab & dispatches medium ask.
+                await client.post("/api/voice/ptt/start", json={"source": "hotkey"})
+                stop_ingame = await client.post("/api/voice/ptt/stop")
+                self.assertEqual(stop_ingame.status_code, 200)
+                self.assertTrue(stop_ingame.json()["accepted"])
+
+                for _ in range(50):
+                    if len(controller._chat_history) >= 4 and controller._voice_state == "idle":
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertEqual(len(stt_requests), 2)
+                self.assertIn("Dota 2", stt_requests[1].custom_vocabulary)
+                voice_user_items = [
+                    item
+                    for item in controller._chat_history
+                    if item["kind"] == "user" and item.get("input_source") == "voice"
+                ]
+                self.assertEqual(len(voice_user_items), 2)
+                self.assertEqual(voice_user_items[1]["tier"], "medium")
+
+                # 7. Diagnostic /api/voice/test returns transcript without polluting chat_history.
+                history_count_before = len(controller._chat_history)
+                test_res = await client.post(
+                    "/api/voice/test",
+                    json={"duration_seconds": 1.0},
+                )
+                self.assertEqual(test_res.status_code, 200)
+                test_json = test_res.json()
+                self.assertTrue(test_json["ok"])
+                self.assertEqual(test_json["transcript"], "麦克风测试一二三")
+                self.assertEqual(len(controller._chat_history), history_count_before)
+
+                await controller.shutdown()
+                sse_response = await asyncio.wait_for(sse_task, timeout=2.0)
+
+            events, _ = _parse_sse_stream(sse_response.text)
+            voice_events = [item for item in events if item["event"] == "voice_status"]
+            states_seen = [item["data"]["payload"]["state"] for item in voice_events]
+            self.assertIn("recording", states_seen)
+            self.assertIn("transcribing", states_seen)
+            self.assertIn("idle", states_seen)
 
 
 if __name__ == "__main__":

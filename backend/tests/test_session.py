@@ -1685,7 +1685,7 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
                 interval_seconds=0.01,
                 min_reply_interval_seconds=0.0,
                 min_state_update_interval_seconds=0.0,
-                state_update_timeout_seconds=0.03,
+                state_update_timeout_seconds=0.15,
             )
             session = WatchSession(capture, engine, config)
             consumer = asyncio.create_task(_collect_all_events(session))

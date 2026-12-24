@@ -18,6 +18,8 @@ import type {
   TTSStatusPayload,
   TurnPayload,
   TypedSSEEnvelope,
+  VoiceInputSource,
+  VoiceStatusPayload,
 } from "../types/events";
 
 export interface UserChatMessageItem {
@@ -27,6 +29,7 @@ export interface UserChatMessageItem {
   text: string;
   tier: AskMode;
   frameSequence: number | null;
+  inputSource: VoiceInputSource;
   timestampEpoch: number;
   timestampIso: string | null;
 }
@@ -81,6 +84,7 @@ export interface WatchSessionState {
   sessionLogPath: string | null;
   subscribersCount: number;
   tts: TTSStatusPayload;
+  voice: VoiceStatusPayload;
   sessionSnapshot: SessionSnapshotPayload | null;
   matchState: MatchStatePayload | null;
   notesMarkdown: string;
@@ -114,6 +118,10 @@ export type WatchSessionAction =
       payload: TTSStatusPayload;
     }
   | {
+      type: "apply_voice_status";
+      payload: VoiceStatusPayload;
+    }
+  | {
       type: "set_error";
       error: SessionErrorNotice;
     }
@@ -136,6 +144,19 @@ export const DEFAULT_TTS_STATUS: TTSStatusPayload = {
   stats: null,
 };
 
+export const DEFAULT_VOICE_STATUS: VoiceStatusPayload = {
+  state: "idle",
+  trigger_mode: "hold",
+  input_device: null,
+  started_at_epoch: null,
+  duration_seconds: null,
+  rms_level: null,
+  last_transcript: null,
+  last_stt_latency_seconds: null,
+  last_stt_model: null,
+  error_message: null,
+};
+
 export function createInitialWatchSessionState(): WatchSessionState {
   return {
     connectionState: "connecting",
@@ -155,6 +176,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     sessionLogPath: null,
     subscribersCount: 0,
     tts: { ...DEFAULT_TTS_STATUS },
+    voice: { ...DEFAULT_VOICE_STATUS },
     sessionSnapshot: null,
     matchState: null,
     notesMarkdown: "",
@@ -179,6 +201,7 @@ function mapChatHistoryItem(item: ChatHistoryItem): ChatMessageItem {
       text: item.text,
       tier: item.tier,
       frameSequence: item.frame_sequence,
+      inputSource: item.input_source === "voice" ? "voice" : "text",
       timestampEpoch: item.timestamp_epoch,
       timestampIso: item.timestamp_iso,
     };
@@ -222,6 +245,7 @@ function mapFallbackRecentTurns(
         text: turn.text,
         tier: "medium",
         frameSequence: null,
+        inputSource: "text",
         timestampEpoch: baseEpoch,
         timestampIso: null,
       };
@@ -462,6 +486,7 @@ function applySnapshotPayload(
     sessionLogPath: payload.session_log_path,
     subscribersCount: payload.subscribers_count,
     tts: payload.tts ?? { ...DEFAULT_TTS_STATUS },
+    voice: payload.voice ?? state.voice ?? { ...DEFAULT_VOICE_STATUS },
     sessionSnapshot: payload.session,
     matchState,
     notesMarkdown,
@@ -531,6 +556,13 @@ export function watchSessionReducer(
     return {
       ...state,
       tts: action.payload,
+    };
+  }
+
+  if (action.type === "apply_voice_status") {
+    return {
+      ...state,
+      voice: action.payload,
     };
   }
 
@@ -609,6 +641,7 @@ export function watchSessionReducer(
         text: payload.text,
         tier: payload.tier,
         frameSequence: payload.frame_sequence,
+        inputSource: payload.input_source === "voice" ? "voice" : "text",
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
@@ -892,6 +925,24 @@ export function watchSessionReducer(
         lastEventId: nextEventId,
         tts: envelope.payload,
       };
+
+    case "voice_status": {
+      const payload = envelope.payload;
+      let nextPulse = state.activityPulse;
+      if (payload.state === "recording") {
+        nextPulse = "正在聆听语音提问...";
+      } else if (payload.state === "transcribing") {
+        nextPulse = "正在转写语音...";
+      } else if (payload.state === "error" && payload.error_message) {
+        nextPulse = `语音提示：${payload.error_message}`;
+      }
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        voice: payload,
+        activityPulse: nextPulse,
+      };
+    }
 
     case "settings_updated":
       return {

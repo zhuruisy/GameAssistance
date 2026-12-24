@@ -10,7 +10,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.config import EngineName, PacingOption, VideoModeOption
+from app.config import (
+    EngineName,
+    PacingOption,
+    VideoModeOption,
+    VoiceInGameModeOption,
+    VoiceSttProviderOption,
+    VoiceTriggerModeOption,
+)
 from app.session import VideoEscalationMode
 from app.settings_store import USER_EDITABLE_FIELDS
 
@@ -91,6 +98,15 @@ class MuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     muted: bool | None = None
+    from_hotkey: bool = False
+
+
+class HotkeyActionRequest(BaseModel):
+    """Optional JSON body indicating whether a control action came from a global hotkey."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_hotkey: bool = False
 
 
 class SessionAskRequest(BaseModel):
@@ -190,6 +206,17 @@ class SettingsUpdateRequest(BaseModel):
     default_video_mode: VideoModeOption | None = None
     enable_session_log_default: bool | None = None
 
+    shortcut_ptt: str | None = None
+    shortcut_cancel: str | None = None
+    shortcut_mute: str | None = None
+    shortcut_pause: str | None = None
+    voice_trigger_mode: VoiceTriggerModeOption | None = None
+    voice_in_game_mode: VoiceInGameModeOption | None = None
+    voice_input_device: str | None = None
+    voice_stt_provider: VoiceSttProviderOption | None = None
+    voice_stt_model: str | None = None
+    voice_cue_enabled: bool | None = None
+
     reset_fields: list[str] = Field(default_factory=list)
 
     @field_validator("tts_volume", "tts_speed", mode="before")
@@ -274,15 +301,55 @@ class TestApiKeyRequest(BaseModel):
         return stripped if stripped else None
 
 
+class VoicePttStartRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/voice/ptt/start`` and ``/toggle``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: ChatMode | None = None
+    source: Literal["hotkey", "ui"] = "ui"
+
+
+class VoiceTestRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/voice/test``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    duration_seconds: float = Field(
+        default=3.0, ge=1.0, le=8.0, allow_inf_nan=False
+    )
+    input_device: str | None = None
+    stt_provider: VoiceSttProviderOption | None = None
+    stt_model: str | None = None
+
+    @field_validator("duration_seconds", mode="before")
+    @classmethod
+    def _reject_boolean_duration(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not valid numeric parameters.")
+        return value
+
+    @field_validator("input_device", "stt_model")
+    @classmethod
+    def _normalize_optional_voice_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
 __all__ = [
     "ApiKeyProvider",
     "ChatMode",
     "ChatRequest",
     "DEFAULT_TTS_PREVIEW_TEXT",
+    "HotkeyActionRequest",
     "MuteRequest",
     "SessionAskRequest",
     "SessionStartRequest",
     "SettingsUpdateRequest",
     "TTSPreviewRequest",
     "TestApiKeyRequest",
+    "VoicePttStartRequest",
+    "VoiceTestRequest",
 ]

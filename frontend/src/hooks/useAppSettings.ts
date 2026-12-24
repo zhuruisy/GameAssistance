@@ -5,11 +5,13 @@ import {
   fetchSettings,
   previewTts,
   testApiKey,
+  testVoiceInput,
   updateSettings,
   type ApiRequestOptions,
 } from "../lib/apiClient";
 import type {
   AppSettingsViewPayload,
+  AudioInputDevicePayload,
   AudioOutputDevicePayload,
   ConnectionState,
   SettingsUpdateRequestPayload,
@@ -18,6 +20,8 @@ import type {
   TestApiKeyResponsePayload,
   TTSPreviewRequestPayload,
   TTSPreviewResponsePayload,
+  VoiceTestRequestPayload,
+  VoiceTestResponsePayload,
 } from "../types/events";
 
 const LIVE_VOLUME_THROTTLE_MILLISECONDS = 100;
@@ -45,11 +49,13 @@ export interface UseAppSettingsOptions {
 export interface UseAppSettingsResult {
   settings: AppSettingsViewPayload | null;
   audioDevices: AudioOutputDevicePayload[];
+  audioInputDevices: AudioInputDevicePayload[];
   liveVolume: number;
   isLoadingSettings: boolean;
   isLoadingDevices: boolean;
   isSaving: boolean;
   isPreviewing: boolean;
+  isTestingVoice: boolean;
   errorMessage: string | null;
   refreshSettings: () => Promise<AppSettingsViewPayload | null>;
   refreshAudioDevices: () => Promise<AudioOutputDevicePayload[]>;
@@ -63,6 +69,9 @@ export interface UseAppSettingsResult {
   runTestApiKey: (
     payload: TestApiKeyRequestPayload,
   ) => Promise<TestApiKeyResponsePayload>;
+  runTestVoiceInput: (
+    payload?: VoiceTestRequestPayload,
+  ) => Promise<VoiceTestResponsePayload>;
   dismissError: () => void;
 }
 
@@ -89,11 +98,15 @@ export function useAppSettings(
   const [audioDevices, setAudioDevices] = useState<AudioOutputDevicePayload[]>(
     [],
   );
+  const [audioInputDevices, setAudioInputDevices] = useState<
+    AudioInputDevicePayload[]
+  >([]);
   const [liveVolume, setLiveVolumeState] = useState<number>(1.0);
   const [isLoadingSettings, setIsLoadingSettings] = useState(false);
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
+  const [isTestingVoice, setIsTestingVoice] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const isDraggingVolumeReference = useRef(false);
@@ -130,6 +143,9 @@ export function useAppSettings(
     setIsLoadingDevices(true);
     try {
       const response = await fetchAudioDevices(requestOptions);
+      if (response && Array.isArray(response.input_devices)) {
+        setAudioInputDevices(response.input_devices);
+      }
       if (response && Array.isArray(response.devices)) {
         setAudioDevices(response.devices);
         return response.devices;
@@ -311,6 +327,20 @@ export function useAppSettings(
     [requestOptions],
   );
 
+  const runTestVoiceInput = useCallback(
+    async (
+      payload?: VoiceTestRequestPayload,
+    ): Promise<VoiceTestResponsePayload> => {
+      setIsTestingVoice(true);
+      try {
+        return await testVoiceInput(payload, requestOptions);
+      } finally {
+        setIsTestingVoice(false);
+      }
+    },
+    [requestOptions],
+  );
+
   const dismissError = useCallback(() => {
     setErrorMessage(null);
   }, []);
@@ -318,11 +348,13 @@ export function useAppSettings(
   return {
     settings,
     audioDevices,
+    audioInputDevices,
     liveVolume,
     isLoadingSettings,
     isLoadingDevices,
     isSaving,
     isPreviewing,
+    isTestingVoice,
     errorMessage,
     refreshSettings,
     refreshAudioDevices,
@@ -330,6 +362,7 @@ export function useAppSettings(
     setLiveVolume,
     previewVoice,
     runTestApiKey,
+    runTestVoiceInput,
     dismissError,
   };
 }

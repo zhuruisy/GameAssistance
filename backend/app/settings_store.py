@@ -93,11 +93,25 @@ GENERAL_FIELD_NAMES: tuple[str, ...] = (
     "enable_session_log_default",
 )
 
+SHORTCUT_VOICE_FIELD_NAMES: tuple[str, ...] = (
+    "shortcut_ptt",
+    "shortcut_cancel",
+    "shortcut_mute",
+    "shortcut_pause",
+    "voice_trigger_mode",
+    "voice_in_game_mode",
+    "voice_input_device",
+    "voice_stt_provider",
+    "voice_stt_model",
+    "voice_cue_enabled",
+)
+
 USER_EDITABLE_FIELDS: frozenset[str] = frozenset(
     SECRET_FIELD_NAMES
     + VOICE_AUDIO_FIELD_NAMES
     + MODEL_FIELD_NAMES
     + GENERAL_FIELD_NAMES
+    + SHORTCUT_VOICE_FIELD_NAMES
 )
 
 NULLABLE_STRING_FIELDS: frozenset[str] = frozenset(
@@ -107,6 +121,12 @@ NULLABLE_STRING_FIELDS: frozenset[str] = frozenset(
         "openrouter_utility_model",
         "openai_medium_model",
         "agent_model",
+        "shortcut_ptt",
+        "shortcut_cancel",
+        "shortcut_mute",
+        "shortcut_pause",
+        "voice_input_device",
+        "voice_stt_model",
     )
 )
 
@@ -174,6 +194,36 @@ CURATED_SETTINGS_PRESETS: dict[str, Any] = {
             "strong": ["gpt-6.2-sol"],
             "agent": ["gpt-6.2-sol", "gpt-6-luna"],
         },
+    },
+    "stt_models": {
+        "gemini": [
+            {
+                "id": "gemini-3.5-transcribe",
+                "label": "Gemini 3.5 Transcribe（推荐 · 智能标点与局内词表）",
+            },
+            {
+                "id": "gemini-3.6-flash",
+                "label": "Gemini 3.6 Flash（多模态通用转写备选）",
+            },
+        ],
+        "openrouter": [
+            {
+                "id": "openai/gpt-4o-mini-transcribe",
+                "label": "GPT-4o Mini Transcribe（OpenRouter）",
+            },
+        ],
+        "openai": [
+            {
+                "id": "gpt-4o-mini-transcribe",
+                "label": "GPT-4o Mini Transcribe（OpenAI）",
+            },
+        ],
+    },
+    "default_shortcuts": {
+        "shortcut_ptt": "F8",
+        "shortcut_cancel": "Alt+Shift+X",
+        "shortcut_mute": "Alt+Shift+M",
+        "shortcut_pause": "Alt+Shift+P",
     },
 }
 
@@ -678,7 +728,10 @@ class UserSettingsStore:
             values_view: dict[str, Any] = {}
             overridden_fields: list[str] = []
             for field_name in (
-                VOICE_AUDIO_FIELD_NAMES + MODEL_FIELD_NAMES + GENERAL_FIELD_NAMES
+                VOICE_AUDIO_FIELD_NAMES
+                + MODEL_FIELD_NAMES
+                + GENERAL_FIELD_NAMES
+                + SHORTCUT_VOICE_FIELD_NAMES
             ):
                 values_view[field_name] = getattr(effective_settings, field_name)
                 if field_name in overrides.raw_values:
@@ -704,6 +757,7 @@ __all__ = [
     "SECRET_FIELD_NAMES",
     "SECRET_FIELD_SET",
     "SETTINGS_FILE_VERSION",
+    "SHORTCUT_VOICE_FIELD_NAMES",
     "SecretFieldName",
     "StorageProtection",
     "USER_EDITABLE_FIELDS",

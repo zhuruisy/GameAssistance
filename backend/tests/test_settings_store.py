@@ -241,6 +241,58 @@ class TestUserSettingsStorePrecedenceAndPersistence(unittest.TestCase):
                 )
                 self.assertAlmostEqual(env_only.tts_volume, 1.0)
 
+    def test_shortcut_and_voice_settings_persistence_clear_and_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            settings_file = Path(temporary_directory) / "settings.json"
+            store = UserSettingsStore(
+                settings_path=settings_file,
+                base_settings_factory=lambda: Settings(_env_file=None),
+            )
+
+            defaults = store.load_effective_settings()
+            self.assertEqual(defaults.shortcut_ptt, "F8")
+            self.assertEqual(defaults.shortcut_cancel, "Alt+Shift+X")
+            self.assertEqual(defaults.shortcut_mute, "Alt+Shift+M")
+            self.assertEqual(defaults.shortcut_pause, "Alt+Shift+P")
+            self.assertEqual(defaults.voice_trigger_mode, "hold")
+            self.assertEqual(defaults.voice_in_game_mode, "medium")
+            self.assertEqual(defaults.voice_stt_provider, "auto")
+            self.assertTrue(defaults.voice_cue_enabled)
+
+            # Update shortcut & voice fields, and explicitly disable shortcut_pause via None/"".
+            updated = store.update(
+                {
+                    "shortcut_ptt": "F6",
+                    "shortcut_pause": "",
+                    "voice_trigger_mode": "toggle",
+                    "voice_in_game_mode": "agent",
+                    "voice_input_device": "USB Gaming Mic",
+                    "voice_stt_provider": "gemini",
+                    "voice_stt_model": "gemini-3.5-transcribe",
+                    "voice_cue_enabled": False,
+                }
+            )
+            self.assertEqual(updated.shortcut_ptt, "F6")
+            self.assertIsNone(updated.shortcut_pause)
+            self.assertEqual(updated.voice_trigger_mode, "toggle")
+            self.assertEqual(updated.voice_in_game_mode, "agent")
+            self.assertEqual(updated.voice_input_device, "USB Gaming Mic")
+            self.assertFalse(updated.voice_cue_enabled)
+
+            # Re-reading from disk keeps shortcut_pause explicitly disabled (None).
+            reloaded = store.load_effective_settings()
+            self.assertEqual(reloaded.shortcut_ptt, "F6")
+            self.assertIsNone(reloaded.shortcut_pause)
+
+            # Resetting via reset_fields restores built-in defaults cleanly.
+            restored = store.update(
+                {},
+                reset_fields=["shortcut_ptt", "shortcut_pause", "voice_trigger_mode"],
+            )
+            self.assertEqual(restored.shortcut_ptt, "F8")
+            self.assertEqual(restored.shortcut_pause, "Alt+Shift+P")
+            self.assertEqual(restored.voice_trigger_mode, "hold")
+
 
 if __name__ == "__main__":
     unittest.main()
