@@ -82,7 +82,7 @@ HUD_CALIBRATION_SYSTEM_PROMPT = (
     "1. 绝不选悬浮在 3D 场景里的飘字、会随商店/页面切换而移动位置的商品价格或卡牌属性数字、聊天框消息、英雄名字、版本号、FPS/Ping 或静态按钮文字。\n"
     "2. `box_id` 必须严格对应输入表里的编号。\n"
     "3. `field_name` 用简短英文 snake_case（如 `match_clock`、`gold`、`hp`、`kda`），`label` 用简洁中文名。\n"
-    "4. `extraction_regex` 必须能直接匹配该框当前读到的数字格式（例如 `\\d{1,2}:\\d{2}`、`\\d+`、`\\d+\\s*/\\s*\\d+`）。\n"
+    "4. `extraction_regex` 必须能直接匹配该框当前读到的数字格式（例如 `\\d{1,2}:\\d{2}`、`\\d[\\d,]*`（用于可能带千分位逗号的金币/财产总和/分数）、`\\d+\\s*/\\s*\\d+`）。\n"
     "5. 如果没有合适的稳定 HUD 数值框，返回 `{\"regions\": []}`。\n"
     "只输出严格 JSON 对象，不要输出任何额外解释。"
 )
@@ -97,7 +97,7 @@ HUD_CALIBRATION_SYSTEM_PROMPT_EN = (
     "1. Never select floating 3D world numbers, shop prices or card stats that shift across pages, chat lines, hero names, version numbers, FPS/Ping, or static buttons.\n"
     "2. `box_id` must match the exact ID from the input table.\n"
     "3. Use concise snake_case English `field_name` (e.g. `match_clock`, `gold`, `hp`, `kda`) and concise English `label` (e.g. `Clock`, `Gold`, `HP`, `KDA`).\n"
-    "4. `extraction_regex` must directly match the current live OCR reading (e.g. `\\d{1,2}:\\d{2}`, `\\d+`, `\\d+\\s*/\\s*\\d+`).\n"
+    "4. `extraction_regex` must directly match the current live OCR reading (e.g. `\\d{1,2}:\\d{2}`, `\\d[\\d,]*` for integers that may contain thousands commas like gold/net worth/score, `\\d+\\s*/\\s*\\d+`).\n"
     "5. If no stable numeric HUD boxes exist, return `{\"regions\": []}`.\n"
     "Output a strict JSON object only with no extra text."
 )
@@ -364,6 +364,10 @@ async def calibrate_hud_regions(
         if raw_value_type not in ("str", "int", "float"):
             raw_value_type = "str"
         typed_value_type: HudValueType = raw_value_type  # type: ignore[assignment]
+        if typed_value_type == "int" and raw_regex == r"\d+":
+            # Upgrade bare \d+ so growing thousands-comma numbers (e.g. "14,714")
+            # are never truncated at the comma.
+            raw_regex = r"\d[\d,]*"
 
         # Self-check: drop claimed regions whose regex does not match the live OCR text.
         try:

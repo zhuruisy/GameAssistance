@@ -67,10 +67,17 @@ VOICE_AUDIO_FIELD_NAMES: tuple[str, ...] = (
     "tts_voice",
     "tts_speed",
     "tts_instructions",
+    "assistant_persona_prompt",
 )
 
 MODEL_FIELD_NAMES: tuple[str, ...] = (
     "engine",
+    "openai_base_url",
+    "strong_model_spec",
+    "medium_model_spec",
+    "fast_model_spec",
+    "decision_model_spec",
+    "utility_model_spec",
     "gemini_model",
     "gemini_utility_model",
     "gemini_medium_model",
@@ -119,6 +126,13 @@ NULLABLE_STRING_FIELDS: frozenset[str] = frozenset(
     (
         "tts_output_device",
         "tts_instructions",
+        "assistant_persona_prompt",
+        "openai_base_url",
+        "strong_model_spec",
+        "medium_model_spec",
+        "fast_model_spec",
+        "decision_model_spec",
+        "utility_model_spec",
         "openrouter_utility_model",
         "openai_medium_model",
         "agent_model",
@@ -176,6 +190,28 @@ CURATED_SETTINGS_PRESETS: dict[str, Any] = {
             "model": "minimax/speech-2.8-turbo",
         },
     ],
+    "persona_presets": [
+        {
+            "id": "default",
+            "label": "Default Buddy / 默认好友",
+            "prompt": "",
+        },
+        {
+            "id": "tsundere_tease",
+            "label": "Teasing Buddy / 毒舌嫌弃损友",
+            "prompt": "用有点嫌弃、爱吐槽但刀子嘴豆腐心的损友口吻说话，嘴上吐槽但还是替玩家着想",
+        },
+        {
+            "id": "chill_minimal",
+            "label": "Chill Minimalist / 冷静极简高手",
+            "prompt": "冷静克制、惜字如金，像高手开黑报点一样直说重点，少用感叹词和废话",
+        },
+        {
+            "id": "hype_cheer",
+            "label": "Hype Cheerleader / 热情元气捧场",
+            "prompt": "热情元气、超级捧场，像最铁的开黑搭子一样给足情绪价值和打气",
+        },
+    ],
     "llm_models": {
         "gemini": {
             "fast": [
@@ -206,27 +242,53 @@ CURATED_SETTINGS_PRESETS: dict[str, Any] = {
             "agent": ["gpt-6.2-sol", "gpt-6-luna"],
         },
     },
+    "openai_base_urls": [
+        {
+            "url": "https://api.openai.com/v1",
+            "label": "OpenAI Official",
+        },
+        {
+            "url": "https://api.siliconflow.cn/v1",
+            "label": "SiliconFlow / 硅基流动",
+        },
+        {
+            "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "label": "DashScope / 阿里云百炼",
+        },
+        {
+            "url": "https://api.deepseek.com/v1",
+            "label": "DeepSeek",
+        },
+        {
+            "url": "http://127.0.0.1:11434/v1",
+            "label": "Local Ollama (:11434)",
+        },
+        {
+            "url": "http://127.0.0.1:8001/v1",
+            "label": "Local vLLM / LM Studio (:8001)",
+        },
+    ],
     "stt_models": {
         "gemini": [
             {
                 "id": "gemini-3.5-transcribe",
-                "label": "Gemini 3.5 Transcribe（推荐 · 智能标点与局内词表）",
+                "label": "Gemini 3.5 Transcribe (Recommended · Smart Punctuation & Game Vocab / 推荐)",
             },
             {
                 "id": "gemini-3.6-flash",
-                "label": "Gemini 3.6 Flash（多模态通用转写备选）",
+                "label": "Gemini 3.6 Flash (Multimodal Fallback / 多模态备选)",
             },
         ],
         "openrouter": [
             {
                 "id": "openai/gpt-4o-mini-transcribe",
-                "label": "GPT-4o Mini Transcribe（OpenRouter）",
+                "label": "GPT-4o Mini Transcribe (OpenRouter)",
             },
         ],
         "openai": [
             {
                 "id": "gpt-4o-mini-transcribe",
-                "label": "GPT-4o Mini Transcribe（OpenAI）",
+                "label": "GPT-4o Mini Transcribe (OpenAI)",
             },
         ],
     },
@@ -752,12 +814,17 @@ class UserSettingsStore:
                 if field_name in overrides.raw_values:
                     overridden_fields.append(field_name)
 
+            from app.engines.routing import resolve_effective_model_routes
+
+            resolved_models = resolve_effective_model_routes(effective_settings).to_dict()
+
             return {
                 "settings_path": str(self._settings_path),
                 "dpapi_supported": _is_windows_dpapi_available(),
                 "has_any_llm_key": has_any_llm_key,
                 "api_keys": api_keys_view,
                 "values": values_view,
+                "resolved_models": resolved_models,
                 "overridden_fields": sorted(overridden_fields),
                 "presets": CURATED_SETTINGS_PRESETS,
             }

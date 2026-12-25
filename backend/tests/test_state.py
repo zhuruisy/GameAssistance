@@ -634,9 +634,10 @@ class TestMatchStateRenderAndPersistence(unittest.TestCase):
 
 class TestEngineFourTierMapping(unittest.TestCase):
     def test_slim_state_defaults_and_anti_volatile_template(self) -> None:
-        self.assertEqual(DEFAULT_MAX_NOTES_CHARS, 320)
+        self.assertEqual(DEFAULT_MAX_NOTES_CHARS, 550)
         self.assertIn("阶段与定位", DEFAULT_STATE_TEMPLATE_MARKDOWN)
-        self.assertIn("核心成型资产", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+        self.assertIn("己方装备与状态", DEFAULT_STATE_TEMPLATE_MARKDOWN)
+        self.assertIn("敌方核心威胁", DEFAULT_STATE_TEMPLATE_MARKDOWN)
         self.assertIn("不写秒表", DEFAULT_STATE_TEMPLATE_MARKDOWN)
         self.assertIn("FPS/Ping", DEFAULT_STATE_TEMPLATE_MARKDOWN)
 
@@ -778,6 +779,63 @@ class TestEngineFourTierMapping(unittest.TestCase):
             gemma_contents = recorded_calls[1]["contents"]
             self.assertIsNone(gemma_contents[0].parts[0].media_resolution)  # type: ignore[index]
             self.assertIsNone(recorded_calls[1]["config"].max_output_tokens)  # type: ignore[attr-defined]
+
+            # Gemini 4 Helium on the fast tier uses minimal thinking by default
+            # and raises tiny 120-token caps so hidden thinking never triggers
+            # empty FinishReason.MAX_TOKENS.
+            helium_fast_engine = GeminiEngine(
+                "dummy-key", fast_model="gemini-4-helium"
+            )
+            self.assertEqual(
+                helium_fast_engine._config_for_tier("fast"),
+                ("gemini-4-helium", "high", "minimal"),
+            )
+            with patch.object(
+                helium_fast_engine._client.aio.models,
+                "generate_content_stream",
+                side_effect=fake_generate_content_stream,
+            ):
+                _ = [
+                    event
+                    async for event in helium_fast_engine.stream(
+                        EngineRequest(
+                            instructions="sys",
+                            text="hi",
+                            images=[b"\xff\xd8fake\xff\xd9"],
+                            tier="fast",
+                            max_output_tokens=120,
+                        )
+                    )
+                ]
+            self.assertEqual(
+                recorded_calls[2]["config"].max_output_tokens, 1024  # type: ignore[attr-defined]
+            )
+
+            neon_fast_engine = GeminiEngine("dummy-key", fast_model="gemini-4-neon")
+            self.assertEqual(
+                neon_fast_engine._config_for_tier("fast"),
+                ("gemini-4-neon", "high", "low"),
+            )
+            with patch.object(
+                neon_fast_engine._client.aio.models,
+                "generate_content_stream",
+                side_effect=fake_generate_content_stream,
+            ):
+                _ = [
+                    event
+                    async for event in neon_fast_engine.stream(
+                        EngineRequest(
+                            instructions="sys",
+                            text="hi",
+                            images=[b"\xff\xd8fake\xff\xd9"],
+                            tier="fast",
+                            max_output_tokens=120,
+                        )
+                    )
+                ]
+            self.assertEqual(
+                recorded_calls[3]["config"].max_output_tokens, 2048  # type: ignore[attr-defined]
+            )
 
         asyncio.run(_run())
 

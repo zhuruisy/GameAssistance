@@ -33,7 +33,7 @@ GAMES_DIR = resolve_default_games_directory()
 
 DEFAULT_GAME_SLUG = "default"
 MAX_SLUG_LENGTH = 64
-DEFAULT_MAX_NOTES_CHARS = 320
+DEFAULT_MAX_NOTES_CHARS = 550
 _TRUNCATION_SUFFIX = "..."
 _ATOMIC_REPLACE_RETRIES = 3
 _ATOMIC_REPLACE_RETRY_DELAY_SECONDS = 0.015
@@ -60,13 +60,15 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 # self-invalidate every 5 seconds on volatile HUD numbers.
 DEFAULT_STATE_TEMPLATE_MARKDOWN = """\
 - **阶段与定位**：（玩家操控的英雄/角色名、所属阵营与血条颜色区分，以及当前大阶段；不写秒表与倒计时）
-- **核心成型资产**：（已成型的核心装备、关键卡牌与联动组合；不写跳动金钱、补刀、精确血蓝或 FPS/Ping）
-- **近期关键转折**：（最近一次实质性变化，如刚买大件、刚打完关键团、刚进商店或刚买活）"""
+- **己方装备与状态**：（画面里看得清的全部核心大件、关键散件、中立装/卡牌联动与买活/关键大招状态；看不清绝不猜，不写跳动金钱、补刀、精确血蓝或 FPS/Ping）
+- **敌方核心威胁**：（画面或播报中确认的敌方核心英雄、关键大件如 BKB/跳刀/不朽盾，以及明显强势或推进压力）
+- **近期关键转折**：（最近一次实质性变化，如刚买大件、刚打完关键团、刚控盾/拆高或刚买活）"""
 
 DEFAULT_STATE_TEMPLATE_MARKDOWN_EN = """\
 - **Phase & Role**: (Player-controlled hero/character, team side & health-bar color, and current match phase; omit timers and countdowns)
-- **Core Completed Build**: (Completed core items, key cards, and active synergies; omit live gold, CS, exact HP/mana, or FPS/Ping)
-- **Latest Turning Point**: (Most recent meaningful shift, such as finishing a major item, closing a big fight, entering a shop, or buying back)"""
+- **Own Items & Status**: (All clearly readable core items, key components, neutral/card synergies, and buyback/key cooldown status; never guess blurry icons and omit live gold, CS, exact HP/mana, or FPS/Ping)
+- **Enemy Core Threats**: (Enemy heroes confirmed on screen/feed, key enemy items like BKB/Blink/Aegis, and main map pressure)
+- **Latest Turning Point**: (Most recent meaningful shift, such as finishing a major item, closing a big fight, taking Roshan/objectives, or buying back)"""
 
 
 def default_state_template_markdown(language: AppLanguage = "zh-CN") -> str:

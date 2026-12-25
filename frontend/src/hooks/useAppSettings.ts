@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiClientError,
+  fetchAllProviderModels,
   fetchAudioDevices,
+  fetchProviderModels,
   fetchSettings,
   previewTts,
   testApiKey,
@@ -14,8 +16,11 @@ import type {
   AudioInputDevicePayload,
   AudioOutputDevicePayload,
   ConnectionState,
+  ProviderCatalogsOverviewPayload,
+  ProviderModelsRequestPayload,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
+  SingleProviderCatalogResponsePayload,
   TestApiKeyRequestPayload,
   TestApiKeyResponsePayload,
   TTSPreviewRequestPayload,
@@ -69,6 +74,12 @@ export interface UseAppSettingsResult {
   runTestApiKey: (
     payload: TestApiKeyRequestPayload,
   ) => Promise<TestApiKeyResponsePayload>;
+  loadAllProviderModels: (options?: {
+    refresh?: boolean;
+  }) => Promise<ProviderCatalogsOverviewPayload>;
+  loadProviderModels: (
+    payload: ProviderModelsRequestPayload,
+  ) => Promise<SingleProviderCatalogResponsePayload>;
   runTestVoiceInput: (
     payload?: VoiceTestRequestPayload,
   ) => Promise<VoiceTestResponsePayload>;
@@ -327,6 +338,27 @@ export function useAppSettings(
     [requestOptions],
   );
 
+  const loadAllProviderModels = useCallback(
+    async (catalogOptions?: {
+      refresh?: boolean;
+    }): Promise<ProviderCatalogsOverviewPayload> => {
+      return fetchAllProviderModels({
+        ...requestOptions,
+        refresh: catalogOptions?.refresh,
+      });
+    },
+    [requestOptions],
+  );
+
+  const loadProviderModels = useCallback(
+    async (
+      payload: ProviderModelsRequestPayload,
+    ): Promise<SingleProviderCatalogResponsePayload> => {
+      return fetchProviderModels(payload, requestOptions);
+    },
+    [requestOptions],
+  );
+
   const runTestVoiceInput = useCallback(
     async (
       payload?: VoiceTestRequestPayload,
@@ -362,6 +394,8 @@ export function useAppSettings(
     setLiveVolume,
     previewVoice,
     runTestApiKey,
+    loadAllProviderModels,
+    loadProviderModels,
     runTestVoiceInput,
     dismissError,
   };

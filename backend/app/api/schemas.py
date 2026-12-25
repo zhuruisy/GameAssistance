@@ -190,8 +190,15 @@ class SettingsUpdateRequest(BaseModel):
         default=None, ge=0.25, le=4.0, allow_inf_nan=False
     )
     tts_instructions: str | None = None
+    assistant_persona_prompt: str | None = Field(default=None, max_length=400)
 
     engine: EngineName | None = None
+    openai_base_url: str | None = None
+    strong_model_spec: str | None = None
+    medium_model_spec: str | None = None
+    fast_model_spec: str | None = None
+    decision_model_spec: str | None = None
+    utility_model_spec: str | None = None
     gemini_model: str | None = None
     gemini_utility_model: str | None = None
     gemini_medium_model: str | None = None
@@ -299,10 +306,30 @@ class TestApiKeyRequest(BaseModel):
 
     provider: ApiKeyProvider
     api_key: str | None = None
+    base_url: str | None = None
 
-    @field_validator("api_key")
+    @field_validator("api_key", "base_url")
     @classmethod
-    def _normalize_api_key(cls, value: str | None) -> str | None:
+    def _normalize_optional_probe_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
+class ProviderModelsRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/settings/provider-models``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ApiKeyProvider
+    api_key: str | None = None
+    base_url: str | None = None
+    refresh: bool = False
+
+    @field_validator("api_key", "base_url")
+    @classmethod
+    def _normalize_optional_catalog_strings(cls, value: str | None) -> str | None:
         if value is None:
             return None
         stripped = value.strip()
@@ -354,6 +381,7 @@ __all__ = [
     "DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE",
     "HotkeyActionRequest",
     "MuteRequest",
+    "ProviderModelsRequest",
     "SessionAskRequest",
     "SessionStartRequest",
     "SettingsUpdateRequest",

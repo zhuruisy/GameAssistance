@@ -228,6 +228,63 @@ export interface ApiKeyStatusPayload {
   has_env_fallback: boolean;
 }
 
+export interface ResolvedModelSlotPayload {
+  provider: EngineName | null;
+  model: string | null;
+  spec: string;
+  disabled: boolean;
+}
+
+export interface OpenAIBaseUrlPresetPayload {
+  url: string;
+  label: string;
+}
+
+export interface DiscoveredModelPayload {
+  provider: EngineName;
+  id: string;
+  spec: string;
+  label: string;
+  vendor_group: string;
+  supports_vision: boolean;
+  is_decision_specialist: boolean;
+}
+
+export interface ProviderCatalogPayload {
+  provider: EngineName;
+  ok: boolean;
+  latency_seconds: number;
+  detail: string;
+  base_url: string | null;
+  models_count: number;
+  cached: boolean;
+  models: DiscoveredModelPayload[];
+}
+
+export interface RecommendedRoleModelsPayload {
+  strong: string | null;
+  medium: string | null;
+  fast: string | null;
+  decision: string | null;
+}
+
+export interface ProviderCatalogsOverviewPayload {
+  providers: Record<ApiKeyProvider, ProviderCatalogPayload>;
+  recommended: RecommendedRoleModelsPayload;
+}
+
+export interface ProviderModelsRequestPayload {
+  provider: ApiKeyProvider;
+  api_key?: string | null;
+  base_url?: string | null;
+  refresh?: boolean;
+}
+
+export interface SingleProviderCatalogResponsePayload {
+  catalog: ProviderCatalogPayload;
+  recommended: RecommendedRoleModelsPayload;
+}
+
 export interface AppSettingsValuesPayload {
   tts_volume: number;
   tts_output_device: string | null;
@@ -236,7 +293,14 @@ export interface AppSettingsValuesPayload {
   tts_voice: string;
   tts_speed: number;
   tts_instructions: string | null;
+  assistant_persona_prompt?: string | null;
   engine: EngineName;
+  openai_base_url?: string | null;
+  strong_model_spec?: string | null;
+  medium_model_spec?: string | null;
+  fast_model_spec?: string | null;
+  decision_model_spec?: string | null;
+  utility_model_spec?: string | null;
   gemini_model: string;
   gemini_utility_model: string;
   gemini_medium_model: string;
@@ -284,6 +348,12 @@ export interface TTSVoicePresetPayload {
   model: string;
 }
 
+export interface PersonaPresetPayload {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
 export interface LanguagePresetPayload {
   id: AppLanguage;
   label: string;
@@ -291,8 +361,10 @@ export interface LanguagePresetPayload {
 
 export interface SettingsPresetsPayload {
   languages?: LanguagePresetPayload[];
+  openai_base_urls?: OpenAIBaseUrlPresetPayload[];
   tts_models: TTSModelPresetPayload[];
   tts_voices: TTSVoicePresetPayload[];
+  persona_presets?: PersonaPresetPayload[];
   llm_models: Record<EngineName, Record<string, string[]>>;
   stt_models?: Record<EngineName, SttModelPresetPayload[]>;
   default_shortcuts?: {
@@ -309,6 +381,10 @@ export interface AppSettingsViewPayload {
   has_any_llm_key: boolean;
   api_keys: Record<SecretFieldName, ApiKeyStatusPayload>;
   values: AppSettingsValuesPayload;
+  resolved_models?: Record<
+    "strong" | "medium" | "fast" | "decision" | "utility" | "agent",
+    ResolvedModelSlotPayload
+  >;
   overridden_fields: string[];
   presets: SettingsPresetsPayload;
   active_session_running?: boolean;
@@ -325,7 +401,14 @@ export interface SettingsUpdateRequestPayload {
   tts_voice?: string | null;
   tts_speed?: number | null;
   tts_instructions?: string | null;
+  assistant_persona_prompt?: string | null;
   engine?: EngineName | null;
+  openai_base_url?: string | null;
+  strong_model_spec?: string | null;
+  medium_model_spec?: string | null;
+  fast_model_spec?: string | null;
+  decision_model_spec?: string | null;
+  utility_model_spec?: string | null;
   gemini_model?: string | null;
   gemini_utility_model?: string | null;
   gemini_medium_model?: string | null;
@@ -361,6 +444,8 @@ export interface SettingsHotReloadSummaryPayload {
   volume_applied_live: boolean;
   tts_config_applied: boolean;
   language_applied_live?: boolean;
+  persona_applied_live?: boolean;
+  models_applied_live?: boolean;
   requires_session_restart_for_models: boolean;
 }
 
@@ -472,6 +557,7 @@ export interface TTSPreviewResponsePayload {
 export interface TestApiKeyRequestPayload {
   provider: ApiKeyProvider;
   api_key?: string | null;
+  base_url?: string | null;
 }
 
 export interface TestApiKeyResponsePayload {

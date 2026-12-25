@@ -37,8 +37,14 @@ from app.agent.base import (
     ToolActivityEvent,
     redact_configured_secrets,
 )
-from app.config import EngineName, Settings
+from app.config import (
+    EngineName,
+    Settings,
+    is_official_openai_base_url,
+    normalize_openai_base_url,
+)
 from app.engines.base import EngineError, ReplyDone, ReplyResult, TextDelta
+from app.engines.routing import parse_model_spec, resolve_effective_model_routes
 
 OPENROUTER_API_BASE_URL = "https://openrouter.ai/api/v1"
 _MAX_SUMMARY_CHARS = 160
@@ -61,24 +67,14 @@ def resolve_agent_model(
     raw_override = (
         model_override
         if model_override is not None and model_override.strip()
-        else (settings.agent_model or "").strip()
+        else None
     )
-    if raw_override:
-        if raw_override.startswith("google_genai:"):
-            return "gemini", raw_override.split(":", 1)[1].strip()
-        if raw_override.startswith("gemini:"):
-            return "gemini", raw_override.split(":", 1)[1].strip()
-        if raw_override.startswith("openrouter:"):
-            return "openrouter", raw_override.split(":", 1)[1].strip()
-        if raw_override.startswith("openai:"):
-            return "openai", raw_override.split(":", 1)[1].strip()
-        if _is_openrouter_slug(raw_override):
-            return "openrouter", raw_override
-        if raw_override.startswith(("gemini-", "gemma-")):
-            return "gemini", raw_override
-        if raw_override.startswith(("gpt-", "o1", "o3", "o4")):
-            return "openai", raw_override
-        return settings.engine, raw_override
+    if raw_override is not None:
+        return parse_model_spec(raw_override, fallback_provider=settings.engine)
+
+    agent_slot = resolve_effective_model_routes(settings).agent
+    if agent_slot.provider is not None and agent_slot.model is not None:
+        return agent_slot.provider, agent_slot.model
 
     if settings.engine == "openrouter":
         return "openrouter", settings.openrouter_medium_model
@@ -136,13 +132,18 @@ def build_langchain_chat_model(
             raise EngineError("OPENAI_API_KEY is missing. Add it to .env.")
         from langchain_openai import ChatOpenAI
 
-        chat_model = ChatOpenAI(
-            model=model_name,
-            api_key=settings.openai_api_key.get_secret_value(),
-            streaming=True,
-            stream_usage=True,
-            store=False,
-        )
+        normalized_base_url = normalize_openai_base_url(settings.openai_base_url)
+        openai_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "api_key": settings.openai_api_key.get_secret_value(),
+            "streaming": True,
+            "stream_usage": True,
+        }
+        if normalized_base_url is not None:
+            openai_kwargs["base_url"] = normalized_base_url
+        if is_official_openai_base_url(normalized_base_url):
+            openai_kwargs["store"] = False
+        chat_model = ChatOpenAI(**openai_kwargs)
         return chat_model, model_name
 
     raise EngineError(f"Unsupported agent provider: {provider!r}")

@@ -357,7 +357,7 @@ local Python backend automatically) runs via:
     .\frontend\src-tauri\target\release\game-assistance-desktop.exe
     npm --prefix frontend run tauri dev
     npm --prefix frontend run tauri build -- --no-bundle
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.1.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.2.0
 
 Or run the React + TypeScript interface and FastAPI backend separately in a
 browser during development:
@@ -843,7 +843,32 @@ relocation synced to frontend SSE/REST & global shortcuts, shared
 `scripts/package-portable.ps1`, MIT `LICENSE`, human-toned bilingual READMEs
 with Google Antigravity + Gemini credit, and `.github/workflows/release.yml`
 building and publishing **`v0.1.0`** public portable Windows `.zip`
-(`164.64 MB`); **284 backend tests + 33 frontend Vitest tests + 16 Rust
-tests** passing) are complete (2026-12-24).
-Future candidate items (`Task 020+`) are tracked in `tasks/roadmap.md`. Record
+(`164.64 MB`)), and **Task 020 (Steps 20a–20c + post-playtest polish)** (3-provider live model
+catalog discovery `GET/POST /api/settings/provider-models` with OpenRouter
+`/auth/key` guard, concurrent `?output_modalities=decisions` vision-decision
+discovery & TTL cache, custom `openai_base_url` routing across
+`/chat/completions`, LangChain outer agent without `store=False`, and OpenAI
+STT, explicit `<provider>:<model>` role specs with key-aware single-provider
+fallback, native-only Decisions API routing across Google Gemini
+`gemini-decision-*` and OpenRouter `POST /api/v1/decisions`
+(`OpenRouterDecisionClient`, e.g. `google/gemini-decision-2`,
+`typesafe/jev-1.16`, `liquid/d1.3`, `microsoft/microsoft-decision-1.1`) +
+`CompositeTierEngine` Plan B `[SKIP]` self-silence fallback, merged 4-tab
+`Providers & Models` Settings UI with two-zone API Connections / Role Model
+Assignment separation, hidden-by-default masked key previews, searchable
+vendor-grouped `ModelPickerCombobox` strictly separating chat models from
+native decision specialists, bilingual STT preset labels,
+`.github/workflows/release.yml` duplicate-release skip guard + Node 24 opt-in,
+plus post-playtest fixes: `GeminiEngine` `fast` tier defaulting to
+`minimal_thinking_for` with thinking-safe `max_output_tokens` headroom so
+`gemini-4-helium` runs cleanly on `fast` without empty `MAX_TOKENS`,
+conclusion-first human-brevity prompts for `USER_ASK` & `OUTER_AGENT` plus
+stronger kill-feed/skill-hit anti-hallucination, expanded `notes_markdown`
+budget (`550` chars / 4 durable bullets including enemy threats), OCR
+thousands-comma integer regex upgrade (`\d[\d,]*`), live `assistant_persona_prompt`
+LLM personality/tone setting across both idle Agent and active Watch Loop, and
+zero-disconnect live `WatchSession.replace_model_engine()` hot-reload; **298
+backend tests + 33 frontend Vitest tests + 16 Rust tests** passing) are
+complete (2026-12-25).
+Future candidate items (`Task 021+`) are tracked in `tasks/roadmap.md`. Record
 further decisions here as they are made.

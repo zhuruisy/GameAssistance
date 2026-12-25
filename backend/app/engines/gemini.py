@@ -100,6 +100,28 @@ def minimal_thinking_for(model: str) -> ThinkingLevel:
     return default_thinking_for(model)
 
 
+def _resolve_effective_max_output_tokens(
+    model: str,
+    thinking: ThinkingLevel,
+    requested: int | None,
+) -> int | None:
+    """Prevent thinking-capable Gemini models from hitting empty MAX_TOKENS on small caps.
+
+    Gemini counts hidden thinking tokens together with visible output tokens
+    under ``max_output_tokens``. Tiny ceilings like 120 work for 0-thinking
+    models (such as ``gemini-3.6-flash``), but starve Gemini 4 / thinking
+    models before emitting any visible text.
+    """
+    if requested is None:
+        return None
+    if thinking != "minimal":
+        return max(requested, 2048)
+    lowered = model.lower()
+    if lowered.startswith("gemini-4") or "pro" in lowered:
+        return max(requested, 1024)
+    return requested
+
+
 def build_contents(
     user_text: str,
     *,
@@ -260,7 +282,7 @@ class GeminiEngine:
         else:
             model = self.fast_model
             resolution = self.fast_resolution
-            thinking = self.fast_thinking or default_thinking_for(model)
+            thinking = self.fast_thinking or minimal_thinking_for(model)
         return model, resolution, thinking
 
     async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
@@ -283,8 +305,11 @@ class GeminiEngine:
             "system_instruction": request.instructions,
             "thinking_config": types.ThinkingConfig(thinking_level=thinking),
         }
-        if request.max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = request.max_output_tokens
+        effective_max_output_tokens = _resolve_effective_max_output_tokens(
+            model, thinking, request.max_output_tokens
+        )
+        if effective_max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = effective_max_output_tokens
         config = types.GenerateContentConfig(**config_kwargs)
 
         chunks: list[str] = []

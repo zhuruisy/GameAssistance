@@ -10,12 +10,13 @@ and ``app.session.prompts``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from app.capture.base import CapturedFrame, CaptureError, CaptureSource
 from app.config import AppLanguage
@@ -130,6 +131,7 @@ class WatchSession:
         ocr_callable: OcrCallable | None = None,
         reply_id_allocator: Callable[[], int] | None = None,
         question_id_allocator: Callable[[], int] | None = None,
+        persona_prompt: str | None = None,
     ) -> None:
         self._capture_source = capture_source
         self._model_engine = model_engine
@@ -140,6 +142,13 @@ class WatchSession:
         self._ocr_callable = ocr_callable
         self._reply_id_allocator = reply_id_allocator
         self._question_id_allocator = question_id_allocator
+        self._persona_prompt: str | None = (
+            persona_prompt.strip()
+            if isinstance(persona_prompt, str) and persona_prompt.strip()
+            else None
+        )
+        self._engine_active_calls: dict[int, int] = {}
+        self._retired_engines: dict[int, Engine] = {}
 
         self._reply_language: AppLanguage = self._config.reply_language
         self._profile = load_game_profile(
@@ -163,7 +172,7 @@ class WatchSession:
         self._finalized = False
 
         self._loop_task: asyncio.Task[None] | None = None
-        self._active_reply_task: asyncio.Task[ReplyResult] | None = None
+        self._active_reply_task: asyncio.Task[ReplyResult | None] | None = None
         self._active_reply_id: int | None = None
         self._next_reply_id = 1
         self._next_question_id = 1
@@ -242,6 +251,59 @@ class WatchSession:
     def reply_language(self) -> AppLanguage:
         """Active output language used for replies, notes, and match bootstrap."""
         return self._reply_language
+
+    @property
+    def persona_prompt(self) -> str | None:
+        """Optional user-defined personality/tone prompt applied to replies and asks."""
+        return self._persona_prompt
+
+    def set_persona_prompt(self, persona_prompt: str | None) -> None:
+        """Hot-update the LLM personality/speaking tone prompt without restarting."""
+        self._persona_prompt = (
+            persona_prompt.strip()
+            if isinstance(persona_prompt, str) and persona_prompt.strip()
+            else None
+        )
+
+    @contextlib.asynccontextmanager
+    async def _borrow_engine(self) -> AsyncIterator[Engine]:
+        """Borrow the active engine safely so live swaps never close in-flight clients."""
+        active_engine = self._model_engine
+        engine_key = id(active_engine)
+        self._engine_active_calls[engine_key] = (
+            self._engine_active_calls.get(engine_key, 0) + 1
+        )
+        try:
+            yield active_engine
+        finally:
+            remaining = self._engine_active_calls.get(engine_key, 1) - 1
+            if remaining > 0:
+                self._engine_active_calls[engine_key] = remaining
+            else:
+                self._engine_active_calls.pop(engine_key, None)
+                retired = self._retired_engines.pop(engine_key, None)
+                if retired is not None and self._owns_engine:
+                    with contextlib.suppress(Exception):
+                        await retired.aclose()
+
+    async def replace_model_engine(self, new_engine: Engine) -> None:
+        """Hot-swap the underlying ``Engine`` live without interrupting the Watch Loop.
+
+        In-flight calls finish cleanly on the previous engine, and the previous
+        engine is closed automatically once its last caller completes.
+        """
+        previous_engine = self._model_engine
+        if previous_engine is new_engine:
+            return
+        self._model_engine = new_engine
+        if not self._owns_engine:
+            return
+        previous_key = id(previous_engine)
+        if self._engine_active_calls.get(previous_key, 0) > 0:
+            self._retired_engines[previous_key] = previous_engine
+        else:
+            with contextlib.suppress(Exception):
+                await previous_engine.aclose()
 
     def set_reply_language(self, language: AppLanguage) -> None:
         """Hot-switch the active reply language without restarting the Watch Loop."""
@@ -417,6 +479,11 @@ class WatchSession:
             self._finalized = True
             try:
                 if self._owns_engine:
+                    retired_engines = list(self._retired_engines.values())
+                    self._retired_engines.clear()
+                    for retired in retired_engines:
+                        with contextlib.suppress(Exception):
+                            await retired.aclose()
                     await self._model_engine.aclose()
             finally:
                 self._status = SessionStatus.STOPPED
@@ -590,6 +657,7 @@ class WatchSession:
                     jpeg_bytes=jpeg_bytes,
                     now_monotonic=self._monotonic_clock(),
                     language=self._reply_language,
+                    persona_prompt=self._persona_prompt,
                 )
                 try:
                     result, was_cancelled = await self._stream_reply(
@@ -681,6 +749,11 @@ class WatchSession:
         finally:
             try:
                 if self._owns_engine:
+                    retired_engines = list(self._retired_engines.values())
+                    self._retired_engines.clear()
+                    for retired in retired_engines:
+                        with contextlib.suppress(Exception):
+                            await retired.aclose()
                     await self._model_engine.aclose()
             finally:
                 self._status = SessionStatus.STOPPED
@@ -708,9 +781,19 @@ class WatchSession:
         origin: ReplyOrigin = ReplyOrigin.PROACTIVE,
         question_id: int | None = None,
         user_question_text: str | None = None,
-    ) -> ReplyResult:
-        """Consume ``model_engine.stream(request)``, emitting delta and final events."""
+        allow_self_skip: bool = False,
+    ) -> ReplyResult | None:
+        """Consume ``model_engine.stream(request)``, emitting delta and final events.
+
+        When ``allow_self_skip`` is ``True`` (Plan B no-decision fallback), a
+        tiny prefix buffer suppresses ``[SKIP]`` replies before emitting
+        ``ReplyStartedEvent`` so chat UI and TTS stay completely silent while
+        normal speech begins streaming with zero extra latency.
+        """
+        skip_token = "[SKIP]"
         partial_chunks: list[str] = []
+        buffered_chunks: list[str] = []
+        reply_started_emitted = False
         completed_result: ReplyResult | None = None
         reply_started_monotonic = self._monotonic_clock()
         scene_age_at_start_seconds = (
@@ -719,42 +802,98 @@ class WatchSession:
             else None
         )
 
-        self._emit(
-            ReplyStartedEvent(
-                reply_id=reply_id,
-                route=route,
-                tier=tier,
-                frame_sequence=frame_sequence,
-                timestamp_epoch=time.time(),
-                scene_age_at_start_seconds=scene_age_at_start_seconds,
-                media_count=media_count,
-                used_video_escalation=used_video_escalation,
-                origin=origin,
-                question_id=question_id,
-            )
-        )
-        try:
-            async for engine_event in self._model_engine.stream(request):
-                if isinstance(engine_event, TextDelta):
-                    partial_chunks.append(engine_event.text)
-                    self._emit(
-                        ReplyTextDeltaEvent(reply_id=reply_id, text=engine_event.text)
-                    )
-                elif isinstance(engine_event, ReplyDone):
-                    completed_result = engine_event.result
-        except asyncio.CancelledError:
-            self._replies_cancelled += 1
+        def _emit_reply_started() -> None:
+            nonlocal reply_started_emitted
+            if reply_started_emitted:
+                return
+            reply_started_emitted = True
             self._emit(
-                ReplyCancelledEvent(
+                ReplyStartedEvent(
                     reply_id=reply_id,
-                    partial_text="".join(partial_chunks),
+                    route=route,
+                    tier=tier,
+                    frame_sequence=frame_sequence,
                     timestamp_epoch=time.time(),
+                    scene_age_at_start_seconds=scene_age_at_start_seconds,
+                    media_count=media_count,
+                    used_video_escalation=used_video_escalation,
+                    origin=origin,
+                    question_id=question_id,
                 )
             )
+
+        def _could_still_match_skip(candidate_text: str) -> bool:
+            trimmed = candidate_text.lstrip()
+            if not trimmed:
+                return True
+            upper_trimmed = trimmed.upper()
+            if len(upper_trimmed) < len(skip_token):
+                return skip_token.startswith(upper_trimmed)
+            return upper_trimmed.startswith(skip_token)
+
+        if not allow_self_skip:
+            _emit_reply_started()
+
+        try:
+            async with self._borrow_engine() as active_engine:
+                async for engine_event in active_engine.stream(request):
+                    if isinstance(engine_event, TextDelta):
+                        partial_chunks.append(engine_event.text)
+                        if not reply_started_emitted:
+                            buffered_chunks.append(engine_event.text)
+                            combined = "".join(buffered_chunks)
+                            if not _could_still_match_skip(combined):
+                                _emit_reply_started()
+                                for buffered_piece in buffered_chunks:
+                                    self._emit(
+                                        ReplyTextDeltaEvent(
+                                            reply_id=reply_id,
+                                            text=buffered_piece,
+                                        )
+                                    )
+                                buffered_chunks.clear()
+                        else:
+                            self._emit(
+                                ReplyTextDeltaEvent(
+                                    reply_id=reply_id,
+                                    text=engine_event.text,
+                                )
+                            )
+                    elif isinstance(engine_event, ReplyDone):
+                        completed_result = engine_event.result
+        except asyncio.CancelledError:
+            self._replies_cancelled += 1
+            if reply_started_emitted:
+                self._emit(
+                    ReplyCancelledEvent(
+                        reply_id=reply_id,
+                        partial_text="".join(partial_chunks),
+                        timestamp_epoch=time.time(),
+                    )
+                )
             raise
 
         if completed_result is None:
             raise EngineError("Engine stream ended without a final ReplyDone event.")
+
+        if allow_self_skip and not reply_started_emitted:
+            final_text_trimmed = (completed_result.text or "".join(buffered_chunks)).lstrip()
+            if final_text_trimmed.upper().startswith(skip_token):
+                self._ticks_skipped += 1
+                self._emit(
+                    TickSkippedEvent(
+                        reason="fallback_self_skip",
+                        frame_sequence=frame_sequence,
+                        timestamp_epoch=time.time(),
+                    )
+                )
+                return None
+            _emit_reply_started()
+            for buffered_piece in buffered_chunks:
+                self._emit(
+                    ReplyTextDeltaEvent(reply_id=reply_id, text=buffered_piece)
+                )
+            buffered_chunks.clear()
 
         self._replies_completed += 1
         completed_monotonic = self._monotonic_clock()
@@ -819,6 +958,7 @@ class WatchSession:
         origin: ReplyOrigin = ReplyOrigin.PROACTIVE,
         question_id: int | None = None,
         user_question_text: str | None = None,
+        allow_self_skip: bool = False,
     ) -> tuple[ReplyResult | None, bool]:
         """Run one cancellable reply task; returns ``(result, was_cancelled)``."""
         target_tier = route.target_tier
@@ -841,6 +981,7 @@ class WatchSession:
                 origin=origin,
                 question_id=question_id,
                 user_question_text=user_question_text,
+                allow_self_skip=allow_self_skip,
             ),
             name=f"watch-reply-{reply_id}",
         )
@@ -921,66 +1062,67 @@ class WatchSession:
             if frame_captured_at_monotonic is not None
             else None
         )
-        if self._config.enable_decision and isinstance(
-            self._model_engine, DecisionCapable
-        ):
-            decision_text = build_decision_input_text(
-                profile=self._profile,
-                match_state=self._match_state,
-                recent_turns=tuple(self._recent_turns),
-                last_reply_age_seconds=self._last_reply_age_seconds(now_monotonic),
-                now_monotonic=now_monotonic,
-            )
-            try:
-                raw_decision = await self._model_engine.decide(
-                    text=decision_text,
-                    questions=UNIVERSAL_DECISION_QUESTIONS,
-                    images=[jpeg_bytes],
-                    mime_type="image/jpeg",
-                    resolution=self._config.decision_resolution,
+        async with self._borrow_engine() as active_engine:
+            if self._config.enable_decision and isinstance(
+                active_engine, DecisionCapable
+            ):
+                decision_text = build_decision_input_text(
+                    profile=self._profile,
+                    match_state=self._match_state,
+                    recent_turns=tuple(self._recent_turns),
+                    last_reply_age_seconds=self._last_reply_age_seconds(now_monotonic),
+                    now_monotonic=now_monotonic,
                 )
-            except (EngineError, TimeoutError) as error:
-                error_message = str(error) or "Decision request timed out."
-                self._record_error(
-                    stage="decision",
-                    message=error_message,
-                    recoverable=True,
+                try:
+                    raw_decision = await active_engine.decide(
+                        text=decision_text,
+                        questions=UNIVERSAL_DECISION_QUESTIONS,
+                        images=[jpeg_bytes],
+                        mime_type="image/jpeg",
+                        resolution=self._config.decision_resolution,
+                    )
+                except (EngineError, TimeoutError) as error:
+                    error_message = str(error) or "Decision request timed out."
+                    self._record_error(
+                        stage="decision",
+                        message=error_message,
+                        recoverable=True,
+                    )
+                    return None
+
+                if self._stop_signal.is_set():
+                    return None
+
+                outcome = parse_decision_outcome(raw_decision)
+                decision_completed_monotonic = self._monotonic_clock()
+                previous_field = self._match_state.get_field("gameplay_active")
+                field_written = self._match_state.set_field(
+                    "gameplay_active",
+                    outcome.gameplay_active,
+                    label="Gameplay Active",
+                    source=StateSource.DECISION,
+                    frame_sequence=frame_sequence,
+                    confidence=outcome.gameplay_active_confidence,
+                    min_confidence=self._config.decision_min_confidence,
+                    updated_at=decision_completed_monotonic,
                 )
-                return None
+                if field_written:
+                    current_field = self._match_state.get_field("gameplay_active")
+                    field_changed = previous_field is None or (
+                        current_field is not None and current_field.has_previous_value
+                    )
+                    if field_changed:
+                        await self._persist_match_state(stage="state_persist")
 
-            if self._stop_signal.is_set():
-                return None
-
-            outcome = parse_decision_outcome(raw_decision)
-            decision_completed_monotonic = self._monotonic_clock()
-            previous_field = self._match_state.get_field("gameplay_active")
-            field_written = self._match_state.set_field(
-                "gameplay_active",
-                outcome.gameplay_active,
-                label="Gameplay Active",
-                source=StateSource.DECISION,
-                frame_sequence=frame_sequence,
-                confidence=outcome.gameplay_active_confidence,
-                min_confidence=self._config.decision_min_confidence,
-                updated_at=decision_completed_monotonic,
-            )
-            if field_written:
-                current_field = self._match_state.get_field("gameplay_active")
-                field_changed = previous_field is None or (
-                    current_field is not None and current_field.has_previous_value
+                await self._track_multi_match_bootstrap_reset(
+                    outcome,
+                    frame_sequence=frame_sequence,
+                    now_monotonic=decision_completed_monotonic,
                 )
-                if field_changed:
-                    await self._persist_match_state(stage="state_persist")
-
-            await self._track_multi_match_bootstrap_reset(
-                outcome,
-                frame_sequence=frame_sequence,
-                now_monotonic=decision_completed_monotonic,
-            )
-        else:
-            outcome = build_fallback_decision_outcome(
-                needs_state_update=self._config.enable_state_updates
-            )
+            else:
+                outcome = build_fallback_decision_outcome(
+                    needs_state_update=self._config.enable_state_updates
+                )
 
         resolution_monotonic = self._monotonic_clock()
         route_resolution = self._resolve_route(
@@ -1282,55 +1424,56 @@ class WatchSession:
         """Auto-calibrate ``hud_regions.json`` once on confirmed live gameplay and hot-mount OCR."""
         from app.ocr.calibrator import calibrate_hud_regions
 
-        calibration_task = asyncio.create_task(
-            calibrate_hud_regions(
-                frame.image_bgr,
-                profile=self._profile,
-                model_engine=self._model_engine,
-                ocr_callable=self._ocr_callable,
-                max_side=self._config.jpeg_max_side,
-                save_empty=False,
-                language=self._reply_language,
-            ),
-            name=f"watch-auto-ocr-calibration-{frame_sequence}",
-        )
-        self._active_ocr_calibration_task = calibration_task
-        try:
-            calibration_result = await asyncio.wait_for(
-                calibration_task,
-                timeout=self._config.auto_hud_ocr_calibration_timeout_seconds,
-            )
-        except asyncio.CancelledError:
-            if not calibration_task.done():
-                calibration_task.cancel()
-            await asyncio.gather(calibration_task, return_exceptions=True)
-            if self._stop_signal.is_set():
-                return
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling() > 0:
-                raise
-            return
-        except TimeoutError:
-            self._auto_ocr_calibration_attempted = True
-            self._record_error(
-                stage="ocr_calibration",
-                message=(
-                    "Auto HUD OCR calibration timed out after "
-                    f"{self._config.auto_hud_ocr_calibration_timeout_seconds:.1f}s."
+        async with self._borrow_engine() as active_engine:
+            calibration_task = asyncio.create_task(
+                calibrate_hud_regions(
+                    frame.image_bgr,
+                    profile=self._profile,
+                    model_engine=active_engine,
+                    ocr_callable=self._ocr_callable,
+                    max_side=self._config.jpeg_max_side,
+                    save_empty=False,
+                    language=self._reply_language,
                 ),
-                recoverable=True,
+                name=f"watch-auto-ocr-calibration-{frame_sequence}",
             )
-            return
-        except Exception as error:  # noqa: BLE001
-            self._auto_ocr_calibration_attempted = True
-            self._record_error(
-                stage="ocr_calibration",
-                message=f"Auto HUD OCR calibration failed: {error or type(error).__name__}",
-                recoverable=True,
-            )
-            return
-        finally:
-            self._active_ocr_calibration_task = None
+            self._active_ocr_calibration_task = calibration_task
+            try:
+                calibration_result = await asyncio.wait_for(
+                    calibration_task,
+                    timeout=self._config.auto_hud_ocr_calibration_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if not calibration_task.done():
+                    calibration_task.cancel()
+                await asyncio.gather(calibration_task, return_exceptions=True)
+                if self._stop_signal.is_set():
+                    return
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling() > 0:
+                    raise
+                return
+            except TimeoutError:
+                self._auto_ocr_calibration_attempted = True
+                self._record_error(
+                    stage="ocr_calibration",
+                    message=(
+                        "Auto HUD OCR calibration timed out after "
+                        f"{self._config.auto_hud_ocr_calibration_timeout_seconds:.1f}s."
+                    ),
+                    recoverable=True,
+                )
+                return
+            except Exception as error:  # noqa: BLE001
+                self._auto_ocr_calibration_attempted = True
+                self._record_error(
+                    stage="ocr_calibration",
+                    message=f"Auto HUD OCR calibration failed: {error or type(error).__name__}",
+                    recoverable=True,
+                )
+                return
+            finally:
+                self._active_ocr_calibration_task = None
 
         self._auto_ocr_calibration_attempted = True
         if self._stop_signal.is_set() or not calibration_result.regions:
@@ -1420,54 +1563,55 @@ class WatchSession:
                 self._last_frame_sequence if self._last_frame_sequence is not None else 0
             )
 
-        bootstrap_task = asyncio.create_task(
-            run_match_bootstrap(
-                profile=self._profile,
-                match_state=self._match_state,
-                jpeg_bytes=resolved_jpeg,
-                model_engine=self._model_engine,
-                now_monotonic=self._monotonic_clock(),
-                language=self._reply_language,
-            ),
-            name=f"watch-match-bootstrap-{resolved_frame_sequence}",
-        )
-        self._active_bootstrap_task = bootstrap_task
-        try:
-            result = await asyncio.wait_for(
-                bootstrap_task,
-                timeout=self._config.bootstrap_timeout_seconds,
-            )
-        except asyncio.CancelledError:
-            if not bootstrap_task.done():
-                bootstrap_task.cancel()
-            await asyncio.gather(bootstrap_task, return_exceptions=True)
-            if self._stop_signal.is_set():
-                return None
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling() > 0:
-                raise
-            return None
-        except TimeoutError:
-            self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
-            self._record_error(
-                stage="bootstrap",
-                message=(
-                    "Match bootstrap timed out after "
-                    f"{self._config.bootstrap_timeout_seconds:.1f}s."
+        async with self._borrow_engine() as active_engine:
+            bootstrap_task = asyncio.create_task(
+                run_match_bootstrap(
+                    profile=self._profile,
+                    match_state=self._match_state,
+                    jpeg_bytes=resolved_jpeg,
+                    model_engine=active_engine,
+                    now_monotonic=self._monotonic_clock(),
+                    language=self._reply_language,
                 ),
-                recoverable=True,
+                name=f"watch-match-bootstrap-{resolved_frame_sequence}",
             )
-            return None
-        except (EngineError, ValueError) as error:
-            self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
-            self._record_error(
-                stage="bootstrap",
-                message=str(error) or type(error).__name__,
-                recoverable=True,
-            )
-            return None
-        finally:
-            self._active_bootstrap_task = None
+            self._active_bootstrap_task = bootstrap_task
+            try:
+                result = await asyncio.wait_for(
+                    bootstrap_task,
+                    timeout=self._config.bootstrap_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if not bootstrap_task.done():
+                    bootstrap_task.cancel()
+                await asyncio.gather(bootstrap_task, return_exceptions=True)
+                if self._stop_signal.is_set():
+                    return None
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling() > 0:
+                    raise
+                return None
+            except TimeoutError:
+                self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
+                self._record_error(
+                    stage="bootstrap",
+                    message=(
+                        "Match bootstrap timed out after "
+                        f"{self._config.bootstrap_timeout_seconds:.1f}s."
+                    ),
+                    recoverable=True,
+                )
+                return None
+            except (EngineError, ValueError) as error:
+                self._last_bootstrap_attempt_monotonic = self._monotonic_clock()
+                self._record_error(
+                    stage="bootstrap",
+                    message=str(error) or type(error).__name__,
+                    recoverable=True,
+                )
+                return None
+            finally:
+                self._active_bootstrap_task = None
 
         if self._stop_signal.is_set():
             return None
@@ -1554,48 +1698,49 @@ class WatchSession:
             language=self._reply_language,
         )
         started_monotonic = time.perf_counter()
-        state_task = asyncio.create_task(
-            collect_stream(self._model_engine.stream(state_request)),
-            name=f"watch-state-update-{frame_sequence}",
-        )
-        self._active_state_task = state_task
-        try:
-            result = await asyncio.wait_for(
-                state_task,
-                timeout=self._config.state_update_timeout_seconds,
+        async with self._borrow_engine() as active_engine:
+            state_task = asyncio.create_task(
+                collect_stream(active_engine.stream(state_request)),
+                name=f"watch-state-update-{frame_sequence}",
             )
-        except asyncio.CancelledError:
-            if not state_task.done():
-                state_task.cancel()
-            await asyncio.gather(state_task, return_exceptions=True)
-            if self._stop_signal.is_set():
-                return False
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling() > 0:
-                raise
-            # Preempted cleanly by WatchSession.ask() while loop stays alive.
-            return True
-        except TimeoutError:
-            self._last_state_update_monotonic = self._monotonic_clock()
-            self._record_error(
-                stage="state_update",
-                message=(
-                    "State update timed out after "
-                    f"{self._config.state_update_timeout_seconds:.1f}s."
-                ),
-                recoverable=True,
-            )
-            return True
-        except EngineError as error:
-            self._last_state_update_monotonic = self._monotonic_clock()
-            self._record_error(
-                stage="state_update",
-                message=str(error),
-                recoverable=True,
-            )
-            return True
-        finally:
-            self._active_state_task = None
+            self._active_state_task = state_task
+            try:
+                result = await asyncio.wait_for(
+                    state_task,
+                    timeout=self._config.state_update_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if not state_task.done():
+                    state_task.cancel()
+                await asyncio.gather(state_task, return_exceptions=True)
+                if self._stop_signal.is_set():
+                    return False
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling() > 0:
+                    raise
+                # Preempted cleanly by WatchSession.ask() while loop stays alive.
+                return True
+            except TimeoutError:
+                self._last_state_update_monotonic = self._monotonic_clock()
+                self._record_error(
+                    stage="state_update",
+                    message=(
+                        "State update timed out after "
+                        f"{self._config.state_update_timeout_seconds:.1f}s."
+                    ),
+                    recoverable=True,
+                )
+                return True
+            except EngineError as error:
+                self._last_state_update_monotonic = self._monotonic_clock()
+                self._record_error(
+                    stage="state_update",
+                    message=str(error),
+                    recoverable=True,
+                )
+                return True
+            finally:
+                self._active_state_task = None
 
         if self._stop_signal.is_set():
             return False
@@ -1796,6 +1941,7 @@ class WatchSession:
                     used_video_escalation = (
                         media_mime_type != "image/jpeg" or len(media_bytes) > 1
                     )
+                    allow_self_skip = not outcome.used_decision_api
                     reply_request = build_reply_request(
                         route=effective_route,
                         profile=self._profile,
@@ -1807,6 +1953,8 @@ class WatchSession:
                         media_mime_type=media_mime_type,
                         temporal_context_note=temporal_note,
                         language=self._reply_language,
+                        allow_self_skip=allow_self_skip,
+                        persona_prompt=self._persona_prompt,
                     )
                     try:
                         _, reply_was_cancelled = await self._stream_reply(
@@ -1817,6 +1965,7 @@ class WatchSession:
                             context_notes_markdown=context_notes_for_reply,
                             media_count=len(media_bytes),
                             used_video_escalation=used_video_escalation,
+                            allow_self_skip=allow_self_skip,
                         )
                     except (EngineError, TimeoutError) as error:
                         reply_failed = True

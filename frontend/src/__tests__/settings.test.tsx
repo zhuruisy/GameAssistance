@@ -97,6 +97,12 @@ function makeSettingsView(
       tts_speed: 1.12,
       tts_instructions: null,
       engine: "gemini",
+      openai_base_url: null,
+      strong_model_spec: null,
+      medium_model_spec: null,
+      fast_model_spec: null,
+      decision_model_spec: null,
+      utility_model_spec: null,
       gemini_model: "gemini-3.6-flash",
       gemini_utility_model: "gemini-4-helium",
       gemini_medium_model: "gemini-4-helium",
@@ -126,8 +132,50 @@ function makeSettingsView(
       voice_stt_model: null,
       voice_cue_enabled: true,
     },
+    resolved_models: {
+      strong: {
+        provider: "gemini",
+        model: "gemini-4-neon",
+        spec: "gemini:gemini-4-neon",
+        disabled: false,
+      },
+      medium: {
+        provider: "gemini",
+        model: "gemini-4-helium",
+        spec: "gemini:gemini-4-helium",
+        disabled: false,
+      },
+      fast: {
+        provider: "gemini",
+        model: "gemini-3.6-flash",
+        spec: "gemini:gemini-3.6-flash",
+        disabled: false,
+      },
+      decision: {
+        provider: "gemini",
+        model: "gemini-decision-2",
+        spec: "gemini:gemini-decision-2",
+        disabled: false,
+      },
+      utility: {
+        provider: "gemini",
+        model: "gemini-4-helium",
+        spec: "gemini:gemini-4-helium",
+        disabled: false,
+      },
+      agent: {
+        provider: "gemini",
+        model: "gemini-4-helium",
+        spec: "gemini:gemini-4-helium",
+        disabled: false,
+      },
+    },
     overridden_fields: [],
     presets: {
+      openai_base_urls: [
+        { url: "https://api.openai.com/v1", label: "OpenAI Official" },
+        { url: "https://api.siliconflow.cn/v1", label: "SiliconFlow / 硅基流动" },
+      ],
       tts_models: [
         {
           id: "bytedance-seed/seed-tts-3-0",
@@ -411,6 +459,99 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
+        if (url.includes("/api/settings/provider-models")) {
+          return new Response(
+            JSON.stringify({
+              catalog: {
+                provider: "gemini",
+                ok: true,
+                latency_seconds: 0.08,
+                detail: "Connected to Google Gemini (2 models loaded).",
+                base_url: null,
+                models_count: 2,
+                cached: false,
+                models: [
+                  {
+                    provider: "gemini",
+                    id: "gemini-4-neon",
+                    spec: "gemini:gemini-4-neon",
+                    label: "Gemini 4 Neon",
+                    vendor_group: "Google",
+                    supports_vision: true,
+                    is_decision_specialist: false,
+                  },
+                  {
+                    provider: "gemini",
+                    id: "gemini-decision-2",
+                    spec: "gemini:gemini-decision-2",
+                    label: "Gemini Decision 2",
+                    vendor_group: "Google",
+                    supports_vision: true,
+                    is_decision_specialist: true,
+                  },
+                ],
+              },
+              providers: {
+                gemini: {
+                  provider: "gemini",
+                  ok: true,
+                  latency_seconds: 0.08,
+                  detail: "Connected",
+                  base_url: null,
+                  models_count: 2,
+                  cached: false,
+                  models: [
+                    {
+                      provider: "gemini",
+                      id: "gemini-4-neon",
+                      spec: "gemini:gemini-4-neon",
+                      label: "Gemini 4 Neon",
+                      vendor_group: "Google",
+                      supports_vision: true,
+                      is_decision_specialist: false,
+                    },
+                    {
+                      provider: "gemini",
+                      id: "gemini-decision-2",
+                      spec: "gemini:gemini-decision-2",
+                      label: "Gemini Decision 2",
+                      vendor_group: "Google",
+                      supports_vision: true,
+                      is_decision_specialist: true,
+                    },
+                  ],
+                },
+                openrouter: {
+                  provider: "openrouter",
+                  ok: false,
+                  latency_seconds: 0,
+                  detail: "Not configured",
+                  base_url: null,
+                  models_count: 0,
+                  cached: false,
+                  models: [],
+                },
+                openai: {
+                  provider: "openai",
+                  ok: false,
+                  latency_seconds: 0,
+                  detail: "Not configured",
+                  base_url: null,
+                  models_count: 0,
+                  cached: false,
+                  models: [],
+                },
+              },
+              recommended: {
+                strong: "gemini:gemini-4-neon",
+                medium: "gemini:gemini-4-neon",
+                fast: "gemini:gemini-4-neon",
+                decision: "gemini:gemini-decision-2",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
         if (url.endsWith("/api/settings/test-key")) {
           return new Response(
             JSON.stringify({
@@ -508,8 +649,23 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     const saveButtons = screen.getAllByRole("button", { name: "Save Key" });
     fireEvent.click(saveButtons[0]);
     expect(await screen.findByText("Encrypted (DPAPI)")).toBeInTheDocument();
+    // Masked preview stays hidden by default until user clicks the eye toggle.
+    expect(screen.queryByText("AIza...7777")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show saved Google Gemini key preview" }),
+    );
     expect(screen.getByText("AIza...7777")).toBeInTheDocument();
     expect(geminiInput).toHaveValue("");
+
+    // Merged settings nav has exactly 4 tabs.
+    const settingsNav = screen.getByLabelText("Settings sections");
+    expect(settingsNav.querySelectorAll("button")).toHaveLength(4);
+    expect(
+      screen.getByRole("heading", { name: "1. API Connections" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "2. Role Model Assignment" }),
+    ).toBeInTheDocument();
 
     // Switch to Voice & Audio tab -> loads WASAPI devices & triggers Voice Preview.
     fireEvent.click(screen.getByRole("button", { name: "Voice & Audio" }));
@@ -519,6 +675,27 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Preview Voice" }));
     expect(await screen.findByText(/Playing sample \(TTFA 420 ms/)).toBeInTheDocument();
+
+    // Update LLM AI Personality & Speaking Tone and save (hot-reloads both Watch & Agent).
+    const personaInput = screen.getByLabelText(/AI Personality & Speaking Tone/);
+    fireEvent.change(personaInput, {
+      target: { value: "Teasing, blunt friend who keeps tips super brief" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Audio Settings" }),
+    );
+    await waitFor(() => {
+      expect(
+        fetchLog.some(
+          (entry) =>
+            entry.url.endsWith("/api/settings") &&
+            entry.method === "PATCH" &&
+            (entry.body as Record<string, unknown>)
+              ?.assistant_persona_prompt ===
+              "Teasing, blunt friend who keeps tips super brief",
+        ),
+      ).toBe(true);
+    });
 
     // Pressing Escape inside Settings closes Settings cleanly without calling /api/session/cancel.
     act(() => {
@@ -530,17 +707,102 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     ).toBe(false);
   });
 
-  it("switches to Models and General settings tabs, saves engine/model & watch defaults, and surfaces active-session restart hint", async () => {
+  it("supports custom OpenAI-compatible base URL, live model discovery, smart auto-match, grouped combobox, Plan B fallback, and Escape layering", async () => {
     const sources: MockEventSource[] = [];
     const patchBodies: Array<Record<string, unknown>> = [];
-    const baseSettings = makeSettingsView({ active_session_running: true });
+    let currentSettings = makeSettingsView({
+      active_session_running: true,
+      has_any_llm_key: false,
+      api_keys: {
+        gemini_api_key: {
+          configured: false,
+          source: "none",
+          masked_preview: null,
+          storage_protection: null,
+          has_env_fallback: false,
+        },
+        openrouter_api_key: {
+          configured: false,
+          source: "none",
+          masked_preview: null,
+          storage_protection: null,
+          has_env_fallback: false,
+        },
+        openai_api_key: {
+          configured: false,
+          source: "none",
+          masked_preview: null,
+          storage_protection: null,
+          has_env_fallback: false,
+        },
+      },
+      resolved_models: {
+        strong: {
+          provider: "gemini",
+          model: "gemini-4-neon",
+          spec: "gemini:gemini-4-neon",
+          disabled: false,
+        },
+        medium: {
+          provider: "gemini",
+          model: "gemini-4-helium",
+          spec: "gemini:gemini-4-helium",
+          disabled: false,
+        },
+        fast: {
+          provider: "gemini",
+          model: "gemini-3.6-flash",
+          spec: "gemini:gemini-3.6-flash",
+          disabled: false,
+        },
+        decision: {
+          provider: "gemini",
+          model: "gemini-decision-2",
+          spec: "gemini:gemini-decision-2",
+          disabled: false,
+        },
+        utility: {
+          provider: "gemini",
+          model: "gemini-4-helium",
+          spec: "gemini:gemini-4-helium",
+          disabled: false,
+        },
+        agent: {
+          provider: "gemini",
+          model: "gemini-4-helium",
+          spec: "gemini:gemini-4-helium",
+          disabled: false,
+        },
+      },
+    });
+
+    const compatModels = [
+      {
+        provider: "openai" as const,
+        id: "Qwen/Qwen3-VL-235B-A22B-Instruct",
+        spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+        label: "Qwen/Qwen3-VL-235B-A22B-Instruct",
+        vendor_group: "Qwen",
+        supports_vision: true,
+        is_decision_specialist: false,
+      },
+      {
+        provider: "openai" as const,
+        id: "Qwen/Qwen3-VL-30B-A3B-Instruct",
+        spec: "openai:Qwen/Qwen3-VL-30B-A3B-Instruct",
+        label: "Qwen/Qwen3-VL-30B-A3B-Instruct",
+        vendor_group: "Qwen",
+        supports_vision: true,
+        is_decision_specialist: false,
+      },
+    ];
 
     const mockFetch = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         const method = init?.method ?? "GET";
         if (url.endsWith("/api/settings") && method === "GET") {
-          return new Response(JSON.stringify(baseSettings), {
+          return new Response(JSON.stringify(currentSettings), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
@@ -551,13 +813,130 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
             unknown
           >;
           patchBodies.push(parsed);
+          currentSettings = {
+            ...currentSettings,
+            has_any_llm_key:
+              currentSettings.has_any_llm_key ||
+              Boolean(parsed.openai_api_key),
+            api_keys: parsed.openai_api_key
+              ? {
+                  ...currentSettings.api_keys,
+                  openai_api_key: {
+                    configured: true,
+                    source: "user_settings",
+                    masked_preview: "sk-s...9999",
+                    storage_protection: "dpapi",
+                    has_env_fallback: false,
+                  },
+                }
+              : currentSettings.api_keys,
+            values: {
+              ...currentSettings.values,
+              ...(typeof parsed.openai_base_url === "string" ||
+              parsed.openai_base_url === null
+                ? { openai_base_url: parsed.openai_base_url as string | null }
+                : {}),
+              ...(typeof parsed.strong_model_spec === "string"
+                ? { strong_model_spec: parsed.strong_model_spec }
+                : {}),
+              ...(typeof parsed.medium_model_spec === "string"
+                ? { medium_model_spec: parsed.medium_model_spec }
+                : {}),
+              ...(typeof parsed.fast_model_spec === "string"
+                ? { fast_model_spec: parsed.fast_model_spec }
+                : {}),
+              ...(typeof parsed.decision_model_spec === "string"
+                ? { decision_model_spec: parsed.decision_model_spec }
+                : {}),
+            },
+          };
           return new Response(
             JSON.stringify({
-              settings: baseSettings,
+              settings: currentSettings,
               hot_reload: {
                 volume_applied_live: false,
                 tts_config_applied: false,
-                requires_session_restart_for_models: Boolean(parsed.engine),
+                requires_session_restart_for_models: Boolean(
+                  parsed.strong_model_spec || parsed.decision_model_spec,
+                ),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/api/settings/provider-models") && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              catalog: {
+                provider: "openai",
+                ok: true,
+                latency_seconds: 0.09,
+                detail: "Connected",
+                base_url: "https://api.siliconflow.cn/v1",
+                models_count: compatModels.length,
+                cached: false,
+                models: compatModels,
+              },
+              recommended: {
+                strong: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+                medium: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+                fast: "openai:Qwen/Qwen3-VL-30B-A3B-Instruct",
+                decision: "disabled",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/api/settings/provider-models") && method === "GET") {
+          return new Response(
+            JSON.stringify({
+              providers: {
+                gemini: {
+                  provider: "gemini",
+                  ok: false,
+                  latency_seconds: 0,
+                  detail: "Not configured",
+                  base_url: null,
+                  models_count: 0,
+                  cached: false,
+                  models: [],
+                },
+                openrouter: {
+                  provider: "openrouter",
+                  ok: true,
+                  latency_seconds: 0.07,
+                  detail: "Connected",
+                  base_url: null,
+                  models_count: 1,
+                  cached: false,
+                  models: [
+                    {
+                      provider: "openrouter",
+                      id: "typesafe/jev-1.16",
+                      spec: "openrouter:typesafe/jev-1.16",
+                      label: "TypeSafe: Jev 1.16",
+                      vendor_group: "TypeSafe",
+                      supports_vision: true,
+                      is_decision_specialist: true,
+                    },
+                  ],
+                },
+                openai: {
+                  provider: "openai",
+                  ok: true,
+                  latency_seconds: 0.09,
+                  detail: "Connected",
+                  base_url: "https://api.siliconflow.cn/v1",
+                  models_count: compatModels.length,
+                  cached: false,
+                  models: compatModels,
+                },
+              },
+              recommended: {
+                strong: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+                medium: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+                fast: "openai:Qwen/Qwen3-VL-30B-A3B-Instruct",
+                decision: "disabled",
               },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
@@ -598,26 +977,85 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
       });
     });
 
-    // Open Settings via header gear button.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByLabelText("App Settings")).toBeInTheDocument();
-
-    // Models tab: shows active-session notice & saves hybrid fast model.
-    fireEvent.click(screen.getByRole("button", { name: "Models" }));
     expect(
       await screen.findByText(/Watch session is active: inner 4-tier model/),
     ).toBeInTheDocument();
 
+    // Select SiliconFlow base URL preset + save OpenAI-compatible key -> auto-matches roles!
     fireEvent.click(
-      screen.getByRole("button", { name: "qwen/qwen3-vl-235b-a22b-instruct" }),
+      screen.getByRole("button", { name: "SiliconFlow / 硅基流动" }),
     );
+    const openaiKeyInput = screen.getByPlaceholderText("Paste API Key (sk-...)");
+    fireEvent.change(openaiKeyInput, { target: { value: "sk-sf-test-9999" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Key / URL" }));
+
+    await waitFor(() => {
+      expect(patchBodies[0]).toMatchObject({
+        openai_api_key: "sk-sf-test-9999",
+        openai_base_url: "https://api.siliconflow.cn/v1",
+      });
+      expect(patchBodies[1]).toMatchObject({
+        strong_model_spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+        medium_model_spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+        fast_model_spec: "openai:Qwen/Qwen3-VL-30B-A3B-Instruct",
+        decision_model_spec: "disabled",
+      });
+    });
+    expect(
+      await screen.findByText("Connected · 2 models"),
+    ).toBeInTheDocument();
+
+    // Closed comboboxes preserve the single-scroller invariant inside SettingsView.
+    const settingsSection = screen.getByLabelText("App Settings");
+    expect(settingsSection.querySelectorAll(".overflow-y-auto")).toHaveLength(1);
+
+    // Open High combobox, press Escape -> closes ONLY dropdown, NOT Settings!
+    const highCombobox = screen.getByRole("combobox", { name: /High \(Strong\)/ });
+    fireEvent.focus(highCombobox);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    expect(
+      screen.getByText("OpenAI / Compatible · Qwen"),
+    ).toBeInTheDocument();
+    // Decision-only OpenRouter model must NOT appear inside High/Mid/Low chat pickers.
+    expect(
+      screen.queryByRole("option", { name: /typesafe\/jev-1\.16/ }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(highCombobox, { key: "Escape", bubbles: true });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("App Settings")).toBeInTheDocument();
+
+    // Open Low combobox and enter a custom unlisted model ID.
+    const lowCombobox = screen.getByRole("combobox", { name: /Low \(Fast\)/ });
+    fireEvent.focus(lowCombobox);
+    fireEvent.change(lowCombobox, { target: { value: "openai:my-custom-vlm" } });
+    fireEvent.click(
+      screen.getByRole("option", { name: /Use custom model: openai:my-custom-vlm/ }),
+    );
+
+    // Open Decision combobox: regular VLMs are excluded; OpenRouter native Decision
+    // model (typesafe/jev-1.16) and Plan B Fallback are both available.
+    const decisionCombobox = screen.getByRole("combobox", { name: /Decision/ });
+    fireEvent.focus(decisionCombobox);
+    expect(
+      screen.queryByRole("option", { name: /Qwen\/Qwen3-VL-30B-A3B-Instruct/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: /typesafe\/jev-1\.16/ }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("option", { name: /None — Use Plan B Fallback/ }),
+    );
+
     fireEvent.click(
       screen.getByRole("button", { name: "Save Model Preferences" }),
     );
     await waitFor(() => {
-      expect(patchBodies[0]).toMatchObject({
-        engine: "gemini",
-        gemini_model: "qwen/qwen3-vl-235b-a22b-instruct",
+      expect(patchBodies[patchBodies.length - 1]).toMatchObject({
+        fast_model_spec: "openai:my-custom-vlm",
+        decision_model_spec: "disabled",
       });
     });
 
@@ -628,7 +1066,7 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
       screen.getByRole("button", { name: "Save General Settings" }),
     );
     await waitFor(() => {
-      expect(patchBodies[1]).toMatchObject({
+      expect(patchBodies[patchBodies.length - 1]).toMatchObject({
         default_pacing: "fast",
         default_video_mode: "dual_frame",
         enable_session_log_default: true,

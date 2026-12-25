@@ -332,6 +332,14 @@ class TestHudCalibrator(unittest.IsolatedAsyncioTestCase):
             reloaded = parse_hud_regions_json(result.saved_path)
             self.assertEqual(len(reloaded), 2)
             self.assertEqual(reloaded[1].value_type, "int")
+            # Bare \d+ integer regexes are auto-upgraded to support thousands commas (e.g. "14,714").
+            self.assertEqual(reloaded[1].extraction_regex, r"\d[\d,]*")
+            self.assertEqual(
+                normalize_and_coerce_ocr_value(
+                    "14,714", reloaded[1].extraction_regex, "int"
+                ),
+                14714,
+            )
 
     async def test_calibrate_hud_regions_with_zero_detections_skips_llm_call(self) -> None:
         canvas = _make_hud_canvas()

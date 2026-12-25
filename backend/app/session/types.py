@@ -98,7 +98,7 @@ PACING_PRESETS: dict[PacingMode, PacingPreset] = {
         strong_route_min_confidence=0.36,
         min_state_update_interval_seconds=45.0,
         state_update_min_confidence=0.75,
-        max_notes_chars=260,
+        max_notes_chars=550,
     ),
     PacingMode.BALANCED: PacingPreset(
         min_reply_interval_seconds=15.0,
@@ -120,7 +120,7 @@ PACING_PRESETS: dict[PacingMode, PacingPreset] = {
         strong_route_min_confidence=0.32,
         min_state_update_interval_seconds=35.0,
         state_update_min_confidence=0.70,
-        max_notes_chars=380,
+        max_notes_chars=650,
     ),
 }
 

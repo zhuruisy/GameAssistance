@@ -46,6 +46,7 @@ const VOICE_RESET_FIELDS = [
   "tts_voice",
   "tts_speed",
   "tts_instructions",
+  "assistant_persona_prompt",
 ];
 
 export function VoiceAudioSection({
@@ -70,6 +71,7 @@ export function VoiceAudioSection({
   const modelInputId = `${idPrefix}-model`;
   const voiceInputId = `${idPrefix}-voice`;
   const instructionsInputId = `${idPrefix}-instructions`;
+  const personaInputId = `${idPrefix}-persona`;
 
   const [selectedDevice, setSelectedDevice] = useState<string>(
     settings.values.tts_output_device ?? "",
@@ -83,6 +85,9 @@ export function VoiceAudioSection({
   const [ttsInstructions, setTtsInstructions] = useState<string>(
     settings.values.tts_instructions ?? "",
   );
+  const [assistantPersonaPrompt, setAssistantPersonaPrompt] = useState<string>(
+    settings.values.assistant_persona_prompt ?? "",
+  );
   const [statusMessage, setStatusMessage] = useState<{
     kind: "success" | "error";
     text: string;
@@ -95,6 +100,7 @@ export function VoiceAudioSection({
     setTtsSpeed(settings.values.tts_speed);
     setTtsEnabledDefault(settings.values.tts_enabled_default);
     setTtsInstructions(settings.values.tts_instructions ?? "");
+    setAssistantPersonaPrompt(settings.values.assistant_persona_prompt ?? "");
   }, [settings]);
 
   useEffect(() => {
@@ -118,6 +124,9 @@ export function VoiceAudioSection({
         tts_voice: ttsVoice.trim() || null,
         tts_speed: Number(ttsSpeed.toFixed(2)),
         tts_instructions: ttsInstructions.trim() ? ttsInstructions.trim() : null,
+        assistant_persona_prompt: assistantPersonaPrompt.trim()
+          ? assistantPersonaPrompt.trim()
+          : null,
       });
       setStatusMessage({
         kind: "success",
@@ -285,6 +294,58 @@ export function VoiceAudioSection({
             {t("settings.voice.volBoost")}
           </span>
         </div>
+      </div>
+
+      {/* AI Personality & Speaking Tone (LLM replies — live hot-reload for Watch & Agent) */}
+      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-2.5">
+        <div className="space-y-1">
+          <label
+            htmlFor={personaInputId}
+            className="block text-sm font-medium text-foreground"
+          >
+            {t("settings.voice.personaTitle")}
+          </label>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {t("settings.voice.personaDesc")}
+          </p>
+        </div>
+
+        {settings.presets.persona_presets &&
+        settings.presets.persona_presets.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {settings.presets.persona_presets.map((preset) => {
+              const isSelected =
+                assistantPersonaPrompt.trim() === preset.prompt.trim();
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setAssistantPersonaPrompt(preset.prompt)}
+                  className={
+                    isSelected
+                      ? "rounded-md border border-primary/70 bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary cursor-pointer"
+                      : "rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        <textarea
+          id={personaInputId}
+          name="assistant_persona_prompt"
+          rows={2}
+          maxLength={400}
+          value={assistantPersonaPrompt}
+          onChange={(changeEvent) =>
+            setAssistantPersonaPrompt(changeEvent.target.value)
+          }
+          placeholder={t("settings.voice.personaPlaceholder")}
+          className="w-full resize-y rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+        />
       </div>
 
       {/* Output Device & Voice Synthesis Config */}

@@ -1,6 +1,5 @@
 import {
   ArrowLeft,
-  Cpu,
   Keyboard,
   KeyRound,
   Loader2,
@@ -17,8 +16,11 @@ import type {
   AppSettingsViewPayload,
   AudioInputDevicePayload,
   AudioOutputDevicePayload,
+  ProviderCatalogsOverviewPayload,
+  ProviderModelsRequestPayload,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
+  SingleProviderCatalogResponsePayload,
   TestApiKeyRequestPayload,
   TestApiKeyResponsePayload,
   TTSPreviewRequestPayload,
@@ -28,17 +30,15 @@ import type {
   VoiceTestResponsePayload,
 } from "../../types/events";
 import { Button } from "../ui/button";
-import { ApiKeysSection } from "./ApiKeysSection";
 import { GeneralSection } from "./GeneralSection";
-import { ModelsSection } from "./ModelsSection";
+import { ProvidersModelsSection } from "./ProvidersModelsSection";
 import { ShortcutsVoiceSection } from "./ShortcutsVoiceSection";
 import { VoiceAudioSection } from "./VoiceAudioSection";
 
 export type SettingsTabId =
-  | "api_keys"
+  | "providers_models"
   | "voice_audio"
   | "shortcuts_voice"
-  | "models"
   | "general";
 
 interface SettingsTabItem {
@@ -48,14 +48,17 @@ interface SettingsTabItem {
 }
 
 const SETTINGS_TABS: readonly SettingsTabItem[] = [
-  { id: "api_keys", labelKey: "settings.tab.api_keys", icon: KeyRound },
+  {
+    id: "providers_models",
+    labelKey: "settings.tab.providers_models",
+    icon: KeyRound,
+  },
   { id: "voice_audio", labelKey: "settings.tab.voice_audio", icon: Volume2 },
   {
     id: "shortcuts_voice",
     labelKey: "settings.tab.shortcuts_voice",
     icon: Keyboard,
   },
-  { id: "models", labelKey: "settings.tab.models", icon: Cpu },
   { id: "general", labelKey: "settings.tab.general", icon: Sliders },
 ];
 
@@ -90,6 +93,12 @@ export interface SettingsViewProps {
   onTestApiKey: (
     payload: TestApiKeyRequestPayload,
   ) => Promise<TestApiKeyResponsePayload>;
+  onLoadAllProviderModels: (options?: {
+    refresh?: boolean;
+  }) => Promise<ProviderCatalogsOverviewPayload>;
+  onLoadProviderModels: (
+    payload: ProviderModelsRequestPayload,
+  ) => Promise<SingleProviderCatalogResponsePayload>;
   onTestVoiceInput: (
     payload?: VoiceTestRequestPayload,
   ) => Promise<VoiceTestResponsePayload>;
@@ -124,6 +133,8 @@ export function SettingsView({
   onSaveSettings,
   onPreviewVoice,
   onTestApiKey,
+  onLoadAllProviderModels,
+  onLoadProviderModels,
   onTestVoiceInput,
   onSuspendGlobalShortcuts,
   onCaptureShortcutChange,
@@ -222,12 +233,15 @@ export function SettingsView({
                   </>
                 )}
               </div>
-            ) : activeTab === "api_keys" ? (
-              <ApiKeysSection
+            ) : activeTab === "providers_models" ? (
+              <ProvidersModelsSection
                 settings={settings}
+                activeSessionRunning={activeSessionRunning}
                 isSaving={isSaving}
                 onSaveSettings={onSaveSettings}
                 onTestApiKey={onTestApiKey}
+                onLoadAllProviderModels={onLoadAllProviderModels}
+                onLoadProviderModels={onLoadProviderModels}
               />
             ) : activeTab === "voice_audio" ? (
               <VoiceAudioSection
@@ -258,13 +272,6 @@ export function SettingsView({
                 onTestVoiceInput={onTestVoiceInput}
                 onSuspendGlobalShortcuts={onSuspendGlobalShortcuts}
                 onCaptureStateChange={onCaptureShortcutChange}
-              />
-            ) : activeTab === "models" ? (
-              <ModelsSection
-                settings={settings}
-                activeSessionRunning={activeSessionRunning}
-                isSaving={isSaving}
-                onSaveSettings={onSaveSettings}
               />
             ) : (
               <GeneralSection

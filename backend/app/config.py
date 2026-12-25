@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,6 +11,35 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR_ENV_VAR = "GAME_ASSISTANCE_DATA_DIR"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_OFFICIAL_OPENAI_BASE_URLS = frozenset(
+    {
+        "https://api.openai.com/v1",
+        "https://api.openai.com",
+    }
+)
+
+
+def normalize_openai_base_url(raw_url: str | None) -> str | None:
+    """Normalize an optional OpenAI-compatible base URL, rejecting invalid schemes."""
+    if raw_url is None:
+        return None
+    stripped = raw_url.strip().rstrip("/")
+    if not stripped:
+        return None
+    parsed = urlparse(stripped)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            "openai_base_url must be a valid http:// or https:// URL "
+            f"(got {raw_url!r})."
+        )
+    return stripped
+
+
+def is_official_openai_base_url(raw_url: str | None) -> bool:
+    """Return ``True`` when ``raw_url`` targets OpenAI's official API host."""
+    normalized = normalize_openai_base_url(raw_url)
+    return normalized is None or normalized in _OFFICIAL_OPENAI_BASE_URLS
 
 
 def resolve_data_directory() -> Path | None:
@@ -69,6 +99,7 @@ class Settings(BaseSettings):
     engine: EngineName = "gemini"
 
     openai_api_key: SecretStr | None = None
+    openai_base_url: str | None = None
     openai_model: str = "gpt-6-luna"
     openai_medium_model: str | None = None
     openai_strong_model: str = "gpt-6.2-sol"
@@ -93,6 +124,11 @@ class Settings(BaseSettings):
     openrouter_medium_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
     openrouter_strong_model: str = "qwen/qwen3-vl-235b-a22b-instruct"
     openrouter_reasoning_enabled: bool = False
+    strong_model_spec: str | None = None
+    medium_model_spec: str | None = None
+    fast_model_spec: str | None = None
+    decision_model_spec: str | None = None
+    utility_model_spec: str | None = None
     agent_model: str | None = None
     tts_model: str = "bytedance-seed/seed-tts-3-0"
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
@@ -102,6 +138,7 @@ class Settings(BaseSettings):
     tts_output_device: str | None = None
     tts_enabled_default: bool = True
     tts_instructions: str | None = None
+    assistant_persona_prompt: str | None = Field(default=None, max_length=400)
 
     app_language: AppLanguage = DEFAULT_APP_LANGUAGE
     default_pacing: PacingOption = "auto"
@@ -119,8 +156,23 @@ class Settings(BaseSettings):
     voice_stt_model: str | None = None
     voice_cue_enabled: bool = True
 
+    @field_validator("openai_base_url", mode="before")
+    @classmethod
+    def _validate_openai_base_url(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return normalize_openai_base_url(value)
+        raise ValueError("openai_base_url must be a string or null.")
+
     @field_validator(
         "tts_output_device",
+        "assistant_persona_prompt",
+        "strong_model_spec",
+        "medium_model_spec",
+        "fast_model_spec",
+        "decision_model_spec",
+        "utility_model_spec",
         "shortcut_ptt",
         "shortcut_cancel",
         "shortcut_mute",

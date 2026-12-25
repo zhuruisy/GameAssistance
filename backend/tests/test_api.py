@@ -1927,13 +1927,15 @@ class TestSettingsAudioAndPreviewApi(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(created_tts), 1)
                 self.assertAlmostEqual(created_tts[0].config.volume, 0.9)
 
-                # 3. Live PATCH during active session updates volume/voice/model hot-reload flags.
+                # 3. Live PATCH during active session hot-reloads volume, voice, persona, AND models live!
+                original_engine = controller._active_run.session.model_engine  # type: ignore[union-attr]
                 hot_patch_res = await client.patch(
                     "/api/settings",
                     json={
                         "tts_volume": 0.55,
                         "tts_voice": "female-shaonv",
                         "tts_speed": 1.3,
+                        "assistant_persona_prompt": "用有点嫌弃但刀子嘴豆腐心的损友口吻说话",
                         "gemini_model": "qwen/qwen3-vl-235b-a22b-instruct",
                     },
                 )
@@ -1941,8 +1943,18 @@ class TestSettingsAudioAndPreviewApi(unittest.IsolatedAsyncioTestCase):
                 hot_json = hot_patch_res.json()
                 self.assertTrue(hot_json["hot_reload"]["volume_applied_live"])
                 self.assertTrue(hot_json["hot_reload"]["tts_config_applied"])
-                self.assertTrue(
+                self.assertTrue(hot_json["hot_reload"]["persona_applied_live"])
+                self.assertTrue(hot_json["hot_reload"]["models_applied_live"])
+                self.assertFalse(
                     hot_json["hot_reload"]["requires_session_restart_for_models"]
+                )
+                self.assertEqual(
+                    controller._active_run.session.persona_prompt,  # type: ignore[union-attr]
+                    "用有点嫌弃但刀子嘴豆腐心的损友口吻说话",
+                )
+                self.assertIsNot(
+                    controller._active_run.session.model_engine,  # type: ignore[union-attr]
+                    original_engine,
                 )
                 self.assertEqual(len(created_tts[0].updated_configs), 1)
                 self.assertAlmostEqual(created_tts[0].config.volume, 0.55)

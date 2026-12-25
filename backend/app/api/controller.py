@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -38,6 +39,7 @@ from app.api.schemas import (
     ApiKeyProvider,
     ChatMode,
     ChatRequest,
+    ProviderModelsRequest,
     SessionAskRequest,
     SessionStartRequest,
     SettingsUpdateRequest,
@@ -49,9 +51,11 @@ from app.api.schemas import (
 from app.capture import CaptureConfig, CaptureError, CaptureSource, ProcessCapture
 from app.config import (
     AppLanguage,
+    DEFAULT_OPENAI_BASE_URL,
     EngineName,
     Settings,
     load_settings,
+    normalize_openai_base_url,
     resolve_default_captures_directory,
     resolve_default_games_directory,
 )
@@ -65,6 +69,12 @@ from app.engines import (
     Turn,
     create_engine,
     describe_configured_models,
+)
+from app.engines.catalog import (
+    ProviderCatalogCache,
+    ProviderCatalogResult,
+    fetch_provider_model_catalog,
+    recommend_role_models,
 )
 from app.events import (
     OutboundSSEEvent,
@@ -153,6 +163,8 @@ _PROVIDER_DISPLAY_NAMES: dict[ApiKeyProvider, str] = {
 async def _probe_provider_api_key(
     provider: ApiKeyProvider,
     api_key: str,
+    *,
+    base_url: str | None = None,
 ) -> tuple[bool, float, str]:
     """Run a lightweight zero-token read-only connectivity check for ``provider``.
 
@@ -169,7 +181,10 @@ async def _probe_provider_api_key(
         url = "https://openrouter.ai/api/v1/auth/key"
         headers = {"Authorization": f"Bearer {api_key}"}
     elif provider == "openai":
-        url = "https://api.openai.com/v1/models"
+        normalized_base_url = (
+            normalize_openai_base_url(base_url) or DEFAULT_OPENAI_BASE_URL
+        )
+        url = f"{normalized_base_url}/models"
         headers = {"Authorization": f"Bearer {api_key}"}
     else:
         raise ValueError(f"Unsupported provider: {provider!r}.")
@@ -261,6 +276,19 @@ def _apply_request_settings_overrides(
     )
     if request_body.engine is not None:
         updates["engine"] = request_body.engine
+        updates["fast_model_spec"] = None
+        updates["medium_model_spec"] = None
+        updates["strong_model_spec"] = None
+        updates["utility_model_spec"] = None
+
+    if request_body.fast_model:
+        updates["fast_model_spec"] = None
+    if request_body.utility_model:
+        updates["utility_model_spec"] = None
+    if request_body.medium_model:
+        updates["medium_model_spec"] = None
+    if request_body.strong_model:
+        updates["strong_model_spec"] = None
 
     if target_engine == "openrouter":
         if request_body.fast_model:
@@ -688,7 +716,8 @@ class SessionController:
         audio_recorder_factory: Callable[[], AudioRecorder] | None = None,
         stt_provider_factory: Callable[..., SpeechToTextProvider] | None = None,
         cue_player: Callable[..., None] | None = None,
-        api_key_tester: Callable[[ApiKeyProvider, str], Awaitable[tuple[bool, float, str]]] | None = None,
+        api_key_tester: Callable[..., Awaitable[tuple[bool, float, str]]] | None = None,
+        catalog_fetcher: Callable[..., Awaitable[ProviderCatalogResult]] | None = None,
         agent_backend_factory: Callable[..., AgentBackend] = create_agent_backend,
         web_searcher_factory: Callable[[Settings], Any] | None = None,
         ocr_callable: OcrCallable | None = None,
@@ -733,6 +762,8 @@ class SessionController:
         self._stt_provider_factory = stt_provider_factory
         self._cue_player = cue_player
         self._api_key_tester = api_key_tester
+        self._catalog_fetcher = catalog_fetcher
+        self._catalog_cache = ProviderCatalogCache()
         self._agent_backend_factory = agent_backend_factory
         self._web_searcher_factory = web_searcher_factory
         self._ocr_callable = ocr_callable
@@ -1593,6 +1624,7 @@ class SessionController:
                     ocr_callable=self._ocr_callable,
                     reply_id_allocator=self._allocate_reply_id,
                     question_id_allocator=self._allocate_question_id,
+                    persona_prompt=settings.assistant_persona_prompt,
                 )
 
                 speech_consumer, tts_enabled, tts_status_reason = (
@@ -1924,23 +1956,43 @@ class SessionController:
         game_name_hint: str | None,
         speak_tts: bool = True,
         language: AppLanguage = "zh-CN",
+        persona_prompt: str | None = None,
     ) -> str:
         from app.agent.tools import get_outer_agent_system_prompt
 
         is_english = language == "en"
         sections: list[str] = [get_outer_agent_system_prompt(language)]
+        cleaned_persona = (
+            persona_prompt.strip()
+            if isinstance(persona_prompt, str) and persona_prompt.strip()
+            else None
+        )
+        if cleaned_persona:
+            if is_english:
+                sections.append(
+                    "## Player's Custom Personality & Speaking Tone (High Priority)\n"
+                    f"Adopt this persona and speaking style naturally in every reply: {cleaned_persona}\n"
+                    "Stay crisp and human-sounding, and still stick strictly to verified facts and tool results."
+                )
+            else:
+                sections.append(
+                    "## 玩家自定义性格与说话语气（高优先级）\n"
+                    f"请自然地用以下性格和口吻组织台词与措辞：{cleaned_persona}\n"
+                    "同时保持真人短口语、不啰嗦，依然严格基于真实画面和工具结果回答。"
+                )
         if speak_tts and not self._preferred_muted:
             if is_english:
                 sections.append(
                     "## Voice Playback Style Hint\n"
-                    "This reply will be spoken aloud via real-time English TTS: keep sentences crisp and natural, "
+                    "This reply will be spoken aloud via real-time English TTS: keep answers short and direct like real voice chat "
+                    "(lead with the core answer in 1–2 crisp sentences unless asked for a detailed list), "
                     "and avoid reciting file extensions (.md/.json), snake_case identifiers, table pipes, or raw code tokens."
                 )
             else:
                 sections.append(
                     "## 语音播报风格提示\n"
-                    "本条回复会同步进行实时中文语音朗读：请尽量用简练自然的口语句子回答，"
-                    "不要堆砌路径扩展名（.md/.json）、下划线标识符、表格竖线或裸代码符号。"
+                    "本条回复会同步进行实时中文语音朗读：像真实开黑语音一样简短直给（除非玩家要求展开，默认 1–2 句直说结论与理由），"
+                    "不要铺垫套话，也不要念路径扩展名（.md/.json）、下划线标识符、表格竖线或裸代码符号。"
                 )
         run = self._active_run
         if run is not None and self.is_active:
@@ -2136,6 +2188,7 @@ class SessionController:
                     game_name_hint=request_body.game_name,
                     speak_tts=request_body.speak_tts,
                     language=settings.app_language,
+                    persona_prompt=settings.assistant_persona_prompt,
                 )
                 history_snapshot = tuple(self._conversation_turns)
 
@@ -2498,6 +2551,10 @@ class SessionController:
             language_changed = (
                 new_settings.app_language != previous_settings.app_language
             )
+            persona_changed = (
+                new_settings.assistant_persona_prompt
+                != previous_settings.assistant_persona_prompt
+            )
             tts_config_changed = any(
                 getattr(new_settings, field_name) != getattr(previous_settings, field_name)
                 for field_name in (
@@ -2517,6 +2574,9 @@ class SessionController:
             volume_applied_live = False
             tts_config_applied = False
             language_applied_live = False
+            persona_applied_live = False
+            models_applied_live = False
+            requires_session_restart_for_models = False
             updated_tts_config = create_tts_config(new_settings)
 
             run = self._active_run
@@ -2527,6 +2587,34 @@ class SessionController:
                 if callable(set_reply_language):
                     set_reply_language(new_settings.app_language)
                     language_applied_live = True
+            if run is not None and persona_changed:
+                set_persona = getattr(run.session, "set_persona_prompt", None)
+                if callable(set_persona):
+                    set_persona(new_settings.assistant_persona_prompt)
+                    persona_applied_live = True
+            if run is not None and self.is_active and model_settings_changed:
+                replace_engine = getattr(run.session, "replace_model_engine", None)
+                if callable(replace_engine):
+                    try:
+                        new_engine = self._engine_factory(new_settings)
+                    except (EngineError, ValueError):
+                        requires_session_restart_for_models = True
+                    else:
+                        await replace_engine(new_engine)
+                        run.settings = new_settings
+                        run.engine_name = new_settings.engine
+                        updated_models_summary = dict(
+                            describe_configured_models(new_settings)
+                        )
+                        updated_models_summary["tts"] = run.models_summary.get("tts")
+                        run.models_summary = updated_models_summary
+                        models_applied_live = True
+                        self._broadcast_event(
+                            "snapshot",
+                            self._build_snapshot_for_run(run),
+                        )
+                else:
+                    requires_session_restart_for_models = True
             if run is not None and run.speech_consumer is not None:
                 if tts_config_changed:
                     update_method = getattr(run.speech_consumer, "update_config", None)
@@ -2589,8 +2677,25 @@ class SessionController:
                     "voice_input_device",
                     "voice_stt_provider",
                     "voice_stt_model",
+                    "openai_base_url",
                 )
             )
+            if (
+                previous_settings.gemini_api_key != new_settings.gemini_api_key
+                or "gemini_api_key" in patch
+                or "gemini_api_key" in reset_fields
+            ):
+                self._catalog_cache.clear_provider("gemini")
+            if openrouter_key_changed or "openrouter_api_key" in reset_fields:
+                self._catalog_cache.clear_provider("openrouter")
+            if (
+                previous_settings.openai_api_key != new_settings.openai_api_key
+                or previous_settings.openai_base_url != new_settings.openai_base_url
+                or "openai_api_key" in patch
+                or "openai_api_key" in reset_fields
+                or "openai_base_url" in reset_fields
+            ):
+                self._catalog_cache.clear_provider("openai")
             if voice_settings_changed or any(
                 field_name in patch or field_name in reset_fields
                 for field_name in SECRET_FIELD_NAMES
@@ -2608,9 +2713,9 @@ class SessionController:
                     "volume_applied_live": volume_applied_live,
                     "tts_config_applied": tts_config_applied,
                     "language_applied_live": language_applied_live or language_changed,
-                    "requires_session_restart_for_models": bool(
-                        self.is_active and model_settings_changed
-                    ),
+                    "persona_applied_live": persona_applied_live or persona_changed,
+                    "models_applied_live": models_applied_live,
+                    "requires_session_restart_for_models": requires_session_restart_for_models,
                 },
             }
 
@@ -3252,12 +3357,74 @@ class SessionController:
                 with contextlib.suppress(Exception):
                     await speech_provider.aclose()
 
-    async def test_api_key(self, request_body: TestApiKeyRequest) -> dict[str, Any]:
-        """Validate a draft or saved API key using a lightweight zero-token probe."""
-        provider = request_body.provider
-        api_key = request_body.api_key
-        if not api_key:
-            effective_settings = self._settings_loader()
+    async def _fetch_single_catalog_internal(
+        self,
+        provider: ApiKeyProvider,
+        *,
+        api_key: str,
+        base_url: str | None,
+        use_cache: bool,
+        refresh: bool,
+        language: AppLanguage,
+    ) -> ProviderCatalogResult:
+        effective_base_url = (
+            normalize_openai_base_url(base_url) or DEFAULT_OPENAI_BASE_URL
+            if provider == "openai"
+            else None
+        )
+        if use_cache and not refresh:
+            cached_result = self._catalog_cache.get(
+                provider,
+                api_key=api_key,
+                base_url=effective_base_url,
+            )
+            if cached_result is not None:
+                return cached_result
+
+        fetcher = self._catalog_fetcher or fetch_provider_model_catalog
+        result = await fetcher(
+            provider,
+            api_key=api_key,
+            base_url=effective_base_url,
+            language=language,
+        )
+        safe_detail = self._redact_all_secrets(
+            result.detail.replace(api_key, "[REDACTED]")
+        )
+        sanitized = ProviderCatalogResult(
+            provider=result.provider,
+            ok=result.ok,
+            latency_seconds=result.latency_seconds,
+            detail=safe_detail,
+            base_url=result.base_url or effective_base_url,
+            models=result.models,
+            cached=result.cached,
+        )
+        if use_cache and sanitized.ok:
+            self._catalog_cache.put(
+                provider,
+                api_key=api_key,
+                base_url=effective_base_url,
+                result=sanitized,
+            )
+        return sanitized
+
+    async def list_all_provider_models(
+        self,
+        *,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch live normalized model catalogs for all configured providers."""
+        effective_settings = self._settings_loader()
+        language: AppLanguage = effective_settings.app_language
+        openai_base_url = normalize_openai_base_url(
+            effective_settings.openai_base_url
+        )
+
+        catalogs: dict[EngineName, ProviderCatalogResult] = {}
+        fetch_tasks: dict[ApiKeyProvider, Awaitable[ProviderCatalogResult]] = {}
+
+        for provider in ("gemini", "openrouter", "openai"):
             secret_field = _PROVIDER_SECRET_FIELD[provider]
             secret_holder = getattr(effective_settings, secret_field)
             api_key = (
@@ -3265,6 +3432,132 @@ class SessionController:
                 if secret_holder is not None
                 else ""
             )
+            if not api_key:
+                catalogs[provider] = ProviderCatalogResult(
+                    provider=provider,
+                    ok=False,
+                    latency_seconds=0.0,
+                    detail=(
+                        f"尚未配置 {_PROVIDER_DISPLAY_NAMES[provider]} 的 API Key。"
+                        if language == "zh-CN"
+                        else f"{_PROVIDER_DISPLAY_NAMES[provider]} API key is not configured."
+                    ),
+                    base_url=openai_base_url if provider == "openai" else None,
+                    models=(),
+                )
+                continue
+            fetch_tasks[provider] = self._fetch_single_catalog_internal(
+                provider,
+                api_key=api_key,
+                base_url=openai_base_url if provider == "openai" else None,
+                use_cache=True,
+                refresh=refresh,
+                language=language,
+            )
+
+        if fetch_tasks:
+            providers_order = list(fetch_tasks.keys())
+            results = await asyncio.gather(
+                *(fetch_tasks[name] for name in providers_order)
+            )
+            for name, catalog in zip(providers_order, results, strict=True):
+                catalogs[name] = catalog
+
+        return {
+            "providers": {
+                provider: catalogs[provider].to_dict()
+                for provider in ("gemini", "openrouter", "openai")
+            },
+            "recommended": recommend_role_models(catalogs),
+        }
+
+    async def fetch_provider_models(
+        self,
+        request_body: ProviderModelsRequest,
+    ) -> dict[str, Any]:
+        """Verify credentials and fetch one provider's normalized model catalog."""
+        provider = request_body.provider
+        effective_settings = self._settings_loader()
+        language: AppLanguage = effective_settings.app_language
+        using_draft_key = request_body.api_key is not None
+        using_draft_base_url = (
+            provider == "openai" and request_body.base_url is not None
+        )
+
+        api_key = request_body.api_key or ""
+        if not api_key:
+            secret_field = _PROVIDER_SECRET_FIELD[provider]
+            secret_holder = getattr(effective_settings, secret_field)
+            api_key = (
+                secret_holder.get_secret_value().strip()
+                if secret_holder is not None
+                else ""
+            )
+
+        raw_base_url: str | None = None
+        if provider == "openai":
+            raw_base_url = (
+                request_body.base_url
+                if request_body.base_url is not None
+                else effective_settings.openai_base_url
+            )
+        normalized_base_url = (
+            normalize_openai_base_url(raw_base_url) if provider == "openai" else None
+        )
+
+        if not api_key:
+            empty_catalog = ProviderCatalogResult(
+                provider=provider,
+                ok=False,
+                latency_seconds=0.0,
+                detail=(
+                    f"尚未配置 {_PROVIDER_DISPLAY_NAMES[provider]} 的 API Key。"
+                    if language == "zh-CN"
+                    else f"{_PROVIDER_DISPLAY_NAMES[provider]} API key is not configured."
+                ),
+                base_url=normalized_base_url,
+                models=(),
+            )
+            return {
+                "catalog": empty_catalog.to_dict(),
+                "recommended": recommend_role_models({}),
+            }
+
+        catalog = await self._fetch_single_catalog_internal(
+            provider,
+            api_key=api_key,
+            base_url=normalized_base_url,
+            use_cache=not (using_draft_key or using_draft_base_url),
+            refresh=request_body.refresh,
+            language=language,
+        )
+        return {
+            "catalog": catalog.to_dict(),
+            "recommended": recommend_role_models({provider: catalog}),
+        }
+
+    async def test_api_key(self, request_body: TestApiKeyRequest) -> dict[str, Any]:
+        """Validate a draft or saved API key using a lightweight zero-token probe."""
+        provider = request_body.provider
+        effective_settings = self._settings_loader()
+        api_key = request_body.api_key
+        if not api_key:
+            secret_field = _PROVIDER_SECRET_FIELD[provider]
+            secret_holder = getattr(effective_settings, secret_field)
+            api_key = (
+                secret_holder.get_secret_value().strip()
+                if secret_holder is not None
+                else ""
+            )
+
+        normalized_base_url: str | None = None
+        if provider == "openai":
+            raw_base_url = (
+                request_body.base_url
+                if request_body.base_url is not None
+                else effective_settings.openai_base_url
+            )
+            normalized_base_url = normalize_openai_base_url(raw_base_url)
 
         if not api_key:
             return {
@@ -3274,8 +3567,25 @@ class SessionController:
                 "detail": f"尚未配置 {_PROVIDER_DISPLAY_NAMES[provider]} 的 API Key。",
             }
 
-        tester = self._api_key_tester or _probe_provider_api_key
-        ok, latency_seconds, detail = await tester(provider, api_key)
+        if self._api_key_tester is None:
+            ok, latency_seconds, detail = await _probe_provider_api_key(
+                provider,
+                api_key,
+                base_url=normalized_base_url,
+            )
+        else:
+            tester_parameters = inspect.signature(self._api_key_tester).parameters
+            if "base_url" in tester_parameters:
+                ok, latency_seconds, detail = await self._api_key_tester(
+                    provider,
+                    api_key,
+                    base_url=normalized_base_url,
+                )
+            else:
+                ok, latency_seconds, detail = await self._api_key_tester(
+                    provider,
+                    api_key,
+                )
         safe_detail = self._redact_all_secrets(
             detail.replace(api_key, "[REDACTED]")
         )

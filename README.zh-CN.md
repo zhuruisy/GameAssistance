@@ -1,8 +1,8 @@
 <div align="center">
 
-# GameAssistance
+# 游戏助手
 
-**一个轻量的 Windows 桌面 AI 游戏陪玩工具：放游戏旁边看你打，合适的时候开口搭话，也能随时语音或打字聊。**
+**轻量的 Windows 桌面 AI 游戏陪玩：放在游戏旁一起看、懂得闭嘴、随时语音或打字聊。**
 
 [![Latest Release](https://img.shields.io/github/v/release/zhuruisy/GameAssistance?display_name=tag&sort=semver&style=flat-square)](https://github.com/zhuruisy/GameAssistance/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](https://github.com/zhuruisy/GameAssistance/releases/latest)
@@ -17,81 +17,63 @@
 
 > <img src="https://antigravity.google/assets/image/antigravity-logo.png" alt="Google Antigravity" width="18" align="absmiddle" /> 本项目在 [**Google Antigravity**](https://antigravity.google) 与 [**Gemini**](https://deepmind.google/technologies/gemini/) 的协助下完成。
 
-## 这是什么
+## 核心特点
 
-GameAssistance 就是一个摆在游戏旁边的深色独立窗口（没有游戏内覆盖层）。它用微软自带的 **Windows Graphics Capture** 抓取你选定的游戏窗口，没事的时候保持安静，打起来或者你开口问的时候再接话。
-
-### 主要功能
-
-- **基本不掉帧：** 截屏跑在独立子进程里，用共享内存传最新画面、内存环形缓冲存一小段视频，不抢游戏性能。
-- **知道什么时候闭嘴：** 先在本地对比画面变化，再由 `gemini-decision-2` 判断要不要说话，大厅、菜单和发呆时会自动安静。开口时按情况分成随便聊两句（`fast`）、短提醒（`medium`）和宏观建议（`strong`），另外用单独的模型记局势笔记。
-- **实时语音播报：** 通过 OpenRouter 调用 `bytedance-seed/seed-tts-3-0` 流式播报，走 **Windows WASAPI 共享模式**，和游戏声音正常混音。打断很快（约 20 ms），带 0%–150% 实时音量条，中英文都能直接念。
-- **免切屏按键说话 & 全局快捷键：** 打游戏时按住 `F8` 就能直接问。快捷键用的是标准 Win32 `RegisterHotKey`，语音转文字用 `gemini-3.5-transcribe`，会自动带上当前对局里的英雄和装备名，减少听错。
-- **可视化选窗口：** 点一下就能在缩略图列表里选游戏窗口。缩略图只在桌面端本地内存里临时生成，不存盘，也不会发给后端或 AI。
-- **随时可聊 + 实用工具：** 赛前、局内、赛后都能直接聊天。自带 Google 搜索、自动整理本地游戏 `wiki.md`、开局锁定双方阵容（防止认错敌我）、按需本地 CPU 读 HUD 数字（`RapidOCR`）以及赛后复盘。
-- **中英双语切换：** 顶栏点一下 **`中文 / EN`**，界面、AI 回复和语音试听会直接一起切，不用重启。
+- **低占用、无覆盖层：** 独立深色桌面窗，截屏跑在独立子进程（**Windows Graphics Capture** + 共享内存），不抢游戏帧率。
+- **懂得什么时候闭嘴：** 本地画面差分 + 原生决策路由（支持 Google Gemini 与 OpenRouter 决策模型）；不选决策模型时自动走零额外费用的 Plan B（`[SKIP]` 自沉默）。
+- **三家服务商自由混搭（`v0.2.0`）：** 支持 **Google Gemini**、**OpenRouter** 及任意 **OpenAI 兼容 `/v1` 接口**（硅基流动、阿里云百炼、DeepSeek、Ollama、vLLM），自动拉取实时模型列表，观战途中换模型也能免断连热生效。
+- **实时语音与自定义性格：** Windows WASAPI 共享模式流式播报（`Seed-TTS 3.0`，~20 ms 打断，0%–150% 实时音量）、按住 `F8` 免切屏语音提问（三家 STT 自动兜底），支持自定义 AI 性格与说话语气并即时热生效。
+- **本地选窗与局内工具：** 内存缩略图可视化选窗、全时段对话（联网搜索、自动建游戏 `wiki.md`、开局阵容锚定、可选 CPU `RapidOCR`、赛后复盘）。
+- **一键中英切换：** 顶栏点击 **`中文 / EN`**，界面、AI 回复与语音试听同步即时切换。
 
 ---
 
-## API Key 配置（v0.1.0）
+## 快速上手（Windows 便携版）
 
-> [!TIP]
-> 在 v0.1.0 里，打开 **设置 → API 密钥** 配好 **Google Gemini + OpenRouter** 就能用上全部功能：
->
-> 1. **Google Gemini API Key**（[Google AI Studio](https://aistudio.google.com/apikey)）— *主力模型与语音输入*
->    - 负责闭嘴/路由判断（`gemini-decision-2`）、看图聊天（`gemini-3.6-flash` / `gemini-4-helium` / `gemini-4-neon`）、内置 Google 搜索以及按键说话转文字（`gemini-3.5-transcribe`）。
->    - **只配 Gemini 也能用：** 如果不想开语音，单配一个 Gemini Key 就能纯文字正常玩。
-> 2. **OpenRouter API Key**（[OpenRouter](https://openrouter.ai/keys)）— *语音播报与换模型*
->    - 负责 **`Seed-TTS 3.0`** 实时中英语音播报，也可以在快答陪玩档位换用 Qwen、DeepSeek 等开源视觉模型。
-> 3. **OpenAI API Key** *（可选）* — 可作为备用视觉和 Agent 引擎（`store=False`）。
->
-> 在设置页里填的密钥会用 Windows **DPAPI** 加密存在 `%LOCALAPPDATA%\GameAssistance\settings.json`。
+无需安装 Python、Node.js 或运行安装向导：
 
----
-
-## 快速上手（Windows 免安装便携版）
-
-不用装 Python、Node.js、`uv`，也不用走安装向导：
-
-1. **下载并解压：** 去 [**GitHub Releases**](https://github.com/zhuruisy/GameAssistance/releases/latest) 下最新的 `GameAssistance-<version>-win64.zip`，解压到任意目录（比如 `D:\Apps\GameAssistance\`），保持 `GameAssistance.exe` 和同级 `runtime/` 文件夹在一起：
-   - `GameAssistance/GameAssistance.exe` — 主程序
-   - `GameAssistance/runtime/` — 内置独立 Python 3.12 和后端依赖
-   - `GameAssistance/README-QUICKSTART.txt` — 离线快速上手说明
-2. **双击运行 `GameAssistance.exe`：** 软件会在后台静默拉起自带的 Python 后端（如果 `:8000` 端口被别的程序占了，会自动换一个空闲端口并同步前端和热键），关窗口时自动清理进程，不留后台残留。
-3. **填好密钥，选窗口开玩：**
-   - 打开 **Settings / 设置 → API Keys（API 密钥）**，填入 **Google Gemini** 和/或 **OpenRouter** 密钥，点一下「测试连接」。
-   - 顶栏点 **`中文 / EN`** 可以随时切换中英文。
-   - 点 **选择游戏窗口**，在缩略图里点选你的游戏就行了。
+1. 前往 [**Releases**](https://github.com/zhuruisy/GameAssistance/releases/latest) 下载并解压 `GameAssistance-<version>-win64.zip`（保持 `GameAssistance.exe` 与 `runtime/` 同级）。
+2. 双击运行 **`GameAssistance.exe`** — 后台静默拉起自带后端（`8000` 端口被占时自动换端口），关窗自动清理进程。
+3. 打开 **设置 → 服务商与模型**，填入任意一家 API Key，再点击 **选择游戏窗口** 即可开始。
 
 > [!NOTE]
-> - **更新版本：** 以后升级直接用新压缩包覆盖 `GameAssistance/` 目录就行。你的密钥设置、游戏 Wiki、OCR 配置和对局日志都单独存在 `%LOCALAPPDATA%\GameAssistance\`，不会被清掉。
-> - **Windows SmartScreen 提示：** 开源软件没有商业代码签名，第一次打开可能会弹安全提醒，点 **更多信息 → 仍要运行** 即可（也可以用 `SHA256SUMS.txt` 校验文件）。
-> - **显示模式：** 建议把游戏设为 **无边框窗口化** 或 **窗口化**，抓图最稳，放屏幕旁边也方便看。
+> 设置、加密密钥（DPAPI）、游戏 Wiki 与对局日志均保存在 `%LOCALAPPDATA%\GameAssistance\`，日后直接覆盖程序目录升级不会丢失数据。建议游戏开启**无边框窗口化**或**窗口化**。（开源程序无代码签名，首次遇 SmartScreen 提示点 *更多信息 → 仍要运行* 即可。）
+
+---
+
+## 服务商与 API Key
+
+任选一家即可开用，也可以自由组合搭配：
+
+| 服务商 | 适用场景 | 说明 |
+| --- | --- | --- |
+| **Google Gemini**（[AI Studio](https://aistudio.google.com/apikey)） | 视觉主力、`gemini-decision-2`、Google 搜索、`gemini-3.5-transcribe` 语音转写 | 综合体验最全，单配即可纯文字 + 语音输入 |
+| **OpenRouter**（[Keys](https://openrouter.ai/keys)） | 流式语音播报（`Seed-TTS 3.0`）、多厂商视觉模型、原生决策模型（`Jev`、`Gemini Decision 2`） | 开启实时语音播报所需 |
+| **OpenAI / 兼容接口** | OpenAI 官方或任意 `/v1` 兼容服务（硅基流动、百炼、DeepSeek、Ollama、vLLM） | 支持自定义 Base URL |
 
 ---
 
 ## 全局快捷键
 
-窗口化或无边框玩游戏时不用切屏，都能直接在 **设置 → 快捷键与语音** 里改键或清空禁用：
+均可在 **设置 → 快捷键与语音** 自定义或清空禁用：
 
-| 快捷键 | 作用 | 说明 |
-| --- | --- | --- |
-| `F8` | **按键说话** | 默认按住说话（可改成点一下开关），按下会直接打断当前语音 |
-| `Alt+Shift+X` | **停止 / 闭嘴** | 立刻停掉当前回复、录音和语音播报（约 20 ms） |
-| `Alt+Shift+M` | **静音开关** | 静音时不请求 TTS 省费用，文字照常显示 |
-| `Alt+Shift+P` | **暂停 / 恢复** | 暂停主动搭话，画面采集还在，随时能问 |
-| `Esc` *（应用聚焦时）* | **关闭 / 闭嘴** | 优先关设置页或弹窗，在聊天页按下直接闭嘴 |
+| 快捷键 | 功能 |
+| --- | --- |
+| `F8` | **按键说话**（按住或点按开关，按下立即打断当前播报） |
+| `Alt+Shift+X` | **停止 / 闭嘴**（立刻取消回复、录音和语音播报，约 20 ms） |
+| `Alt+Shift+M` | **静音开关**（静音期间不请求 TTS，节省费用） |
+| `Alt+Shift+P` | **暂停 / 恢复**主动搭话（保留画面采集与随时提问） |
+| `Esc` *（应用聚焦时）* | 优先关闭设置/弹窗，或在聊天页直接闭嘴 |
 
-*（Windows UIPI 说明：如果游戏是以管理员权限启动的，受系统限制，普通权限程序在游戏聚焦时收不到全局热键。）*
+*（若游戏以管理员权限运行，受 Windows UIPI 限制，普通权限程序无法捕获全局热键。）*
 
 ---
 
 ## 隐私与安全
 
-- **不注入、无覆盖层：** 只用标准用户态 Windows API（**Windows Graphics Capture**、**`RegisterHotKey`**、**WASAPI 共享模式**），不 Hook DirectX/Vulkan，不读游戏内存，不在游戏画面上叠窗口。
-- **选窗纯本地：** 扫描窗口和生成缩略图只在你点「选择游戏窗口」时由 Rust 在本地内存完成，不落盘，也不会传给后端或 AI。
-- **无状态调用：** 聊天记录只留在本地；关闭 LangSmith 云端追踪，OpenAI 请求固定带 `store=False`。
-- **本地加密保存密钥：** 应用里填写的密钥走 Windows **DPAPI**（`CryptProtectData`）加密，绑定当前系统用户。
+- **纯标准用户态 API：** 仅使用 **Windows Graphics Capture**、**`RegisterHotKey`** 与 **WASAPI 共享模式** — 不注入、不 Hook、无覆盖层。
+- **选窗纯本地：** 缩略图仅在点击选窗时由 Rust 在内存中临时生成，不落盘，不上传。
+- **无状态与本地加密：** 聊天记录仅存本地（官方 OpenAI 固定 `store=False`，关闭 LangSmith）；界面填写的 API Key 经 Windows **DPAPI** 加密保存。
 
 ---
 
@@ -99,12 +81,12 @@ GameAssistance 就是一个摆在游戏旁边的深色独立窗口（没有游�
 
 ```mermaid
 flowchart LR
-    UI["Tauri v2 桌面壳 (Rust + WebView2)<br/>React 19 · Tailwind v4 · 本地选窗 · 全局快捷键"]
-    API["FastAPI 本地后端 (localhost)<br/>SessionController · DPAPI 配置 · JSON SSE"]
-    WATCH["观战循环 (asyncio)<br/>画面差分 · Decision 2 · 阵容锁定 · RapidOCR"]
-    CAP["独立采集子进程<br/>Windows Graphics Capture · 共享内存 · 视频环缓"]
-    AGENT["交互式 Agent<br/>LangChain v1 · Google 搜索 · 自动 Wiki"]
-    AUDIO["语音收发 (WASAPI Shared)<br/>Seed-TTS 3.0 输出 · Gemini 3.5 Transcribe 输入"]
+    UI["Tauri v2 桌面壳 (Rust + WebView2)<br/>React 19 · 本地选窗 · 全局快捷键"]
+    API["FastAPI 本地后端 (localhost)<br/>SessionController · DPAPI 配置 · SSE"]
+    WATCH["观战循环 (asyncio)<br/>画面差分 · 原生决策 · 阵容锚定 · RapidOCR"]
+    CAP["独立采集子进程<br/>Windows Graphics Capture · 共享内存"]
+    AGENT["外层 Agent<br/>LangChain v1 · 联网搜索 · 自动 Wiki"]
+    AUDIO["语音收发 (WASAPI Shared)<br/>OpenRouter TTS 输出 · 三家 STT 输入"]
 
     UI <-->|"REST + SSE"| API
     API <--> WATCH
@@ -117,53 +99,25 @@ flowchart LR
 
 ## 本地开发
 
-### 环境准备
-
-- **Windows 10 / 11 (x64)**（含系统自带 Edge WebView2）
-- **Python 3.12**（通过 [`uv`](https://docs.astral.sh/uv/) 管理）
-- **Node.js 22+**（`npm`）
-- **Rust**（`stable-x86_64-pc-windows-msvc`）+ Visual Studio C++ Build Tools *（仅编译 Tauri 时需要）*
-
-### 启动运行
+环境要求：**Windows 10/11 (x64)**、**Python 3.12**（[`uv`](https://docs.astral.sh/uv/)）、**Node.js 22+**、**Rust + MSVC 编译工具**（仅打包 Tauri 时需要）。
 
 ```powershell
-# 1. 克隆并安装依赖
-git clone https://github.com/zhuruisy/GameAssistance.git
-cd GameAssistance
+# 安装依赖
 uv --directory backend sync
 npm --prefix frontend install
 
-# 2. 可选：配置 .env（也可以启动后直接在「设置 → API 密钥」里填）
-Copy-Item .env.example .env
-
-# 3a. 启动 Tauri 桌面开发模式（会自动拉起或复用本地后端）
+# 启动桌面开发模式（也可前后端分开用 uvicorn + vite 启动）
 npm --prefix frontend run tauri dev
 
-# 3b. 或者在浏览器里前后端分开跑
-uv --directory backend run uvicorn app.main:app --reload
-npm --prefix frontend run dev
-```
-
-### 测试与打包
-
-```powershell
-# 后端单测
+# 运行测试
 uv --directory backend run python -m unittest discover -s tests
-
-# 前端单测与构建
 npm --prefix frontend test
-npm --prefix frontend run build
-
-# Rust 单测与独立 exe 编译
 cargo test --manifest-path frontend/src-tauri/Cargo.toml
-npm --prefix frontend run tauri build -- --no-bundle
 
-# 打包便携版 .zip + SHA256SUMS.txt（输出到 dist-release/）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.1.0
+# 打包便携版 .zip（输出至 dist-release/）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.2.0
 ```
-
----
 
 ## 开源协议
 
-本项目基于 [**MIT License**](LICENSE) 开源。
+[**MIT License**](LICENSE)

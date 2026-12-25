@@ -288,7 +288,7 @@ class TestPacingModeAndProfileJson(unittest.TestCase):
             fast_config.min_strong_reply_interval_seconds,
             PACING_PRESETS[PacingMode.FAST].min_strong_reply_interval_seconds,
         )
-        self.assertEqual(fast_config.max_notes_chars, 260)
+        self.assertEqual(fast_config.max_notes_chars, 550)
 
         custom = SessionConfig.for_pacing(
             "strategy",

@@ -17,6 +17,7 @@ from app.api.schemas import (
     ChatRequest,
     HotkeyActionRequest,
     MuteRequest,
+    ProviderModelsRequest,
     SessionAskRequest,
     SessionStartRequest,
     SettingsUpdateRequest,
@@ -250,6 +251,36 @@ async def test_api_key(
     """Run a lightweight zero-token connectivity test for one provider API key."""
     try:
         return await controller.test_api_key(request_body)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.get("/settings/provider-models")
+async def list_all_provider_models(
+    refresh: bool = False,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Fetch normalized live model catalogs for every configured provider."""
+    try:
+        return await controller.list_all_provider_models(refresh=refresh)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/settings/provider-models")
+async def fetch_provider_models(
+    request_body: ProviderModelsRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Verify credentials and fetch one provider's normalized model catalog."""
+    try:
+        return await controller.fetch_provider_models(request_body)
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

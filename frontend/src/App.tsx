@@ -83,7 +83,8 @@ function AppContent({
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
   const [activeView, setActiveView] = useState<"chat" | "settings">("chat");
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("api_keys");
+  const [settingsTab, setSettingsTab] =
+    useState<SettingsTabId>("providers_models");
   const [shortcutStatuses, setShortcutStatuses] = useState<
     ShortcutRegistrationStatusPayload[]
   >([]);
@@ -465,7 +466,7 @@ function AppContent({
                 type="button"
                 variant="primary"
                 size="sm"
-                onClick={() => handleOpenSettings("api_keys")}
+                onClick={() => handleOpenSettings("providers_models")}
                 className="h-7 shrink-0 px-2.5"
               >
                 {t("app.configureApiKeys")}
@@ -535,6 +536,8 @@ function AppContent({
             onSaveSettings={appSettings.saveSettings}
             onPreviewVoice={appSettings.previewVoice}
             onTestApiKey={appSettings.runTestApiKey}
+            onLoadAllProviderModels={appSettings.loadAllProviderModels}
+            onLoadProviderModels={appSettings.loadProviderModels}
             onTestVoiceInput={appSettings.runTestVoiceInput}
             onSuspendGlobalShortcuts={handleSuspendGlobalShortcuts}
             onCaptureShortcutChange={setIsCapturingShortcut}

@@ -318,6 +318,7 @@ class OpenAISpeechToTextProvider:
         *,
         api_key: str,
         model: str = DEFAULT_OPENAI_STT_MODEL,
+        base_url: str | None = None,
         client: Any | None = None,
     ) -> None:
         stripped_key = api_key.strip()
@@ -325,6 +326,7 @@ class OpenAISpeechToTextProvider:
             raise VoiceError("未配置 OPENAI_API_KEY，无法使用 OpenAI 语音转写。")
         self._api_key = stripped_key
         self._model = model.strip() or DEFAULT_OPENAI_STT_MODEL
+        self._base_url = base_url.strip().rstrip("/") if base_url and base_url.strip() else None
         self._client = client
         self._owns_client = client is None
 
@@ -340,7 +342,10 @@ class OpenAISpeechToTextProvider:
         if self._client is None:
             from openai import AsyncOpenAI
 
-            self._client = AsyncOpenAI(api_key=self._api_key)
+            client_kwargs: dict[str, Any] = {"api_key": self._api_key}
+            if self._base_url is not None:
+                client_kwargs["base_url"] = self._base_url
+            self._client = AsyncOpenAI(**client_kwargs)
             self._owns_client = True
         return self._client
 
@@ -463,9 +468,12 @@ def create_speech_to_text_provider(
     if resolved_provider == "openai":
         if not openai_key:
             raise VoiceError("未配置 OPENAI_API_KEY，无法使用 OpenAI 语音转写。")
+        from app.config import normalize_openai_base_url
+
         return OpenAISpeechToTextProvider(
             api_key=openai_key,
             model=requested_model or DEFAULT_OPENAI_STT_MODEL,
+            base_url=normalize_openai_base_url(settings.openai_base_url),
         )
 
     raise VoiceError(f"不支持的语音转写服务商：{resolved_provider!r}。")

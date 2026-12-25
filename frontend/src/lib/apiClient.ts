@@ -8,11 +8,14 @@ import type {
   ControllerSnapshotPayload,
   HealthResponsePayload,
   MuteRequestPayload,
+  ProviderCatalogsOverviewPayload,
+  ProviderModelsRequestPayload,
   SessionAskRequestPayload,
   SessionAskResponsePayload,
   SessionStartRequestPayload,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
+  SingleProviderCatalogResponsePayload,
   TestApiKeyRequestPayload,
   TestApiKeyResponsePayload,
   TTSPreviewRequestPayload,
@@ -340,6 +343,30 @@ export function testApiKey(
 ): Promise<TestApiKeyResponsePayload> {
   return requestJson<TestApiKeyResponsePayload>(
     "/api/settings/test-key",
+    "POST",
+    requestBody,
+    options,
+  );
+}
+
+export function fetchAllProviderModels(
+  options?: ApiRequestOptions & { refresh?: boolean },
+): Promise<ProviderCatalogsOverviewPayload> {
+  const query = options?.refresh ? "?refresh=true" : "";
+  return requestJson<ProviderCatalogsOverviewPayload>(
+    `/api/settings/provider-models${query}`,
+    "GET",
+    undefined,
+    options,
+  );
+}
+
+export function fetchProviderModels(
+  requestBody: ProviderModelsRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<SingleProviderCatalogResponsePayload> {
+  return requestJson<SingleProviderCatalogResponsePayload>(
+    "/api/settings/provider-models",
     "POST",
     requestBody,
     options,

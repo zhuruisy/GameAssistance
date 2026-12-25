@@ -34,6 +34,7 @@ from app.engines.base import (
 )
 
 OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/v1/decisions"
 DEFAULT_TIMEOUT_SECONDS = 60.0
 _MAX_ERROR_BODY_CHARS = 320
 
@@ -45,6 +46,16 @@ def api_key_from(settings: Settings) -> str:
     value = settings.openrouter_api_key.get_secret_value().strip()
     if not value:
         raise EngineError("OPENROUTER_API_KEY is empty. Check .env.")
+    return value
+
+
+def openai_compatible_api_key_from(settings: Settings) -> str:
+    """Return the OpenAI / OpenAI-Compatible key, or raise ``EngineError`` if absent."""
+    if settings.openai_api_key is None:
+        raise EngineError("OPENAI_API_KEY is missing. Add it to .env.")
+    value = settings.openai_api_key.get_secret_value().strip()
+    if not value:
+        raise EngineError("OPENAI_API_KEY is empty. Check .env.")
     return value
 
 
@@ -132,19 +143,26 @@ class OpenRouterEngine:
         medium_model: str = "qwen/qwen3-vl-235b-a22b-instruct",
         strong_model: str = "qwen/qwen3-vl-235b-a22b-instruct",
         reasoning_enabled: bool = False,
+        include_reasoning_parameter: bool = True,
+        provider_label: str = "OpenRouter",
+        api_key_env_hint: str = "OPENROUTER_API_KEY",
         endpoint_url: str = OPENROUTER_CHAT_COMPLETIONS_URL,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
     ) -> None:
         if not api_key or not api_key.strip():
-            raise EngineError("OPENROUTER_API_KEY is missing. Add it to .env.")
+            raise EngineError(f"{api_key_env_hint} is missing. Add it to .env.")
         self._api_key = api_key.strip()
         self.fast_model = fast_model
         self.utility_model = utility_model or fast_model
         self.medium_model = medium_model
         self.strong_model = strong_model
         self.reasoning_enabled = reasoning_enabled
+        self._include_reasoning_parameter = include_reasoning_parameter
+        self._provider_label = provider_label
+        self._api_key_env_hint = api_key_env_hint
         self._models_without_reasoning: set[str] = set()
+        self._models_without_response_format: set[str] = set()
         self._endpoint_url = endpoint_url
         self._owns_client = http_client is None
         self._http_client = (
@@ -167,7 +185,7 @@ class OpenRouterEngine:
         )
 
     def model_for_tier(self, tier: Tier) -> str:
-        """Resolve the configured OpenRouter model slug for ``tier``."""
+        """Resolve the configured model ID for ``tier``."""
         if tier == "strong":
             return self.strong_model
         if tier == "medium":
@@ -176,7 +194,12 @@ class OpenRouterEngine:
             return self.utility_model
         return self.fast_model
 
-    async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
+    async def _stream_with_options(
+        self,
+        request: EngineRequest,
+        *,
+        response_format: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[EngineEvent]:
         """Stream one stateless Chat Completions request via SSE."""
         model = self.model_for_tier(request.tier)
         messages = build_messages(
@@ -192,8 +215,15 @@ class OpenRouterEngine:
             "Accept": "text/event-stream",
         }
 
-        include_reasoning_field = model not in self._models_without_reasoning
-        for attempt in range(2):
+        include_reasoning_field = (
+            self._include_reasoning_parameter
+            and model not in self._models_without_reasoning
+        )
+        include_response_format = (
+            response_format is not None
+            and model not in self._models_without_response_format
+        )
+        for attempt in range(3):
             payload: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
@@ -204,6 +234,8 @@ class OpenRouterEngine:
                 payload["max_tokens"] = request.max_output_tokens
             if include_reasoning_field:
                 payload["reasoning"] = {"enabled": self.reasoning_enabled}
+            if include_response_format and response_format is not None:
+                payload["response_format"] = dict(response_format)
 
             chunks: list[str] = []
             ttft_s: float | None = None
@@ -226,20 +258,34 @@ class OpenRouterEngine:
                         error_body = await response.aread()
                         if response.status_code in (401, 403):
                             raise EngineError(
-                                "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in .env."
+                                f"{self._provider_label} rejected the API key. "
+                                f"Check {self._api_key_env_hint} in .env."
                             ) from None
                         detail = _summarize_error_body(error_body, self._api_key)
+                        lowered_detail = detail.lower()
                         if (
                             response.status_code == 400
-                            and attempt == 0
+                            and attempt < 2
                             and include_reasoning_field
-                            and "reasoning" in detail.lower()
+                            and "reasoning" in lowered_detail
                         ):
                             self._models_without_reasoning.add(model)
                             include_reasoning_field = False
                             continue
+                        if (
+                            response.status_code == 400
+                            and attempt < 2
+                            and include_response_format
+                            and (
+                                "response_format" in lowered_detail
+                                or "json_object" in lowered_detail
+                            )
+                        ):
+                            self._models_without_response_format.add(model)
+                            include_response_format = False
+                            continue
                         raise EngineError(
-                            f"OpenRouter request failed ({response.status_code}): {detail}"
+                            f"{self._provider_label} request failed ({response.status_code}): {detail}"
                         )
 
                     async for raw_line in response.aiter_lines():
@@ -263,7 +309,7 @@ class OpenRouterEngine:
                                 data_payload.encode("utf-8"), self._api_key
                             )
                             raise EngineError(
-                                f"OpenRouter stream error: {error_detail}"
+                                f"{self._provider_label} stream error: {error_detail}"
                             )
 
                         chunk_model = event_json.get("model")
@@ -307,13 +353,13 @@ class OpenRouterEngine:
             except Exception as error:
                 safe_text = _redact_secret(str(error), self._api_key)
                 raise EngineError(
-                    f"OpenRouter request failed ({type(error).__name__}): {safe_text}"
+                    f"{self._provider_label} request failed ({type(error).__name__}): {safe_text}"
                 ) from None
 
             full_text = "".join(chunks)
             if not full_text and finish_reason == "length":
                 raise EngineError(
-                    f"OpenRouter returned no visible text (finish_reason=length on {resolved_model})."
+                    f"{self._provider_label} returned no visible text (finish_reason=length on {resolved_model})."
                 )
 
             yield ReplyDone(
@@ -330,15 +376,144 @@ class OpenRouterEngine:
             )
             return
 
+    async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
+        """Stream one stateless Chat Completions request via SSE."""
+        async for event in self._stream_with_options(request):
+            yield event
+
     async def generate_json(
         self,
         request: EngineRequest,
         *,
         response_json_schema: Mapping[str, Any] | None = None,
     ) -> ReplyResult:
-        """Collect one JSON response over the standard stateless OpenRouter stream."""
+        """Collect one JSON response with automatic ``response_format`` 400 fallback."""
         del response_json_schema
-        return await collect_stream(self.stream(request))
+        return await collect_stream(
+            self._stream_with_options(
+                request,
+                response_format={"type": "json_object"},
+            )
+        )
+
+    async def aclose(self) -> None:
+        """Close the owned async HTTP client."""
+        if self._owns_client:
+            await self._http_client.aclose()
+
+
+class OpenRouterDecisionClient:
+    """Dedicated ``DecisionCapable`` client for OpenRouter ``POST /api/v1/decisions``.
+
+    Talks directly to OpenRouter's native System-1 Decisions API (supporting
+    ``google/gemini-decision-2``, ``typesafe/jev-1.16``, ``liquid/d1.3``,
+    ``microsoft/microsoft-decision-1.1``, etc.) and returns the native
+    ``answers`` payload consumed by ``app.session.prompts.parse_decision_outcome``.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        decision_model: str = "google/gemini-decision-2",
+        endpoint_url: str = OPENROUTER_DECISIONS_URL,
+        timeout_seconds: float = 20.0,
+        http_client: httpx2.AsyncClient | None = None,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise EngineError("OPENROUTER_API_KEY is missing. Add it to .env.")
+        self._api_key = api_key.strip()
+        self.decision_model = decision_model.strip() or "google/gemini-decision-2"
+        self._endpoint_url = endpoint_url
+        self._owns_client = http_client is None
+        self._http_client = (
+            http_client
+            if http_client is not None
+            else httpx2.AsyncClient(
+                timeout=httpx2.Timeout(timeout_seconds, connect=10.0)
+            )
+        )
+
+    async def decide(
+        self,
+        *,
+        text: str,
+        questions: Mapping[str, Any],
+        images: Sequence[bytes] = (),
+        mime_type: str = "image/jpeg",
+        resolution: str = "medium",
+    ) -> dict[str, Any]:
+        """Evaluate typed ``noul`` / ``choice`` questions via OpenRouter Decisions API."""
+        del resolution
+        state_blocks: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        media_block_type = (
+            "video_url" if mime_type.startswith("video/") else "image_url"
+        )
+        for media_bytes in images:
+            encoded = base64.b64encode(media_bytes).decode("ascii")
+            data_uri = f"data:{mime_type};base64,{encoded}"
+            state_blocks.append(
+                {
+                    "type": media_block_type,
+                    media_block_type: {"url": data_uri},
+                }
+            )
+
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": self.decision_model,
+            "state": state_blocks,
+            "questions": dict(questions),
+        }
+
+        started = time.perf_counter()
+        try:
+            response = await self._http_client.post(
+                self._endpoint_url,
+                headers=headers,
+                json=payload,
+            )
+        except Exception as error:
+            safe_text = _redact_secret(str(error), self._api_key)
+            raise EngineError(
+                f"OpenRouter Decisions request failed ({type(error).__name__}): {safe_text}"
+            ) from None
+
+        elapsed = max(0.0, time.perf_counter() - started)
+        if response.status_code != 200:
+            if response.status_code in (401, 403):
+                raise EngineError(
+                    "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in .env."
+                ) from None
+            detail = _summarize_error_body(response.content, self._api_key)
+            raise EngineError(
+                f"OpenRouter Decisions request failed ({response.status_code}): {detail}"
+            )
+
+        try:
+            body = response.json()
+        except ValueError:
+            raise EngineError(
+                "OpenRouter Decisions returned invalid JSON."
+            ) from None
+
+        if not isinstance(body, dict) or not isinstance(body.get("answers"), Mapping):
+            raise EngineError(
+                "OpenRouter Decisions response is missing an 'answers' object."
+            )
+
+        usage = body.get("usage") if isinstance(body.get("usage"), Mapping) else {}
+        input_tokens = int(usage.get("input_tokens") or 0)
+        return {
+            "answers": dict(body["answers"]),
+            "model": str(body.get("model") or self.decision_model),
+            "latency_seconds": elapsed,
+            "input_tokens": input_tokens,
+            "image_tokens": 0,
+        }
 
     async def aclose(self) -> None:
         """Close the owned async HTTP client."""

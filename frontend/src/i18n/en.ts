@@ -278,10 +278,9 @@ export const enMessages = {
   "settings.title": "Settings",
   "settings.escHint": "Press Esc to return · Background watch stays active",
   "settings.navAria": "Settings sections",
-  "settings.tab.api_keys": "API Keys",
+  "settings.tab.providers_models": "Providers & Models",
   "settings.tab.voice_audio": "Voice & Audio",
   "settings.tab.shortcuts_voice": "Shortcuts & Voice",
-  "settings.tab.models": "Models",
   "settings.tab.general": "General",
   "settings.loading": "Loading settings...",
   "settings.unavailableTitle": "Could not load backend settings",
@@ -302,8 +301,57 @@ export const enMessages = {
     "Powers real-time voice output (Seed-TTS 3.0) and optional open-source vision models like Qwen / DeepSeek.",
   "settings.apiKeys.openrouterPlaceholder": "Paste OpenRouter API Key (sk-or-v1-...)",
   "settings.apiKeys.openaiDesc":
-    "Optional backup vision and outer Agent model engine (Responses API, store=False).",
-  "settings.apiKeys.openaiPlaceholder": "Paste OpenAI API Key (sk-...)",
+    "Official OpenAI or any OpenAI-compatible /v1 endpoint (SiliconFlow, DashScope, DeepSeek, Ollama, vLLM).",
+  "settings.apiKeys.openaiPlaceholder": "Paste API Key (sk-...)",
+  "settings.apiKeys.revealPreviewAria": "Show saved {provider} key preview",
+  "settings.apiKeys.hidePreviewAria": "Hide saved {provider} key preview",
+  "settings.apiKeys.maskedHidden": "••••...••••",
+  "settings.apiKeys.baseUrlLabel": "Base URL (optional — leave blank for OpenAI Official)",
+  "settings.apiKeys.baseUrlPlaceholder": "https://api.openai.com/v1",
+  "settings.apiKeys.baseUrlSaved": "Endpoint URL saved and refreshed.",
+  "settings.apiKeys.saveEndpoint": "Save Key / URL",
+  "settings.apiKeys.refreshModels": "Refresh Models",
+  "settings.apiKeys.connectedModels": "Connected · {count} models",
+  "settings.apiKeys.catalogFailed": "Model list unavailable",
+  "settings.apiKeys.loadingModels": "Loading models...",
+  "settings.providers.connectionsHeading": "1. API Connections",
+  "settings.providers.connectionsDesc":
+    "Connect one or more providers below. Valid keys automatically verify and load available model lists for the selector section below.",
+  "settings.providers.rolesHeading": "2. Role Model Assignment",
+  "settings.providers.rolesDesc":
+    "Pick models from any connected provider for each role. Search by name, filter by vision capability, or type a custom model ID if a gateway hides /models.",
+  "settings.providers.autoMatch": "Auto-match Recommended",
+  "settings.providers.autoMatchApplied":
+    "Matched recommended models from connected providers.",
+  "settings.providers.autoMatchNone":
+    "Connect at least one provider API key first to auto-match models.",
+  "settings.providers.autoMatchedAfterSave":
+    "Connected and auto-matched empty roles from your live model list.",
+  "settings.providers.highLabel": "High (Strong) · Macro Coach, Match Bootstrap & OCR Calibration",
+  "settings.providers.midLabel": "Mid (Medium) · 1–2 min Tactical Tips & Live Q&A",
+  "settings.providers.lowLabel": "Low (Fast) · Pure Emotional Companion & Fast Reactions",
+  "settings.providers.decisionLabel": "Decision · Frame Gate & 4-Tier Router",
+  "settings.providers.decisionDisabledLabel": "None — Use Plan B Fallback",
+  "settings.providers.decisionDisabledHint": "L0 motion + [SKIP] self-silence",
+  "settings.providers.decisionEmptyHint":
+    "Only dedicated Decisions API models (Google Gemini Decision 2 or OpenRouter Decisions like Jev / Gemini Decision 2) appear here; otherwise Plan B Fallback runs automatically.",
+  "settings.providers.utilityLabel": "Utility · Background Match Notes",
+  "settings.providers.agentLabel": "Outer Agent · Chat, Web Search & Tools",
+  "settings.providers.followMidLabel": "Follow Mid (Medium)",
+  "settings.providers.followMidHint": "Default",
+  "settings.providers.comboboxPlaceholder": "Select or search a model...",
+  "settings.providers.searchPlaceholder": "Filter models by ID, label, or vendor...",
+  "settings.providers.visionOnly": "Vision only",
+  "settings.providers.noModelsMatch": "No matching models in connected catalogs.",
+  "settings.providers.useCustomModel": "Use custom model: {value}",
+  "settings.providers.recommendedTag": "Rec",
+  "settings.providers.visionTag": "Vision",
+  "settings.providers.decisionTag": "Router",
+  "settings.providers.emptyCatalogHint":
+    "No models loaded yet. Add and save an API key above, or type a custom model ID.",
+  "settings.providers.providerGemini": "Google Gemini",
+  "settings.providers.providerOpenRouter": "OpenRouter",
+  "settings.providers.providerOpenAI": "OpenAI / Compatible",
   "settings.apiKeys.badgeMissing": "Not Set",
   "settings.apiKeys.badgeDpapi": "Encrypted (DPAPI)",
   "settings.apiKeys.badgeSaved": "Saved",
@@ -351,17 +399,23 @@ export const enMessages = {
   "settings.voice.speedFast": "2.00× Fast",
   "settings.voice.model": "TTS Voice Model (OpenRouter)",
   "settings.voice.voiceId": "Voice ID",
+  "settings.voice.personaTitle":
+    "AI Personality & Speaking Tone (Chat & Watch · Live Hot-Reload)",
+  "settings.voice.personaDesc":
+    "Controls how the AI phrases replies in both idle Agent chats and live watch commentary. Applies immediately on the next reply without reconnecting.",
+  "settings.voice.personaPlaceholder":
+    "Leave blank for default buddy; e.g. 'Teasing, slightly sarcastic friend who talks briefly like real voice chat'",
   "settings.voice.instructions":
-    "Style Instructions (optional — leave blank for most natural tone)",
+    "TTS Vocal Delivery Hint (optional — Seed-TTS 3.0 ignores this; works on models like GPT-4o-mini-TTS)",
   "settings.voice.instructionsPlaceholder":
-    "Leave blank (recommended); supported models accept hints like 'cheerful and casual'",
+    "Leave blank (recommended for Seed-TTS 3.0); only affects TTS synthesis on supported models",
   "settings.voice.enableByDefault":
     "Enable voice output by default when starting watch",
   "settings.voice.preview": "Preview Voice",
   "settings.voice.save": "Save Audio Settings",
   "settings.voice.reset": "Reset Defaults",
   "settings.voice.savedMsg":
-    "Audio settings saved and hot-reloaded (volume is instant; voice/speed applies on the next line).",
+    "Personality & audio settings saved and hot-reloaded (volume is instant; personality, voice & speed apply on the next line).",
   "settings.voice.saveFailed": "Failed to save audio settings.",
   "settings.voice.resetMsg": "Voice & audio settings restored to defaults.",
   "settings.voice.resetFailed": "Failed to restore default settings.",
@@ -463,7 +517,7 @@ export const enMessages = {
   "settings.models.subtitleSuffix":
     "slug in Fast Companion for low-cost hybrid mixing.",
   "settings.models.activeSessionNotice":
-    "Watch session is active: inner 4-tier model changes take effect on the next watch connection; outer Agent changes apply on the next message.",
+    "Watch session is active: inner 4-tier model and outer Agent changes hot-reload live on the next tick or message without reconnecting.",
   "settings.models.defaultEngine": "Default Primary Engine",
   "settings.models.defaultEngineLegend": "Select default primary engine",
   "settings.models.engineGeminiHint": "Rec",
@@ -492,8 +546,10 @@ export const enMessages = {
     "Enable extended reasoning on OpenRouter models (off lowers TTFT significantly)",
   "settings.models.save": "Save Model Preferences",
   "settings.models.reset": "Reset Recommended Defaults",
+  "settings.models.savedLiveMsg":
+    "Model preferences saved and hot-reloaded live into the active watch session.",
   "settings.models.savedRestartNote":
-    "Model preferences saved: outer Agent updates next turn; active watch session models update on next reconnect.",
+    "Model preferences saved: outer Agent updates next turn; active watch session could not swap live and will use the new models on next reconnect.",
   "settings.models.savedMsg":
     "Model preferences saved for upcoming chats and watch sessions.",
   "settings.models.saveFailed": "Failed to save model preferences.",
