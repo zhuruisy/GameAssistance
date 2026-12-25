@@ -59,16 +59,18 @@ jobs:
           $ErrorActionPreference = "Continue"
           $releaseJson = & gh release view $tag --json isDraft,url 2>$null
           $viewExitCode = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $previousErrorPreference
           if ($viewExitCode -eq 0 -and $releaseJson) {
             $parsed = $releaseJson | ConvertFrom-Json
             if (-not $parsed.isDraft) {
               Write-Host "Release '$tag' is already published ($($parsed.url)); skipping duplicate build."
               "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-              return
+              exit 0
             }
           }
           "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          exit 0
 
       - name: Set up Node.js
         if: steps.check_published.outputs.skip != 'true'
@@ -188,6 +190,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           $releaseJson = & gh release view $tag --json isDraft,url 2>$null
           $viewExitCode = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $previousErrorPreference
 
           if ($viewExitCode -eq 0 -and $releaseJson) {
