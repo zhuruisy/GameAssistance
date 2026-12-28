@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     decision_model_spec: str | None = None
     utility_model_spec: str | None = None
     agent_model: str | None = None
+    agent_auto_routing: bool = True
     tts_model: str = "bytedance-seed/seed-tts-3-0"
     tts_voice: str = "multi_female_kailangjiejie_v3_uranus_bigtts"
     tts_format: TTSAudioFormat = "pcm"
@@ -149,6 +150,10 @@ class Settings(BaseSettings):
     shortcut_cancel: str | None = "Alt+Shift+X"
     shortcut_mute: str | None = "Alt+Shift+M"
     shortcut_pause: str | None = "Alt+Shift+P"
+    shortcut_overlay_toggle: str | None = "Alt+Shift+O"
+    overlay_enabled: bool = True
+    overlay_opacity: float = Field(default=0.92, ge=0.35, le=1.0, allow_inf_nan=False)
+    overlay_auto_fade_seconds: int = Field(default=15, ge=5, le=60)
     voice_trigger_mode: VoiceTriggerModeOption = "hold"
     voice_in_game_mode: VoiceInGameModeOption = "medium"
     voice_input_device: str | None = None
@@ -177,6 +182,7 @@ class Settings(BaseSettings):
         "shortcut_cancel",
         "shortcut_mute",
         "shortcut_pause",
+        "shortcut_overlay_toggle",
         "voice_input_device",
         "voice_stt_model",
         mode="before",

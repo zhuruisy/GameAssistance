@@ -34,7 +34,7 @@ from app.state import (
 )
 
 _MAX_GROUNDED_SOURCES = 6
-_MAX_WIKI_MARKDOWN_CHARS = 4000
+_MAX_WIKI_MARKDOWN_CHARS = 6000
 _MAX_TEMPLATE_MARKDOWN_CHARS = 900
 
 GROUNDED_SEARCH_SYSTEM_PROMPT = (
@@ -67,10 +67,12 @@ GAME_WIKI_SYSTEM_PROMPT = (
     "并以严格 JSON 对象输出：\n"
     "1. `pacing`：从 `\"fast\"`（快节奏动作/MOBA/FPS，如 Dota 2、CS2、LoL）、"
     "`\"balanced\"`（中节奏 RPG/生存/混合动作）、`\"strategy\"`（慢节奏卡牌/肉鸽/回合策略，如 The Bazaar、杀戮尖塔）中选一项。\n"
-    "2. `wiki_markdown`：一份精炼实用的中文游戏知识档案（800–2200 字，Markdown 格式），包含：\n"
-    "   - 核心规则与胜利目标\n"
-    "   - 画面与 HUD 关键区域解读（如何区分己方/敌方、核心资源栏位置、重要状态图标）\n"
-    "   - 当前版本核心节奏要点与实战常见误区\n"
+    "2. `wiki_markdown`：一份高信息密度、可直接指导 AI Agent 查资料和看画面的中文游戏知识档案（1000–2800 字，Markdown 格式），按以下 5 节组织：\n"
+    "   - **核心规则与当前版本机制要点**：明确标注最新补丁号/赛季与近期重大改动；\n"
+    "   - **画面与 HUD 空间布局速查**：清楚说明顶部状态栏、小地图、聊天框、底部技能/物品栏、商店/选人网格在屏幕的相对方位特征，以及敌我颜色区分方法；\n"
+    "   - **权威数据源、OpenData API 与联网检索导航（Agent 查资料专用）**：明确列出查高分出装/胜率统计、英雄/流派克制、物品/卡牌数据库、补丁日志最权威的网站域名、公开 OpenData REST API 入口（如 `api.opendota.com/api/...` 等真实已知端点）以及公开静态图标 CDN 规律，指导 Agent 后续调用 `web_search_game_info` 时优先针对这些站点检索（不确定具体 URL 时只写确认存在的域名，绝不编造虚假链接）；\n"
+    "   - **高频实战决策框架**：核心构筑/出装演进思路与局势克制判断框架；\n"
+    "   - **当前版本实战常见误区**：3–5 条最容易犯的版本或操作误区。\n"
     "3. `state_template_markdown`：3 到 5 条 `- **标题**：说明` 形式的对局状态笔记模板，"
     "只追踪低频、长期稳定的局势信息（如角色/阵营/核心成型装备/阶段转折），"
     "**严格禁止**包含每秒跳动的瞬时数字（秒表、实时金币、精确血蓝、补刀或 FPS/Ping）。\n"
@@ -82,10 +84,12 @@ GAME_WIKI_SYSTEM_PROMPT_EN = (
     "to generate three fields for the specified game as a strict JSON object:\n"
     "1. `pacing`: choose one of `\"fast\"` (fast-paced MOBA/FPS/action like Dota 2, CS2, LoL), "
     "`\"balanced\"` (mid-tempo RPG/survival/hybrid action), or `\"strategy\"` (slower card/roguelike/turn-based like The Bazaar, Slay the Spire).\n"
-    "2. `wiki_markdown`: a concise, practical English game reference guide (roughly 400–1100 words, Markdown) covering:\n"
-    "   - Core rules & win conditions\n"
-    "   - Screen & HUD layout guide (telling allies vs enemies apart, key resource bars, important status icons)\n"
-    "   - Current patch tempo highlights and common mistakes\n"
+    "2. `wiki_markdown`: a high-signal English reference guide (roughly 500–1400 words, Markdown) structured into 5 sections:\n"
+    "   - **Core rules & current patch highlights**: note the latest patch/season and major mechanics changes;\n"
+    "   - **Screen & HUD spatial layout guide**: top bar, minimap, chat box, bottom ability/item bar, shop/draft grid positions, and ally-vs-enemy color cues;\n"
+    "   - **Authoritative data sources, OpenData APIs & web lookup guide (for Agent retrieval)**: list verified authoritative websites, stats/build databases, wikis, patch note portals, known public OpenData REST API endpoints (e.g. `api.opendota.com/api/...`), and static icon CDN patterns so the agent knows where to search via `web_search_game_info` (only list real verified domains; never fabricate fake URLs);\n"
+    "   - **High-frequency decision framework**: item/build progression and matchup adaptation logic;\n"
+    "   - **Common current-patch mistakes**: 3–5 concise pitfalls.\n"
     "3. `state_template_markdown`: 3 to 5 bullet lines (`- **Title**: guidance`) for low-frequency durable match notes "
     "(character/side/core completed build/turning points). **Strictly forbid** volatile per-second numbers "
     "(match clock, live gold, exact HP/mana, CS, or FPS/Ping).\n"
@@ -324,9 +328,9 @@ async def build_game_wiki_files(
     grounded_result: GroundedSearchResult | None = None
     if searcher is not None:
         search_query = (
-            f"{cleaned_game_name} core gameplay HUD layout key mechanics latest patch tips"
+            f"{cleaned_game_name} core gameplay HUD layout latest patch wiki database opendata API stats build site"
             if is_english
-            else f"{cleaned_game_name} 核心玩法 HUD界面 关键机制 最新版本要点"
+            else f"{cleaned_game_name} 核心玩法 最新版本 机制 HUD布局 权威数据库 OpenData API 胜率出装网站 wiki"
         )
         if cleaned_focus:
             search_query = f"{search_query} {cleaned_focus}"

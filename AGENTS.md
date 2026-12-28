@@ -31,9 +31,17 @@ The assistant needs a desktop interface, not only a terminal.
   should be easy to show.
 - **Feels like the Claude Code extension in VS Code.** A small chat panel with
   tasteful animation and text effects: not complicated, not bare.
-- **No overlay for now.** Showing information on top of the game is set aside
-  as scope creep. Do not design for it or let it influence technical choices
-  until the user brings it back.
+- **Smart Overlay (zero-injection, anti-cheat safe):** decoupled Tauri v2
+  transparent click-through overlay window (`WS_EX_LAYERED | WS_EX_TRANSPARENT |
+  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) aligned to Borderless Windowed / Windowed
+  game bounds via `DWMWA_EXTENDED_FRAME_BOUNDS`. Never inject DLLs, hook DirectX,
+  or read game memory. Features a Discord-style persistent semi-transparent
+  presence badge while watching, lighting up on PTT (`recording`) and switching
+  immediately to `thinking` + live tool status on release; answer cards linger
+  for 15 seconds auto-fade (temporary placeholder UX to refine later) and
+  dismiss instantly on Cancel hotkey (`overlay_dismiss` SSE). Smart visual
+  components (Phase B+) are shared between the Overlay and the main window's
+  `ChatFeed`.
 
 ## The nature of this project
 
@@ -870,5 +878,23 @@ LLM personality/tone setting across both idle Agent and active Watch Loop, and
 zero-disconnect live `WatchSession.replace_model_engine()` hot-reload; **298
 backend tests + 33 frontend Vitest tests + 16 Rust tests** passing) are
 complete (2026-12-25).
-Future candidate items (`Task 021+`) are tracked in `tasks/roadmap.md`. Record
+**Task 021 (Steps 21a–21f, merged 2026-12-27)** (Smart Overlay & Outer Agent
+upgrades): secondary zero-injection click-through Tauri v2 `"overlay"` window
+(`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`,
+120 ms `DWMWA_EXTENDED_FRAME_BOUNDS` tracker in `src/overlay.rs`,
+`Alt+Shift+O` local pin/drag unlock, stationary HUD with 15s auto-fade
+placeholder, `"overlay_dismiss"` and `"overlay_scene"` bringing SSE events to
+`17`); `11` shared dual-surface components under `frontend/src/components/smart/`
+(`8` card types + `4` distortion-free `[0..1000]` screen-space layers: `zones`,
+non-scaling SVG `paths`, `annotations`, `textOverlays`); `backend/app/overlay/`
+(`schemas.py`, `vision.py`, 3-tier `IconAssetResolver` in `assets.py`, `1920px`
++ `MEDIA_RESOLUTION_HIGH` + 2-stage coarse-to-fine ROI zoom refinement in
+`scene_builder.py`, multi-turn overlay coordinate memory in internal
+`_conversation_turns`); `backend/app/agent/router.py` (`gemini-decision-2`
+outer-agent entrance router `Helium ↔ Neon` + `needs_fine_grounding`,
+`agent_auto_routing` default `True` with Settings toggle);
+`GET/PATCH/POST /api/wiki` + `GameWikiDialog.tsx` & OpenData-enriched Wiki
+prompt; and full `SessionRecorder` outer-agent/overlay telemetry (**316 backend
+tests + 48 frontend Vitest tests + 20 Rust tests** passing).
+Future candidate items (`Task 022+`) are tracked in `tasks/roadmap.md`. Record
 further decisions here as they are made.

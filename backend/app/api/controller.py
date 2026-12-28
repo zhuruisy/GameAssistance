@@ -33,12 +33,15 @@ from app.agent import (
     AgentRunRequest,
     ToolActivityEvent,
     create_agent_backend,
+    route_outer_agent_request,
 )
 from app.api.schemas import (
     DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE,
     ApiKeyProvider,
     ChatMode,
     ChatRequest,
+    GameWikiBuildRequest,
+    GameWikiUpdateRequest,
     ProviderModelsRequest,
     SessionAskRequest,
     SessionStartRequest,
@@ -80,7 +83,9 @@ from app.events import (
     OutboundSSEEvent,
     build_controller_snapshot_payload,
     build_outbound_event_from_session_event,
+    build_outbound_overlay_scene_event,
     build_outbound_tool_activity_event,
+    build_overlay_scene_payload,
     build_tts_status_payload,
     build_voice_status_payload,
     format_sse_event,
@@ -111,6 +116,8 @@ from app.settings_store import (
 )
 from app.state import (
     DEFAULT_GAME_SLUG,
+    atomic_write_text,
+    infer_default_pacing,
     load_game_profile,
     resolve_pacing_mode,
     slugify_game_name,
@@ -145,6 +152,9 @@ DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
 DEFAULT_SUBSCRIBER_QUEUE_MAXSIZE = 256
 DEFAULT_CHAT_HISTORY_MAX_ITEMS = 100
 DEFAULT_CONVERSATION_TURNS_MAX = 16
+DEFAULT_LIVE_CAPTURE_FRAME_MAX_SIDE = 1920
+DEFAULT_AGENT_VISION_MAX_SIDE = 1920
+DEFAULT_AGENT_VISION_JPEG_QUALITY = 85
 _TTS_TASK_SHUTDOWN_TIMEOUT_SECONDS = 2.0
 _API_KEY_PROBE_TIMEOUT_SECONDS = 10.0
 
@@ -390,6 +400,7 @@ class _SessionRun:
     models_summary: dict[str, Any]
     dry_run: bool
     settings: Settings
+    target_hwnd: int | None = None
     speech_consumer: Any | None = None
     tts_enabled: bool = False
     tts_status_reason: str = "idle"
@@ -439,6 +450,19 @@ def _upsert_tool_activity_history(
     activities.append(activity_record)
 
 
+def _upsert_overlay_scene_history(
+    chat_history: deque[dict[str, Any]],
+    *,
+    reply_id: int,
+    scene_payload: dict[str, Any],
+) -> None:
+    """Attach or replace the structured ``overlay_scene`` payload on an assistant item."""
+    entry = _find_reply_history_item(chat_history, reply_id)
+    if entry is None:
+        return
+    entry["overlay_scene"] = dict(scene_payload)
+
+
 def _record_chat_history_event(
     chat_history: deque[dict[str, Any]],
     event: SessionEvent,
@@ -483,6 +507,7 @@ def _record_chat_history_event(
                 "scene_to_first_text_seconds": None,
                 "llm_total_seconds": None,
                 "tool_activities": [],
+                "overlay_scene": None,
                 "timestamp_epoch": timestamp_epoch,
                 "timestamp_iso": timestamp_iso,
             }
@@ -526,6 +551,8 @@ def _clone_chat_history(
             copied["tool_activities"] = [
                 dict(activity) for activity in copied["tool_activities"]
             ]
+        if isinstance(copied.get("overlay_scene"), dict):
+            copied["overlay_scene"] = dict(copied["overlay_scene"])
         cloned.append(copied)
     return tuple(cloned)
 
@@ -611,8 +638,14 @@ class _ControllerAgentRuntimePort:
             return None
         return encode_jpeg(
             frame.image_bgr,
-            max_side=run.session.config.jpeg_max_side,
-            quality=run.session.config.jpeg_quality,
+            max_side=max(
+                run.session.config.jpeg_max_side,
+                DEFAULT_AGENT_VISION_MAX_SIDE,
+            ),
+            quality=max(
+                run.session.config.jpeg_quality,
+                DEFAULT_AGENT_VISION_JPEG_QUALITY,
+            ),
         )
 
     def get_live_frame_bgr(self) -> Any | None:
@@ -690,6 +723,12 @@ class _ControllerAgentRuntimePort:
             "has_custom_wiki": updated_profile.has_custom_wiki,
             "hud_regions_count": len(updated_profile.hud_regions),
         }
+
+    async def present_overlay_scene(
+        self,
+        scene_input: Any,
+    ) -> dict[str, Any]:
+        return await self._controller._present_overlay_scene_from_agent(scene_input)
 
 
 class SessionController:
@@ -796,8 +835,13 @@ class SessionController:
         self._runtime_port = _ControllerAgentRuntimePort(self)
         self._active_agent_task: asyncio.Task[tuple[ReplyResult | None, list[dict[str, Any]]]] | None = None
         self._active_agent_reply_id: int | None = None
+        self._active_agent_question_id: int | None = None
+        self._active_agent_needs_fine_grounding = False
+        self._active_agent_route_decision: Any | None = None
         self._cancelled_agent_reply_ids: set[int] = set()
         self._guarded_external_sessions: set[WatchSession] = set()
+        self._cached_idle_decision_engine: Engine | None = None
+        self._cached_idle_decision_cache_key: tuple[str, str] | None = None
 
         # On-demand idle TTS consumer (used for IDLE outer-agent chat replies).
         self._idle_speech_consumer: Any | None = None
@@ -1162,6 +1206,7 @@ class SessionController:
             session_id=run.session_id,
             session_snapshot=session_snapshot,
             target_label=run.target_label,
+            target_hwnd=run.target_hwnd,
             engine_name=run.engine_name,
             agent_backend="langchain",
             models=run.models_summary,
@@ -1555,6 +1600,7 @@ class SessionController:
             capture_config = CaptureConfig(
                 window_name=request_body.window_name,
                 window_hwnd=request_body.window_hwnd,
+                frame_max_side=DEFAULT_LIVE_CAPTURE_FRAME_MAX_SIDE,
             )
 
             raw_game_name = (
@@ -1662,6 +1708,7 @@ class SessionController:
                     session_id=self._next_session_id,
                     session=session,
                     target_label=target_label,
+                    target_hwnd=request_body.window_hwnd,
                     engine_name=settings.engine,
                     models_summary=models_summary,
                     dry_run=request_body.dry_run,
@@ -1879,6 +1926,10 @@ class SessionController:
         reply_cancelled, tts_interrupted = await self._cancel_active_reply_and_tts(
             reason="user_cancel"
         )
+        self._broadcast_event(
+            "overlay_dismiss",
+            {"reason": "hotkey_cancel" if from_hotkey else "user_cancel"},
+        )
         if from_hotkey:
             self._play_voice_cue("hotkey_ack")
         return {
@@ -1932,6 +1983,29 @@ class SessionController:
         # Yield once so _pump_session_events drains final reply events into
         # controller chat_history and SSE subscriber queues before returning.
         await asyncio.sleep(0)
+
+        if not outcome.cancelled and outcome.result is not None and outcome.result.text.strip():
+            with contextlib.suppress(Exception):
+                from app.overlay import (
+                    IconAssetResolver,
+                    build_deterministic_overlay_scene_for_direct_ask,
+                )
+
+                resolver = IconAssetResolver(
+                    games_directory=self._resolved_games_directory()
+                )
+                direct_scene = await build_deterministic_overlay_scene_for_direct_ask(
+                    reply_id=outcome.reply_id,
+                    question_id=outcome.question_id,
+                    game_slug=run.session.profile.game_slug,
+                    question_text=question_text,
+                    reply_text=outcome.result.text,
+                    resolver=resolver,
+                    language=run.settings.app_language,
+                    allow_network=False,
+                )
+                if direct_scene is not None:
+                    self.emit_overlay_scene(direct_scene)
 
         return {
             "question_id": outcome.question_id,
@@ -2057,8 +2131,14 @@ class SessionController:
             jpeg_bytes = await asyncio.to_thread(
                 encode_jpeg,
                 frame.image_bgr,
-                max_side=run.session.config.jpeg_max_side,
-                quality=run.session.config.jpeg_quality,
+                max_side=max(
+                    run.session.config.jpeg_max_side,
+                    DEFAULT_AGENT_VISION_MAX_SIDE,
+                ),
+                quality=max(
+                    run.session.config.jpeg_quality,
+                    DEFAULT_AGENT_VISION_JPEG_QUALITY,
+                ),
             )
         except (RuntimeError, ValueError):
             return (), None
@@ -2071,6 +2151,13 @@ class SessionController:
         settings: Settings | None = None,
     ) -> OutboundSSEEvent:
         """Broadcast one controller-originated ``SessionEvent`` and update ``chat_history``."""
+        run = self._active_run
+        if run is not None and run.session_recorder is not None:
+            with contextlib.suppress(Exception):
+                run.session_recorder.record_event(
+                    event,
+                    match_state_snapshot=run.session.match_state.to_dict(),
+                )
         outbound = build_outbound_event_from_session_event(
             event,
             event_id=self._allocate_event_id(),
@@ -2086,6 +2173,273 @@ class SessionController:
                 )
         _record_chat_history_event(self._chat_history, event, outbound)
         return self._broadcast_outbound(outbound)
+
+    def _format_overlay_spatial_memory_footnote(
+        self,
+        reply_id: int,
+    ) -> str:
+        """Build a compact internal coordinate summary for multi-turn overlay corrections.
+
+        Because ``windows-capture`` captures only the game window and not our
+        external transparent Overlay window, recording emitted coordinates in
+        internal ``Turn`` history lets follow-up corrections ("标错了，往右一格")
+        avoid repeating the wrong tile without polluting visible chat text or TTS.
+        """
+        history_entry = _find_reply_history_item(self._chat_history, reply_id)
+        if history_entry is None:
+            return ""
+        scene_payload = history_entry.get("overlay_scene")
+        if not isinstance(scene_payload, dict):
+            return ""
+
+        parts: list[str] = []
+        raw_annotations = scene_payload.get("annotations")
+        if isinstance(raw_annotations, list):
+            for annotation in raw_annotations[:6]:
+                if not isinstance(annotation, dict):
+                    continue
+                label = str(annotation.get("label") or "").strip()
+                box_2d = annotation.get("box_2d")
+                if label and isinstance(box_2d, (list, tuple)) and len(box_2d) == 4:
+                    parts.append(f"{label}@{list(box_2d)}")
+        raw_paths = scene_payload.get("paths")
+        if isinstance(raw_paths, list):
+            for path_entry in raw_paths[:4]:
+                if not isinstance(path_entry, dict):
+                    continue
+                label = str(path_entry.get("label") or "route").strip()
+                points = path_entry.get("points")
+                if isinstance(points, list) and len(points) >= 2:
+                    parts.append(f"path:{label}({len(points)}pts)")
+        raw_text_overlays = scene_payload.get("text_overlays")
+        if isinstance(raw_text_overlays, list):
+            for text_entry in raw_text_overlays[:4]:
+                if not isinstance(text_entry, dict):
+                    continue
+                box_2d = text_entry.get("box_2d")
+                if isinstance(box_2d, (list, tuple)) and len(box_2d) == 4:
+                    parts.append(f"text@{list(box_2d)}")
+        raw_zones = scene_payload.get("zones")
+        if isinstance(raw_zones, list):
+            for zone_entry in raw_zones[:4]:
+                if not isinstance(zone_entry, dict):
+                    continue
+                label = str(zone_entry.get("label") or "zone").strip()
+                box_2d = zone_entry.get("box_2d")
+                if isinstance(box_2d, (list, tuple)) and len(box_2d) == 4:
+                    parts.append(f"zone:{label}@{list(box_2d)}")
+
+        if not parts:
+            return ""
+        return f"\n[上次 Overlay 标注坐标: {', '.join(parts)}]"
+
+    async def _close_cached_idle_decision_engine(self) -> None:
+        engine = self._cached_idle_decision_engine
+        self._cached_idle_decision_engine = None
+        self._cached_idle_decision_cache_key = None
+        if engine is not None:
+            with contextlib.suppress(Exception):
+                await engine.aclose()
+
+    async def _resolve_agent_decision_callable(
+        self,
+        settings: Settings,
+    ) -> Callable[..., Awaitable[Any]] | None:
+        """Return a ``decide`` callable for the outer-agent entrance router if available."""
+        run = self._active_run
+        if run is not None and self.is_active:
+            decide_method = getattr(run.session.model_engine, "decide", None)
+            if callable(decide_method):
+                return decide_method
+            return None
+
+        # Keep offline unit tests injecting fake engine_factory lambdas network-free.
+        if self._engine_factory is not create_engine:
+            return None
+
+        from app.engines.routing import has_configured_api_key, resolve_effective_model_routes
+
+        routes = resolve_effective_model_routes(settings)
+        if routes.decision.disabled or routes.decision.provider is None:
+            return None
+        if not has_configured_api_key(settings, routes.decision.provider):
+            return None
+
+        cache_key = (
+            routes.decision.spec,
+            settings.gemini_api_key.get_secret_value()
+            if settings.gemini_api_key is not None and routes.decision.provider == "gemini"
+            else settings.openrouter_api_key.get_secret_value()
+            if settings.openrouter_api_key is not None and routes.decision.provider == "openrouter"
+            else "",
+        )
+        if (
+            self._cached_idle_decision_engine is not None
+            and self._cached_idle_decision_cache_key == cache_key
+        ):
+            decide_method = getattr(self._cached_idle_decision_engine, "decide", None)
+            return decide_method if callable(decide_method) else None
+
+        await self._close_cached_idle_decision_engine()
+        try:
+            idle_engine = self._engine_factory(settings)
+        except Exception:
+            return None
+        self._cached_idle_decision_engine = idle_engine
+        self._cached_idle_decision_cache_key = cache_key
+        decide_method = getattr(idle_engine, "decide", None)
+        return decide_method if callable(decide_method) else None
+
+    def emit_overlay_scene(
+        self,
+        scene: Any,
+    ) -> OutboundSSEEvent | None:
+        """Validate, store in history, and broadcast one ``overlay_scene`` SSE event."""
+        scene_payload = build_overlay_scene_payload(scene)
+        reply_id = int(scene_payload["reply_id"])
+        if reply_id in self._cancelled_agent_reply_ids:
+            return None
+        history_entry = _find_reply_history_item(self._chat_history, reply_id)
+        if history_entry is not None and history_entry.get("status") == "cancelled":
+            return None
+        _upsert_overlay_scene_history(
+            self._chat_history,
+            reply_id=reply_id,
+            scene_payload=scene_payload,
+        )
+        run = self._active_run
+        if run is not None and run.session_recorder is not None:
+            with contextlib.suppress(Exception):
+                run.session_recorder.record_overlay_scene(reply_id, scene_payload)
+        outbound = build_outbound_overlay_scene_event(
+            event_id=self._allocate_event_id(),
+            scene=scene_payload,
+        )
+        return self._broadcast_outbound(outbound)
+
+    async def _present_overlay_scene_from_agent(
+        self,
+        scene_input: Any,
+    ) -> dict[str, Any]:
+        """Hydrate icons / optional auto-located boxes and broadcast an ``overlay_scene``."""
+        from app.overlay import (
+            IconAssetResolver,
+            OverlayScenePayload,
+            extract_grounded_boxes_with_engine,
+            refine_small_annotations_with_zoom,
+        )
+
+        reply_id = self._active_agent_reply_id
+        if reply_id is None:
+            return {
+                "ok": False,
+                "reason": "no_active_reply",
+            }
+
+        question_id = self._active_agent_question_id
+        raw_input = dict(scene_input) if isinstance(scene_input, dict) else {}
+        card_payload = raw_input.get("card")
+        annotations_list = list(raw_input.get("annotations") or [])
+        paths_list = list(raw_input.get("paths") or [])
+        text_overlays_list = list(raw_input.get("text_overlays") or [])
+        zones_list = list(raw_input.get("zones") or [])
+        auto_locate_targets = list(raw_input.get("auto_locate_targets") or [])
+        spoken_summary = raw_input.get("spoken_summary")
+
+        run = self._active_run
+        live_frame_bgr: Any | None = None
+        game_slug: str | None = None
+        settings = self._load_settings_safely()
+        if run is not None and self.is_active:
+            game_slug = run.session.profile.game_slug
+            try:
+                frame = run.session.capture_source.latest_frame()
+                live_frame_bgr = frame.image_bgr if frame is not None else None
+            except CaptureError:
+                live_frame_bgr = None
+
+        grounding_tier: Literal["medium", "strong"] = (
+            "strong" if self._active_agent_needs_fine_grounding else "medium"
+        )
+        app_language: AppLanguage = (
+            settings.app_language if settings is not None else "zh-CN"
+        )
+        if auto_locate_targets and live_frame_bgr is not None and run is not None:
+            located = await extract_grounded_boxes_with_engine(
+                live_frame_bgr,
+                auto_locate_targets,
+                model_engine=run.session.model_engine,
+                language=app_language,
+                grounding_tier=grounding_tier,
+                enable_zoom_refinement=True,
+            )
+            annotations_list.extend(
+                item.to_dict() if hasattr(item, "to_dict") else item.model_dump()
+                for item in located
+            )
+            annotations_list = annotations_list[:6]
+        elif (
+            self._active_agent_needs_fine_grounding
+            and annotations_list
+            and live_frame_bgr is not None
+            and run is not None
+        ):
+            annotations_list = await refine_small_annotations_with_zoom(
+                live_frame_bgr,
+                annotations_list,
+                model_engine=run.session.model_engine,
+                language=app_language,
+                grounding_tier="strong",
+            )
+
+        has_any_spatial = bool(
+            annotations_list or paths_list or text_overlays_list or zones_list
+        )
+        if card_payload is None and not has_any_spatial:
+            return {
+                "ok": False,
+                "reason": "empty_visual_scene",
+                "message": "Provide card content or at least one spatial layer (annotations, paths, text_overlays, or zones).",
+            }
+
+        scene = OverlayScenePayload.model_validate(
+            {
+                "reply_id": reply_id,
+                "question_id": question_id,
+                "game_slug": game_slug,
+                "spoken_summary": spoken_summary,
+                "card": card_payload,
+                "annotations": annotations_list,
+                "paths": paths_list,
+                "text_overlays": text_overlays_list,
+                "zones": zones_list,
+            }
+        )
+        resolver = IconAssetResolver(games_directory=self._resolved_games_directory())
+        hydrated = await resolver.hydrate_overlay_scene(
+            scene,
+            live_frame_bgr=live_frame_bgr,
+            game_slug=game_slug,
+            allow_network=False,
+        )
+        outbound = self.emit_overlay_scene(hydrated)
+        return {
+            "ok": outbound is not None,
+            "reply_id": reply_id,
+            "card_type": hydrated.card.card_type if hydrated.card is not None else None,
+            "annotations_count": len(hydrated.annotations),
+            "paths_count": len(hydrated.paths),
+            "text_overlays_count": len(hydrated.text_overlays),
+            "zones_count": len(hydrated.zones),
+            "resolved_annotations": [
+                {
+                    "annotation_id": item.annotation_id,
+                    "label": item.label,
+                    "box_2d": list(item.box_2d),
+                }
+                for item in hydrated.annotations
+            ],
+        }
 
     async def _emit_agent_tts_event(
         self,
@@ -2208,9 +2562,40 @@ class SessionController:
                     ocr_callable=self._ocr_callable,
                     reply_language=settings.app_language,
                 )
+                active_game_slug = (
+                    current_run.session.profile.game_slug
+                    if current_run is not None and self.is_active
+                    else (
+                        slugify_game_name(request_body.game_name)
+                        if request_body.game_name
+                        else None
+                    )
+                )
+                decision_callable = await self._resolve_agent_decision_callable(
+                    settings
+                )
+                route_decision = await route_outer_agent_request(
+                    user_text=request_body.text,
+                    settings=settings,
+                    decision_callable=decision_callable,
+                    active_game_slug=active_game_slug,
+                    watch_active=bool(current_run is not None and self.is_active),
+                    recent_history=history_snapshot,
+                )
+                route_decision_payload = route_decision.to_dict()
+                self._active_agent_needs_fine_grounding = (
+                    route_decision.needs_fine_grounding
+                )
+                self._active_agent_route_decision = route_decision_payload
+                if current_run is not None and current_run.session_recorder is not None:
+                    with contextlib.suppress(Exception):
+                        current_run.session_recorder.record_agent_route(
+                            reply_id, route_decision_payload
+                        )
                 agent_backend = self._agent_backend_factory(
                     settings,
                     tools=tools,
+                    model_override=route_decision.resolved_model_spec,
                 )
 
                 now_epoch = time.time()
@@ -2281,6 +2666,15 @@ class SessionController:
                                     reply_id=reply_id,
                                     activity_payload=outbound_tool.payload,
                                 )
+                                active_recorder_run = self._active_run
+                                if (
+                                    active_recorder_run is not None
+                                    and active_recorder_run.session_recorder is not None
+                                ):
+                                    with contextlib.suppress(Exception):
+                                        active_recorder_run.session_recorder.record_tool_activity(
+                                            reply_id, outbound_tool.payload
+                                        )
                                 recorded_activities.append(dict(outbound_tool.payload))
                                 self._broadcast_outbound(outbound_tool)
                             elif isinstance(agent_event, TextDelta):
@@ -2385,17 +2779,23 @@ class SessionController:
 
                     cleaned_text = completed_result.text.strip()
                     if cleaned_text:
+                        spatial_memory_footnote = (
+                            self._format_overlay_spatial_memory_footnote(reply_id)
+                        )
+                        assistant_history_text = (
+                            f"{cleaned_text}{spatial_memory_footnote}"
+                        )
                         self._conversation_turns.append(
                             Turn(role="user", text=request_body.text)
                         )
                         self._conversation_turns.append(
-                            Turn(role="assistant", text=cleaned_text)
+                            Turn(role="assistant", text=assistant_history_text)
                         )
                         active_after = self._active_run
                         if active_after is not None and self.is_active:
                             active_after.session.append_external_turn_pair(
                                 request_body.text,
-                                cleaned_text,
+                                assistant_history_text,
                             )
 
                     return completed_result, recorded_activities
@@ -2406,6 +2806,7 @@ class SessionController:
                 )
                 self._active_agent_task = agent_task
                 self._active_agent_reply_id = reply_id
+                self._active_agent_question_id = question_id
 
                 was_cancelled = False
                 final_result: ReplyResult | None = None
@@ -2425,6 +2826,10 @@ class SessionController:
                         self._active_agent_task = None
                     if self._active_agent_reply_id == reply_id:
                         self._active_agent_reply_id = None
+                    if self._active_agent_question_id == question_id:
+                        self._active_agent_question_id = None
+                    self._active_agent_needs_fine_grounding = False
+                    self._active_agent_route_decision = None
                     self._cancelled_agent_reply_ids.discard(reply_id)
 
                 # Yield twice so queued TTS events drain through forwarder tasks before returning.
@@ -2440,6 +2845,7 @@ class SessionController:
                     "cancelled": was_cancelled,
                     "text": final_result.text if final_result is not None else "",
                     "model": final_result.model if final_result is not None else None,
+                    "agent_route": route_decision_payload,
                     "tool_activities": recorded_activities,
                 }
             finally:
@@ -3596,6 +4002,197 @@ class SessionController:
             "detail": safe_detail,
         }
 
+    def get_game_wiki(self, game_name: str | None = None) -> dict[str, Any]:
+        """List local game profiles and return the selected game's ``wiki.md`` contents."""
+        import json
+        from datetime import datetime
+
+        games_directory = self._resolved_games_directory()
+        settings = self._load_settings_safely()
+        default_language: AppLanguage = (
+            settings.app_language if settings is not None else "en"
+        )
+
+        available_games: list[dict[str, Any]] = []
+        if games_directory.is_dir():
+            for entry in sorted(games_directory.iterdir(), key=lambda item: item.name):
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                profile = load_game_profile(
+                    entry.name,
+                    games_directory=games_directory,
+                    default_language=default_language,
+                )
+                profile_json_path = entry / "profile.json"
+                display_name = entry.name
+                if profile_json_path.is_file():
+                    with contextlib.suppress(OSError, json.JSONDecodeError, UnicodeDecodeError):
+                        parsed_profile = json.loads(
+                            profile_json_path.read_text(encoding="utf-8")
+                        )
+                        if isinstance(parsed_profile, dict) and isinstance(
+                            parsed_profile.get("game_name"), str
+                        ):
+                            raw_name = parsed_profile["game_name"].strip()
+                            if raw_name:
+                                display_name = raw_name
+                wiki_path = entry / "wiki.md"
+                updated_at_iso: str | None = None
+                if wiki_path.is_file():
+                    with contextlib.suppress(OSError):
+                        updated_at_iso = (
+                            datetime.fromtimestamp(wiki_path.stat().st_mtime)
+                            .astimezone()
+                            .isoformat(timespec="seconds")
+                        )
+                available_games.append(
+                    {
+                        "game_slug": profile.game_slug,
+                        "game_name": display_name,
+                        "pacing": profile.pacing.value if profile.pacing is not None else None,
+                        "has_custom_wiki": profile.has_custom_wiki,
+                        "hud_regions_count": len(profile.hud_regions),
+                        "updated_at_iso": updated_at_iso,
+                    }
+                )
+
+        selected_slug: str
+        if game_name and game_name.strip():
+            selected_slug = slugify_game_name(game_name)
+        elif self._active_run is not None and self.is_active:
+            selected_slug = self._active_run.session.profile.game_slug
+        else:
+            first_custom = next(
+                (item["game_slug"] for item in available_games if item["has_custom_wiki"]),
+                None,
+            )
+            if first_custom is not None:
+                selected_slug = str(first_custom)
+            elif any(item["game_slug"] == "dota-2" for item in available_games):
+                selected_slug = "dota-2"
+            elif available_games:
+                selected_slug = str(available_games[0]["game_slug"])
+            else:
+                selected_slug = DEFAULT_GAME_SLUG
+
+        selected_profile = load_game_profile(
+            selected_slug,
+            games_directory=games_directory,
+            default_language=default_language,
+        )
+        matching_summary = next(
+            (item for item in available_games if item["game_slug"] == selected_profile.game_slug),
+            None,
+        )
+        selected_game_name = (
+            str(matching_summary["game_name"])
+            if matching_summary is not None
+            else (game_name.strip() if game_name and game_name.strip() else selected_profile.game_slug)
+        )
+        updated_at_iso = (
+            matching_summary["updated_at_iso"] if matching_summary is not None else None
+        )
+        return {
+            "game_slug": selected_profile.game_slug,
+            "game_name": selected_game_name,
+            "pacing": (
+                selected_profile.pacing.value
+                if selected_profile.pacing is not None
+                else infer_default_pacing(selected_profile.game_slug).value
+            ),
+            "has_custom_wiki": selected_profile.has_custom_wiki,
+            "hud_regions_count": len(selected_profile.hud_regions),
+            "updated_at_iso": updated_at_iso,
+            "wiki_markdown": selected_profile.wiki_markdown or "",
+            "state_template_markdown": selected_profile.state_template_markdown,
+            "available_games": available_games,
+        }
+
+    async def update_game_wiki(
+        self,
+        request_body: GameWikiUpdateRequest,
+    ) -> dict[str, Any]:
+        """Atomically persist edited ``wiki.md`` / template / pacing and hot-reload."""
+        import json
+
+        games_directory = self._resolved_games_directory()
+        game_slug = slugify_game_name(request_body.game_name)
+        target_directory = games_directory / game_slug
+        wiki_path = target_directory / "wiki.md"
+        atomic_write_text(wiki_path, request_body.wiki_markdown.rstrip() + "\n")
+
+        if request_body.state_template_markdown is not None:
+            template_path = target_directory / "state_template.md"
+            atomic_write_text(
+                template_path,
+                request_body.state_template_markdown.rstrip() + "\n",
+            )
+
+        if request_body.pacing is not None and request_body.pacing != "auto":
+            profile_path = target_directory / "profile.json"
+            profile_payload: dict[str, Any] = {}
+            if profile_path.is_file():
+                with contextlib.suppress(OSError, json.JSONDecodeError, UnicodeDecodeError):
+                    parsed = json.loads(profile_path.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        profile_payload = parsed
+            profile_payload["schema_version"] = 1
+            profile_payload["game_name"] = request_body.game_name.strip()
+            profile_payload["pacing"] = request_body.pacing
+            atomic_write_text(
+                profile_path,
+                json.dumps(profile_payload, ensure_ascii=False, indent=2) + "\n",
+            )
+
+        self._runtime_port.reload_active_profile(game_slug=game_slug)
+        return self.get_game_wiki(game_slug)
+
+    async def build_game_wiki(
+        self,
+        request_body: GameWikiBuildRequest,
+    ) -> dict[str, Any]:
+        """Run grounded web search + Wiki generation and hot-reload active session."""
+        from app.agent.wiki import GroundedWebSearcher, build_game_wiki_files
+
+        settings = self._settings_loader()
+        searcher = (
+            self._web_searcher_factory(settings)
+            if self._web_searcher_factory is not None
+            else GroundedWebSearcher(settings)
+        )
+        temporary_engine: Engine | None = None
+        try:
+            active_engine = self._runtime_port.model_engine
+            if active_engine is not None:
+                model_engine = active_engine
+            else:
+                temporary_engine = self._engine_factory(settings)
+                model_engine = temporary_engine
+            build_result = await build_game_wiki_files(
+                game_name=request_body.game_name,
+                focus_topic=request_body.focus_topic,
+                searcher=searcher,
+                model_engine=model_engine,
+                games_directory=self._resolved_games_directory(),
+                language=settings.app_language,
+            )
+        except EngineError as error:
+            raise EngineError(self._redact_all_secrets(str(error), settings)) from None
+        finally:
+            if temporary_engine is not None:
+                with contextlib.suppress(Exception):
+                    await temporary_engine.aclose()
+            if hasattr(searcher, "aclose"):
+                with contextlib.suppress(Exception):
+                    await searcher.aclose()
+
+        self._runtime_port.reload_active_profile(game_slug=build_result["game_slug"])
+        view_payload = self.get_game_wiki(build_result["game_slug"])
+        return {
+            **view_payload,
+            "build_summary": build_result,
+        }
+
     async def subscribe_sse(
         self,
         *,
@@ -3654,6 +4251,7 @@ class SessionController:
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self._voice_recorder.close)
         await self._close_cached_stt_provider()
+        await self._close_cached_idle_decision_engine()
         await self._cancel_active_preview()
         await self._cancel_active_agent_turn()
         await self.stop(reason="server_shutdown")

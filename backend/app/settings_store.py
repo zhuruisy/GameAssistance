@@ -92,6 +92,7 @@ MODEL_FIELD_NAMES: tuple[str, ...] = (
     "openai_medium_model",
     "openai_strong_model",
     "agent_model",
+    "agent_auto_routing",
 )
 
 GENERAL_FIELD_NAMES: tuple[str, ...] = (
@@ -99,6 +100,9 @@ GENERAL_FIELD_NAMES: tuple[str, ...] = (
     "default_pacing",
     "default_video_mode",
     "enable_session_log_default",
+    "overlay_enabled",
+    "overlay_opacity",
+    "overlay_auto_fade_seconds",
 )
 
 SHORTCUT_VOICE_FIELD_NAMES: tuple[str, ...] = (
@@ -106,6 +110,7 @@ SHORTCUT_VOICE_FIELD_NAMES: tuple[str, ...] = (
     "shortcut_cancel",
     "shortcut_mute",
     "shortcut_pause",
+    "shortcut_overlay_toggle",
     "voice_trigger_mode",
     "voice_in_game_mode",
     "voice_input_device",
@@ -140,6 +145,7 @@ NULLABLE_STRING_FIELDS: frozenset[str] = frozenset(
         "shortcut_cancel",
         "shortcut_mute",
         "shortcut_pause",
+        "shortcut_overlay_toggle",
         "voice_input_device",
         "voice_stt_model",
     )
@@ -297,6 +303,7 @@ CURATED_SETTINGS_PRESETS: dict[str, Any] = {
         "shortcut_cancel": "Alt+Shift+X",
         "shortcut_mute": "Alt+Shift+M",
         "shortcut_pause": "Alt+Shift+P",
+        "shortcut_overlay_toggle": "Alt+Shift+O",
     },
 }
 

@@ -15,6 +15,8 @@ from fastapi.responses import StreamingResponse
 from app.api.controller import SessionConflictError, SessionController
 from app.api.schemas import (
     ChatRequest,
+    GameWikiBuildRequest,
+    GameWikiUpdateRequest,
     HotkeyActionRequest,
     MuteRequest,
     ProviderModelsRequest,
@@ -391,6 +393,50 @@ async def preview_tts(
         raise HTTPException(
             status_code=status_code,
             detail=detail,
+        ) from None
+
+
+@router.get("/wiki")
+async def get_game_wiki(
+    game_name: str | None = None,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Return local game profiles and the selected game's ``wiki.md`` contents."""
+    return controller.get_game_wiki(game_name)
+
+
+@router.patch("/wiki")
+async def update_game_wiki(
+    request_body: GameWikiUpdateRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Atomically save edited ``wiki.md`` / template / pacing and hot-reload active session."""
+    try:
+        return await controller.update_game_wiki(request_body)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+
+
+@router.post("/wiki/build")
+async def build_game_wiki(
+    request_body: GameWikiBuildRequest,
+    controller: SessionController = Depends(get_session_controller),
+) -> dict[str, Any]:
+    """Run grounded search + structured Wiki generation for a game and hot-reload."""
+    try:
+        return await controller.build_game_wiki(request_body)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None
+    except (EngineError, TimeoutError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(error),
         ) from None
 
 

@@ -13,6 +13,7 @@ import type {
   EngineTier,
   MatchStatePayload,
   ModelRoute,
+  OverlaySceneEventPayload,
   PacingMode,
   ReplyOrigin,
   ReplyTokensPayload,
@@ -57,8 +58,10 @@ export interface AssistantChatMessageItem {
   llmTotalSeconds: number | null;
   tokens: ReplyTokensPayload | null;
   toolActivities: ToolActivityItem[];
+  overlayScene: OverlaySceneEventPayload | null;
   timestampEpoch: number;
   timestampIso: string | null;
+  completedAtEpoch?: number | null;
 }
 
 export type ChatMessageItem = UserChatMessageItem | AssistantChatMessageItem;
@@ -85,6 +88,7 @@ export interface WatchSessionState {
   status: SessionStatus;
   sessionId: number | null;
   targetLabel: string | null;
+  targetHwnd: number | null;
   gameSlug: string | null;
   pacingMode: PacingMode | null;
   engine: string | null;
@@ -106,6 +110,7 @@ export interface WatchSessionState {
   activeReplyId: number | null;
   activityPulse: string;
   activityPulseDescriptor: ActivityPulseDescriptor;
+  lastOverlayDismissEpoch: number | null;
   lastError: SessionErrorNotice | null;
   settingsSnapshot: AppSettingsViewPayload | null;
 }
@@ -191,6 +196,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     status: "idle",
     sessionId: null,
     targetLabel: null,
+    targetHwnd: null,
     gameSlug: null,
     pacingMode: null,
     engine: null,
@@ -211,6 +217,7 @@ export function createInitialWatchSessionState(): WatchSessionState {
     isReplyStreaming: false,
     activeReplyId: null,
     ...makePulse("pulse.connecting"),
+    lastOverlayDismissEpoch: null,
     lastError: null,
     settingsSnapshot: null,
   };
@@ -250,6 +257,7 @@ function mapChatHistoryItem(item: ChatHistoryItem): ChatMessageItem {
     toolActivities: item.tool_activities
       ? item.tool_activities.map((activity) => ({ ...activity }))
       : [],
+    overlayScene: item.overlay_scene ?? null,
     timestampEpoch: item.timestamp_epoch,
     timestampIso: item.timestamp_iso,
   };
@@ -292,6 +300,7 @@ function mapFallbackRecentTurns(
       llmTotalSeconds: null,
       tokens: null,
       toolActivities: [],
+      overlayScene: null,
       timestampEpoch: baseEpoch,
       timestampIso: null,
     };
@@ -513,6 +522,7 @@ function applySnapshotPayload(
     status: payload.status,
     sessionId: payload.session_id,
     targetLabel: payload.target_label,
+    targetHwnd: payload.target_hwnd ?? null,
     gameSlug: payload.game_slug,
     pacingMode: payload.pacing_mode,
     engine: payload.engine,
@@ -536,6 +546,10 @@ function applySnapshotPayload(
       describeSnapshotActivityPulse(payload).key,
       describeSnapshotActivityPulse(payload).params,
     ),
+    lastOverlayDismissEpoch:
+      !payload.active || sessionChanged
+        ? null
+        : state.lastOverlayDismissEpoch,
     lastError: sessionChanged ? null : state.lastError,
   };
 }
@@ -707,6 +721,7 @@ export function watchSessionReducer(
             ? payload.frame_sequence
             : state.lastFrameSequence,
         chatMessages: upsertMessage(state.chatMessages, userMessage),
+        lastOverlayDismissEpoch: null,
         ...makePulse(userAskPulseKey),
       };
     }
@@ -776,6 +791,9 @@ export function watchSessionReducer(
         toolActivities: existingAssistant
           ? existingAssistant.toolActivities
           : [],
+        overlayScene: existingAssistant
+          ? existingAssistant.overlayScene
+          : null,
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
@@ -799,6 +817,7 @@ export function watchSessionReducer(
         chatMessages: upsertMessage(state.chatMessages, assistantMessage),
         isReplyStreaming: true,
         activeReplyId: payload.reply_id,
+        lastOverlayDismissEpoch: null,
         ...makePulse(replyStartKey),
       };
     }
@@ -864,9 +883,13 @@ export function watchSessionReducer(
         toolActivities: existingAssistant
           ? existingAssistant.toolActivities
           : [],
+        overlayScene: existingAssistant
+          ? existingAssistant.overlayScene
+          : null,
         timestampEpoch:
           existing?.timestampEpoch ?? envelope.timestamp_epoch,
         timestampIso: existing?.timestampIso ?? envelope.timestamp_iso,
+        completedAtEpoch: envelope.timestamp_epoch,
       };
       const nextMessages = upsertMessage(state.chatMessages, completedItem);
       const remainingStreamingId = findStreamingReplyId(nextMessages);
@@ -929,6 +952,7 @@ export function watchSessionReducer(
         chatMessages: nextMessages,
         isReplyStreaming: remainingStreamingId !== null,
         activeReplyId: remainingStreamingId,
+        lastOverlayDismissEpoch: envelope.timestamp_epoch,
         ...makePulse("pulse.replyCancelled"),
       };
     }
@@ -1001,6 +1025,10 @@ export function watchSessionReducer(
         ...state,
         lastEventId: nextEventId,
         voice: payload,
+        lastOverlayDismissEpoch:
+          payload.state === "recording"
+            ? null
+            : state.lastOverlayDismissEpoch,
         ...makePulse(nextDescriptor.key, nextDescriptor.params),
       };
     }
@@ -1010,6 +1038,42 @@ export function watchSessionReducer(
         ...state,
         lastEventId: nextEventId,
         settingsSnapshot: envelope.payload,
+      };
+
+    case "overlay_scene": {
+      const payload = envelope.payload;
+      const targetItemId = `r-${payload.reply_id}`;
+      const targetIndex = state.chatMessages.findIndex(
+        (entry) => entry.itemId === targetItemId,
+      );
+      let nextMessages = state.chatMessages;
+      let shouldClearDismiss = false;
+      if (targetIndex !== -1) {
+        const targetItem = state.chatMessages[targetIndex];
+        if (targetItem.kind === "assistant" && targetItem.status !== "cancelled") {
+          nextMessages = state.chatMessages.slice();
+          nextMessages[targetIndex] = {
+            ...targetItem,
+            overlayScene: payload,
+          };
+          shouldClearDismiss = true;
+        }
+      }
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        chatMessages: nextMessages,
+        lastOverlayDismissEpoch: shouldClearDismiss
+          ? null
+          : state.lastOverlayDismissEpoch,
+      };
+    }
+
+    case "overlay_dismiss":
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        lastOverlayDismissEpoch: envelope.timestamp_epoch,
       };
 
     case "session_error": {

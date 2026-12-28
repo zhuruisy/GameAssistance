@@ -208,3 +208,42 @@ body,
   border-radius: var(--slider-thumb-radius);
   background: var(--slider-thumb-color);
 }
+
+html.overlay-window,
+html.overlay-window body,
+html.overlay-window #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes overlay-wave-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.overlay-wave-bar {
+  transform-origin: center;
+  animation: overlay-wave-bar 0.75s ease-in-out infinite;
+}
+
+@keyframes overlay-path-march {
+  from {
+    stroke-dashoffset: 34;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.overlay-flow-path {
+  animation: overlay-path-march 0.9s linear infinite;
+}

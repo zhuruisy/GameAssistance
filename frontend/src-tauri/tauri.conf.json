@@ -23,6 +23,23 @@
         "decorations": true,
         "transparent": false,
         "theme": "Dark"
+      },
+      {
+        "label": "overlay",
+        "title": "GameAssistance Overlay",
+        "url": "index.html?window=overlay",
+        "width": 420,
+        "height": 220,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "focusable": false,
+        "theme": "Dark"
       }
     ],
     "security": {

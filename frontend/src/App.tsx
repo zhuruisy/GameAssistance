@@ -21,6 +21,7 @@ import {
 } from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
+import { GameWikiDialog } from "./components/GameWikiDialog";
 import { MatchStateDrawer } from "./components/MatchStateDrawer";
 import { QuestionComposer } from "./components/QuestionComposer";
 import { SessionHeader } from "./components/SessionHeader";
@@ -48,6 +49,7 @@ import {
   setDesktopShortcutsSuspended,
   setWindowAlwaysOnTop,
   syncDesktopGlobalShortcuts,
+  syncDesktopOverlayTarget,
   type BackendStatusSnapshot,
   type DesktopWindowLayoutMode,
   type ShortcutRegistrationStatusPayload,
@@ -63,6 +65,8 @@ interface AppContentProps {
   appSettings: UseAppSettingsResult;
   isDesktopShell: boolean;
   backendStatus: BackendStatusSnapshot | null;
+  apiBaseUrl?: string;
+  fetchImplementation?: typeof fetch;
 }
 
 function AppContent({
@@ -71,6 +75,8 @@ function AppContent({
   appSettings,
   isDesktopShell,
   backendStatus,
+  apiBaseUrl,
+  fetchImplementation,
 }: AppContentProps) {
   const { language, setLanguage, t } = useI18n();
   const sidebarVolumeId = useId();
@@ -90,6 +96,7 @@ function AppContent({
   >([]);
   const [isCapturingShortcut, setIsCapturingShortcut] = useState(false);
   const [isWindowPickerOpen, setIsWindowPickerOpen] = useState(false);
+  const [isWikiDialogOpen, setIsWikiDialogOpen] = useState(false);
 
   const hasChatMessages = state.chatMessages.length > 0;
   const [isConnectCardOpen, setIsConnectCardOpen] = useState(!hasChatMessages);
@@ -148,6 +155,9 @@ function AppContent({
   const shortcutCancel = appSettings.settings?.values.shortcut_cancel;
   const shortcutMute = appSettings.settings?.values.shortcut_mute;
   const shortcutPause = appSettings.settings?.values.shortcut_pause;
+  const shortcutOverlayToggle =
+    appSettings.settings?.values.shortcut_overlay_toggle;
+  const overlayEnabled = appSettings.settings?.values.overlay_enabled ?? true;
   const voiceTriggerMode =
     appSettings.settings?.values.voice_trigger_mode ?? "hold";
 
@@ -161,6 +171,7 @@ function AppContent({
       shortcut_cancel: shortcutCancel ?? null,
       shortcut_mute: shortcutMute ?? null,
       shortcut_pause: shortcutPause ?? null,
+      shortcut_overlay_toggle: shortcutOverlayToggle ?? null,
       voice_trigger_mode: voiceTriggerMode,
     })
       .then((statuses) => {
@@ -181,7 +192,29 @@ function AppContent({
     shortcutCancel,
     shortcutMute,
     shortcutPause,
+    shortcutOverlayToggle,
     voiceTriggerMode,
+  ]);
+
+  // Keep the click-through desktop overlay aligned with the active game window.
+  useEffect(() => {
+    if (!isDesktopShell) {
+      return;
+    }
+    void syncDesktopOverlayTarget({
+      active: state.active,
+      enabled: overlayEnabled,
+      target_hwnd: state.targetHwnd,
+      target_title: state.targetLabel,
+    }).catch(() => {
+      // Ignore non-fatal IPC sync errors in dev/test environments.
+    });
+  }, [
+    isDesktopShell,
+    state.active,
+    overlayEnabled,
+    state.targetHwnd,
+    state.targetLabel,
   ]);
 
   const handleSuspendGlobalShortcuts = useCallback(
@@ -379,6 +412,7 @@ function AppContent({
           showLayoutModeToggle={isDesktopShell}
           desktopLayoutMode={desktopLayoutMode}
           isSettingsOpen={activeView === "settings"}
+          isWikiOpen={isWikiDialogOpen}
           canClearChat={
             hasChatMessages && state.connectionState === "connected"
           }
@@ -386,6 +420,7 @@ function AppContent({
           onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
           onToggleDesktopLayoutMode={handleToggleDesktopLayoutMode}
           onToggleLanguage={handleToggleLanguage}
+          onOpenWiki={() => setIsWikiDialogOpen(true)}
           onToggleSettings={handleToggleSettings}
           onClearChat={() => void handleClearChat()}
           onToggleMute={() => void handleToggleMute()}
@@ -747,7 +782,7 @@ function AppContent({
                 active={state.active}
                 isReplyStreaming={state.isReplyStreaming}
                 isTtsSpeaking={Boolean(state.tts.stats?.is_speaking)}
-                disableEscapeShortcut={isWindowPickerOpen}
+                disableEscapeShortcut={isWindowPickerOpen || isWikiDialogOpen}
                 voice={state.voice}
                 voiceTriggerMode={voiceTriggerMode}
                 shortcutPttLabel={savedValues?.shortcut_ptt ?? null}
@@ -762,6 +797,14 @@ function AppContent({
             </main>
           </div>
         )}
+
+        <GameWikiDialog
+          open={isWikiDialogOpen}
+          onOpenChange={setIsWikiDialogOpen}
+          activeGameSlug={state.gameSlug}
+          apiBaseUrl={apiBaseUrl}
+          fetchImplementation={fetchImplementation}
+        />
       </div>
     </LazyMotion>
   );
@@ -844,6 +887,8 @@ export function App({ sessionOptions }: AppProps) {
         appSettings={appSettings}
         isDesktopShell={isDesktopShell}
         backendStatus={backendStatus}
+        apiBaseUrl={effectiveApiBaseUrl}
+        fetchImplementation={sessionOptions?.fetchImplementation}
       />
     </I18nProvider>
   );

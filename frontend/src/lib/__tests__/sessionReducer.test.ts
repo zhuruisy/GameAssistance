@@ -923,4 +923,48 @@ describe("watchSessionReducer", () => {
       text: "对面幽鬼出 BKB 了吗？",
     });
   });
+
+  it("tracks target_hwnd from snapshot and updates lastOverlayDismissEpoch on overlay_dismiss", () => {
+    let state = watchSessionReducer(createInitialWatchSessionState(), {
+      type: "apply_snapshot",
+      payload: makeSnapshotPayload({
+        active: true,
+        status: "running",
+        session_id: 9,
+        target_label: "Dota 2",
+        target_hwnd: 98765,
+      }),
+    });
+    expect(state.targetHwnd).toBe(98765);
+    expect(state.lastOverlayDismissEpoch).toBeNull();
+
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 20,
+        event_type: "overlay_dismiss",
+        timestamp_epoch: 1200.5,
+        timestamp_iso: null,
+        payload: { reason: "hotkey_cancel" },
+      },
+    });
+    expect(state.lastOverlayDismissEpoch).toBe(1200.5);
+
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 21,
+        event_type: "user_message",
+        timestamp_epoch: 1201,
+        timestamp_iso: null,
+        payload: {
+          question_id: 1,
+          text: "Buy BKB?",
+          tier: "medium",
+          frame_sequence: 10,
+        },
+      },
+    });
+    expect(state.lastOverlayDismissEpoch).toBeNull();
+  });
 });

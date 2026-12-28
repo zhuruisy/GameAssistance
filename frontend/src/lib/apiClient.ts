@@ -6,6 +6,10 @@ import type {
   ChatResponsePayload,
   ClearChatResponsePayload,
   ControllerSnapshotPayload,
+  GameWikiBuildRequestPayload,
+  GameWikiBuildResponsePayload,
+  GameWikiUpdateRequestPayload,
+  GameWikiViewPayload,
   HealthResponsePayload,
   MuteRequestPayload,
   ProviderCatalogsOverviewPayload,
@@ -461,6 +465,45 @@ export function testVoiceInput(
     "/api/voice/test",
     "POST",
     requestBody ?? {},
+    options,
+  );
+}
+
+export function fetchGameWiki(
+  gameName?: string | null,
+  options?: ApiRequestOptions,
+): Promise<GameWikiViewPayload> {
+  const query = gameName?.trim()
+    ? `?game_name=${encodeURIComponent(gameName.trim())}`
+    : "";
+  return requestJson<GameWikiViewPayload>(
+    `/api/wiki${query}`,
+    "GET",
+    undefined,
+    options,
+  );
+}
+
+export function updateGameWiki(
+  requestBody: GameWikiUpdateRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<GameWikiViewPayload> {
+  return requestJson<GameWikiViewPayload>(
+    "/api/wiki",
+    "PATCH",
+    requestBody,
+    options,
+  );
+}
+
+export function buildGameWiki(
+  requestBody: GameWikiBuildRequestPayload,
+  options?: ApiRequestOptions,
+): Promise<GameWikiBuildResponsePayload> {
+  return requestJson<GameWikiBuildResponsePayload>(
+    "/api/wiki/build",
+    "POST",
+    requestBody,
     options,
   );
 }

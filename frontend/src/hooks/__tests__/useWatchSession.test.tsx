@@ -168,8 +168,8 @@ describe("useWatchSession", () => {
     expect(firstSource.url).toBe("http://127.0.0.1:8000/api/events");
     expect(result.current.state.connectionState).toBe("connecting");
 
-    // Verify all 15 named SSE event listeners (including voice_status) were registered explicitly.
-    expect(ALL_SSE_EVENT_TYPES).toHaveLength(15);
+    // Verify all 17 named SSE event listeners (including overlay_scene & overlay_dismiss) were registered explicitly.
+    expect(ALL_SSE_EVENT_TYPES).toHaveLength(17);
     for (const eventType of ALL_SSE_EVENT_TYPES) {
       expect(firstSource.listeners.has(eventType as SSEEventType)).toBe(true);
     }

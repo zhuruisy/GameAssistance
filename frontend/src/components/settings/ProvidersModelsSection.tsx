@@ -84,6 +84,7 @@ const MODEL_RESET_FIELDS = [
   "openai_medium_model",
   "openai_strong_model",
   "agent_model",
+  "agent_auto_routing",
 ];
 
 const EMPTY_RECOMMENDED: RecommendedRoleModelsPayload = {
@@ -236,6 +237,9 @@ export function ProvidersModelsSection({
   const [agentModel, setAgentModel] = useState<string>(
     settings.values.agent_model ?? "",
   );
+  const [agentAutoRouting, setAgentAutoRouting] = useState<boolean>(
+    settings.values.agent_auto_routing ?? true,
+  );
   const [openrouterReasoningEnabled, setOpenrouterReasoningEnabled] =
     useState<boolean>(settings.values.openrouter_reasoning_enabled);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -269,6 +273,7 @@ export function ProvidersModelsSection({
     );
     setUtilitySpec(settings.values.utility_model_spec ?? "");
     setAgentModel(settings.values.agent_model ?? "");
+    setAgentAutoRouting(settings.values.agent_auto_routing ?? true);
     setOpenrouterReasoningEnabled(settings.values.openrouter_reasoning_enabled);
   }, [settings]);
 
@@ -635,6 +640,7 @@ export function ProvidersModelsSection({
         : "disabled",
       utility_model_spec: utilitySpec.trim() ? utilitySpec.trim() : null,
       agent_model: agentModel.trim() ? agentModel.trim() : null,
+      agent_auto_routing: agentAutoRouting,
       openrouter_reasoning_enabled: openrouterReasoningEnabled,
     };
 
@@ -1216,6 +1222,27 @@ export function ProvidersModelsSection({
                 hint: t("settings.providers.decisionDisabledHint"),
               }}
             />
+          </div>
+
+          <div className="rounded-md border border-border/80 bg-background/50 px-3 py-2.5">
+            <label className="inline-flex select-none items-start gap-2.5 text-xs text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={agentAutoRouting}
+                onChange={(changeEvent) =>
+                  setAgentAutoRouting(changeEvent.target.checked)
+                }
+                className="mt-0.5 h-3.5 w-3.5 rounded border-border"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium">
+                  {t("settings.models.agentAutoRoutingLabel")}
+                </span>
+                <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                  {t("settings.models.agentAutoRoutingDesc")}
+                </span>
+              </span>
+            </label>
           </div>
 
           <Collapsible

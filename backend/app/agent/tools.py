@@ -1,6 +1,6 @@
-"""Eight idiomatic LangChain v1 tools and post-match helpers for the Outer Agent.
+"""Nine idiomatic LangChain v1 tools and post-match helpers for the Outer Agent.
 
-All 8 tools are defined with LangChain's ``@tool`` decorator and explicit
+All 9 tools are defined with LangChain's ``@tool`` decorator and explicit
 Pydantic v2 ``args_schema`` models, bound cleanly to an ``AgentRuntimePort``.
 This keeps tool schemas human-readable, self-documenting, and directly usable
 by ``create_agent`` across Gemini, OpenRouter, and OpenAI models.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -49,7 +50,15 @@ OUTER_AGENT_SYSTEM_PROMPT = (
     "（例如“先做 BKB，对面控太多你不开魔免团战根本站不住”）。"
     "绝对禁止 AI 客服铺垫套话（禁用“我给你简单分析一下当前局势…”“综合来看…”“首先…其次…另外…”），"
     "也不要没被问就列 2–3 件后续备选装备或长清单——除非玩家明确要求详细展开、对比多方案、查完整攻略或索要表格/代码/路径；"
-    "同时避免念出原始文件路径（如 `games/.../wiki.md`）、蛇形英文工具名/字段名、星号斜体或 Markdown 表格。"
+    "同时避免念出原始文件路径（如 `games/.../wiki.md`）、蛇形英文工具名/字段名、星号斜体或 Markdown 表格。\n"
+    "6. **双通道智能可视化（先摆图，嘴上只说 1 句）**：当玩家在游戏里问出装/买什么/词条怎么洗/升级对比/界面往哪点/打钱或绕后路线/外语聊天翻译/能不能打/连招顺序/集火目标/合成差多少钱/肉山买活倒计时时，"
+    "优先调用 `present_smart_overlay` 把对应可视化卡片或屏幕叠加层推送到智能 Overlay 与主窗聊天记录：\n"
+    "   - 高亮定位小图标/英雄/装备：**必须优先把目标名称填入 `auto_locate_targets`**（例如 `[\"幻影长矛手 (Phantom Lancer)\"]`），让后端用 1920px 高清图执行二阶段放大裁剪精定位；不要自己盲猜密集网格里的 `annotations` `box_2d` 坐标；\n"
+    "   - 路线指引：`paths`（2–10 个 `[y, x]` `0..1000` 点，`curve` 曲线或 `straight` 直线，`animated_flow` 动态流光箭头）；\n"
+    "   - 聊天/界面翻译：`text_overlays`（`cover` 直接盖在原外语文字框上替换译文，或 `beside` 在对话框旁生成译文气泡）；\n"
+    "   - 危险区/视野区：`zones`（`ellipse` 或 `rect` 半透明虚线区域）；\n"
+    "   - 8 种卡片：`item_recommendation`、`affix_diff`、`tactical_quick`、`win_condition`（胜算判断仪）、`combo_sequence`（键位连招条）、`threat_target`（集火威胁板）、`crafting_recipe`（合成进度树）、`countdown_timers`（动态倒计时条）。\n"
+    "同时把口头文字回复压缩成 1 句最干脆的结论（如“往上半野区绕一圈刷，路线帮你画在小地图上了”），让玩家不用边打边读长文字。"
 )
 
 
@@ -72,7 +81,9 @@ OUTER_AGENT_SYSTEM_PROMPT_EN = (
     "When asked about items, builds, or quick decisions, **lead immediately with the single best answer + one brief plain reason in 1 to 2 short spoken sentences (roughly 12 to 35 words) and stop** "
     "(e.g. 'Go BKB next — they have too much lockdown for you to survive fights without it.'). "
     "Strictly avoid AI preamble ('Let me quickly summarize the current state...', 'Overall...', 'First... second...') and do NOT dump multi-item roadmaps or bullet lists "
-    "unless the player explicitly asks for a full breakdown, comparison, guide, table, or file paths; also avoid reading raw file paths (`games/.../wiki.md`), snake_case tool names, stray asterisks, or Markdown tables."
+    "unless the player explicitly asks for a full breakdown, comparison, guide, table, or file paths; also avoid reading raw file paths (`games/.../wiki.md`), snake_case tool names, stray asterisks, or Markdown tables.\n"
+    "6. **Dual-channel smart visuals (show the overlay, say 1 crisp line)**: Whenever the player asks about items, gear affix rerolls, farming/gank routes on the minimap, translating foreign in-game chat/UI, danger zones, fight win-odds, combo order, focus targets, recipe components, or objective timers, "
+    "call `present_smart_overlay` with the matching card type (`item_recommendation`, `affix_diff`, `tactical_quick`, `win_condition`, `combo_sequence`, `threat_target`, `crafting_recipe`, or `countdown_timers`) and/or spatial layers (`annotations`, `paths`, `text_overlays` with `cover` or `beside` placement, `zones`), while keeping your spoken reply to 1 short sentence. When asked to locate, point out, or highlight a specific hero portrait, item icon, card, or small UI button inside dense grids/shops, ALWAYS pass the target name(s) via `auto_locate_targets` (e.g. `[\"Phantom Lancer\"]`) so the backend performs 1920px two-stage zoom refinement instead of guessing raw `annotations` `box_2d` coordinates."
 )
 
 
@@ -281,6 +292,287 @@ class EmptyToolInput(BaseModel):
     """Schema for zero-argument tools."""
 
 
+class PresentOverlayItemInput(BaseModel):
+    name: str = Field(description="装备、卡牌或目标名称（如 Black King Bar / 黑皇杖）。")
+    subtitle: str = Field(default="", description="可选短副标题（如价格或类型）。")
+    status: Literal["owned", "buy_now", "next", "situational"] = Field(
+        default="buy_now",
+        description="状态标记：buy_now（立刻买）/ next（下件）/ owned（已有）/ situational（可选）。",
+    )
+    category: Literal[
+        "weapon",
+        "armor",
+        "magic",
+        "consumable",
+        "utility",
+        "economy",
+        "reroll",
+        "defense",
+        "quest",
+    ] = Field(default="utility", description="图标兜底语义类别。")
+    reason_tag: str = Field(default="", description="极短理由标签（例如 反控保命）。")
+    crop_box_2d: list[int] | None = Field(
+        default=None,
+        description="可选画面裁剪框 [ymin, xmin, ymax, xmax]（0 到 1000 整数）。",
+    )
+
+
+class PresentOverlayAffixRowInput(BaseModel):
+    action: Literal["keep", "reroll", "upgrade"] = Field(
+        description="词条处理建议：keep（保留）/ reroll（重铸）/ upgrade（强化）。"
+    )
+    current_text: str = Field(description="当前词条文本。")
+    target_text: str = Field(default="", description="建议替换或升级到的目标词条。")
+    note: str = Field(default="", description="可选短备注。")
+
+
+class PresentOverlayBulletInput(BaseModel):
+    text: str = Field(description="极短行动要点（最多 72 字）。")
+    tone: Literal["recommend", "warning", "info"] = Field(
+        default="info",
+        description="视觉语气：recommend / warning / info。",
+    )
+
+
+class PresentOverlayAnnotationInput(BaseModel):
+    annotation_id: str = Field(default="mark-1", description="唯一标注 ID。")
+    box_2d: list[int] = Field(description="画面位置框 [ymin, xmin, ymax, xmax]（0..1000 整数）。")
+    label: str = Field(description="短箭头标签（最多 24 字）。")
+    style: Literal["pulse_ring", "pointer_arrow", "avoid_cross"] = Field(
+        default="pointer_arrow",
+        description="标注样式：pulse_ring / pointer_arrow / avoid_cross。",
+    )
+    tone: Literal["recommend", "warning", "info"] = Field(
+        default="recommend",
+        description="颜色语气：recommend / warning / info。",
+    )
+    step_number: int | None = Field(default=None, ge=1, le=9, description="可选步骤序号 1..9。")
+
+
+class PresentOverlayPathInput(BaseModel):
+    path_id: str = Field(default="path-1", description="唯一路线 ID。")
+    points: list[list[int]] = Field(
+        description="2..10 个 [y, x]（0..1000 整数）坐标点，按行进方向排列（例如小地图打钱/绕后路线）。"
+    )
+    interpolation: Literal["straight", "curve"] = Field(
+        default="curve",
+        description="连线方式：curve（平滑贝塞尔曲线）或 straight（折线/直线）。",
+    )
+    line_style: Literal["solid", "dashed", "animated_flow"] = Field(
+        default="animated_flow",
+        description="线型：animated_flow（流动箭头虚线）/ dashed / solid。",
+    )
+    tone: Literal["recommend", "warning", "info"] = Field(
+        default="recommend",
+        description="颜色语气：recommend / warning / info。",
+    )
+    label: str = Field(default="", description="路线终点短标签（最多 32 字，例如 推荐刷野路线）。")
+    show_waypoints: bool = Field(
+        default=True,
+        description="是否在每个途经点显示数字序号圆点。",
+    )
+
+
+class PresentOverlayTranslatedLineInput(BaseModel):
+    speaker: str = Field(default="", description="可选说话人或角色名。")
+    text: str = Field(description="翻译后的简洁文本。")
+    tone: Literal["neutral", "ally", "enemy", "highlight"] = Field(
+        default="neutral",
+        description="说话人语气：neutral / ally / enemy / highlight。",
+    )
+
+
+class PresentOverlayTextOverlayInput(BaseModel):
+    overlay_id: str = Field(default="text-1", description="唯一译文叠加层 ID。")
+    box_2d: list[int] = Field(description="原外语文字/聊天框区域 [ymin, xmin, ymax, xmax]（0..1000）。")
+    placement: Literal["cover", "beside"] = Field(
+        default="beside",
+        description="cover 直接半透明遮盖替换原文字；beside 在对话框旁边生成译文气泡。",
+    )
+    title: str = Field(default="", description="可选标题（如 聊天译文）。")
+    lines: list[PresentOverlayTranslatedLineInput] = Field(
+        description="1..6 行翻译文字。"
+    )
+
+
+class PresentOverlayZoneInput(BaseModel):
+    zone_id: str = Field(default="zone-1", description="唯一区域 ID。")
+    box_2d: list[int] = Field(description="区域包围框 [ymin, xmin, ymax, xmax]（0..1000）。")
+    shape: Literal["rect", "ellipse"] = Field(
+        default="ellipse",
+        description="区域形状：ellipse（椭圆）/ rect（圆角矩形）。",
+    )
+    tone: Literal["recommend", "warning", "info"] = Field(
+        default="warning",
+        description="区域语气：warning（危险/无视野）/ recommend（安全发育）/ info。",
+    )
+    label: str = Field(description="短区域标签（如 无视野慎入 / 安全发育区）。")
+
+
+class PresentOverlayComboStepInput(BaseModel):
+    key_label: str = Field(description="按键标签（如 Blink / Q / W / R / BKB）。")
+    action_label: str = Field(description="技能或装备短名称。")
+    timing_note: str = Field(default="", description="可选衔接提示（如 瞬接 / 0.5s后）。")
+    category: Literal[
+        "weapon",
+        "armor",
+        "magic",
+        "consumable",
+        "utility",
+        "economy",
+        "reroll",
+        "defense",
+        "quest",
+    ] = Field(default="magic", description="图标兜底语义类别。")
+
+
+class PresentOverlayThreatTargetInput(BaseModel):
+    target_name: str = Field(description="敌方英雄或威胁单位名称。")
+    priority: Literal["kill_first", "interrupt", "kite_avoid"] = Field(
+        default="kill_first",
+        description="优先级：kill_first（先秒）/ interrupt（留断）/ kite_avoid（拉扯避开）。",
+    )
+    action_hint: str = Field(description="一句话应对动作。")
+    danger_tags: list[str] = Field(default_factory=list, description="最多 3 个危险技能/装备标签。")
+
+
+class PresentOverlayRecipeComponentInput(BaseModel):
+    name: str = Field(description="配件或前置卡牌名称。")
+    cost_label: str = Field(default="", description="可选价格或条件标签（如 1600g）。")
+    owned: bool = Field(default=False, description="玩家是否已经拥有该配件。")
+    category: Literal[
+        "weapon",
+        "armor",
+        "magic",
+        "consumable",
+        "utility",
+        "economy",
+        "reroll",
+        "defense",
+        "quest",
+    ] = Field(default="utility", description="图标兜底语义类别。")
+
+
+class PresentOverlayTimerInput(BaseModel):
+    timer_id: str = Field(default="timer-1", description="唯一倒计时 ID。")
+    label: str = Field(description="倒计时名称（如 肉山刷新 / 敌方潮汐大招）。")
+    duration_seconds: int = Field(ge=3, le=1200, description="剩余秒数（3..1200）。")
+    tone: Literal["recommend", "warning", "info"] = Field(
+        default="warning",
+        description="颜色语气：warning / recommend / info。",
+    )
+
+
+class PresentSmartOverlayInput(BaseModel):
+    card_type: Literal[
+        "item_recommendation",
+        "affix_diff",
+        "tactical_quick",
+        "win_condition",
+        "combo_sequence",
+        "threat_target",
+        "crafting_recipe",
+        "countdown_timers",
+    ] | None = Field(
+        default="item_recommendation",
+        description="卡片类型（8 选 1）；仅做画线/翻译/框选时可填 null。",
+    )
+    title: str = Field(default="", description="卡片标题、装备名或目标大件名。")
+    verdict_badge: str = Field(default="", description="affix_diff 或 combo_sequence 使用的短结论徽章。")
+    why_tags: list[str] = Field(default_factory=list, description="可选短理由标签（item_recommendation）。")
+    source_label: str = Field(default="", description="来源标签（如 Dota 2 Catalog / 实时画面）。")
+    items: list[PresentOverlayItemInput] = Field(
+        default_factory=list,
+        description="item_recommendation 卡片的 1..4 件装备/卡牌。",
+    )
+    affix_rows: list[PresentOverlayAffixRowInput] = Field(
+        default_factory=list,
+        description="affix_diff 卡片的 1..6 行词条对比。",
+    )
+    bullets: list[PresentOverlayBulletInput] = Field(
+        default_factory=list,
+        description="tactical_quick 卡片的 1..4 条短行动建议。",
+    )
+    win_verdict: Literal["fight", "poke", "farm_avoid", "retreat", "smoke_gank"] = Field(
+        default="fight",
+        description="win_condition 卡片的团战结论印章。",
+    )
+    advantage_score: int = Field(
+        default=0,
+        ge=-100,
+        le=100,
+        description="win_condition 卡片的局势优势分（-100 劣势 ~ +100 优势）。",
+    )
+    ally_edge_tags: list[str] = Field(
+        default_factory=list,
+        description="win_condition 卡片的己方优势点（最多 3 个）。",
+    )
+    enemy_risk_tags: list[str] = Field(
+        default_factory=list,
+        description="win_condition 卡片的敌方威胁点（最多 3 个）。",
+    )
+    combo_steps: list[PresentOverlayComboStepInput] = Field(
+        default_factory=list,
+        description="combo_sequence 卡片的 2..6 步连招顺序。",
+    )
+    combo_tip: str = Field(default="", description="combo_sequence 卡片的一句关键衔接提示。")
+    threat_targets: list[PresentOverlayThreatTargetInput] = Field(
+        default_factory=list,
+        description="threat_target 卡片的 1..4 个威胁目标。",
+    )
+    recipe_components: list[PresentOverlayRecipeComponentInput] = Field(
+        default_factory=list,
+        description="crafting_recipe 卡片的 1..5 个配件清单。",
+    )
+    target_category: Literal[
+        "weapon",
+        "armor",
+        "magic",
+        "consumable",
+        "utility",
+        "economy",
+        "reroll",
+        "defense",
+        "quest",
+    ] = Field(default="defense", description="crafting_recipe 目标大件语义类别。")
+    total_cost_label: str = Field(default="", description="crafting_recipe 总价文本（如 4050g）。")
+    deficit_label: str = Field(default="", description="crafting_recipe 还差金币/条件（如 差 820g）。")
+    progress_percent: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="crafting_recipe 合成进度百分比（0..100）。",
+    )
+    timers: list[PresentOverlayTimerInput] = Field(
+        default_factory=list,
+        description="countdown_timers 卡片的 1..4 条实时倒计时。",
+    )
+    annotations: list[PresentOverlayAnnotationInput] = Field(
+        default_factory=list,
+        description="仅在已确切知道大区域坐标时直接提供 [0..1000] 标注框；定位英雄头像/装备图标/小按钮请优先使用 auto_locate_targets。",
+    )
+    paths: list[PresentOverlayPathInput] = Field(
+        default_factory=list,
+        description="小地图打钱/绕后路线或卡牌联动曲线（最多 4 条）。",
+    )
+    text_overlays: list[PresentOverlayTextOverlayInput] = Field(
+        default_factory=list,
+        description="聊天/界面外语翻译遮盖（cover）或旁注气泡（beside）（最多 4 个）。",
+    )
+    zones: list[PresentOverlayZoneInput] = Field(
+        default_factory=list,
+        description="危险无视野区或安全发育区半透明标记（最多 4 个）。",
+    )
+    auto_locate_targets: list[str] = Field(
+        default_factory=list,
+        description="【定位首选】填入要在屏幕中查找/高亮的英雄、装备图标、卡牌或按钮名称（如 ['幻影长矛手 (Phantom Lancer)']），后端会自动执行 1920px 二阶段局部裁剪放大精定位。",
+    )
+    spoken_summary: str = Field(
+        default="",
+        description="可选的一句话口语摘要。",
+    )
+
+
 class ControlWatchSessionInput(BaseModel):
     action: Literal["start", "stop", "pause", "resume", "mute", "unmute"] = Field(
         description="要执行的观战控制动作：start / stop / pause / resume / mute / unmute。"
@@ -308,7 +600,7 @@ def build_agent_tools(
     ocr_callable: OcrCallable | None = None,
     reply_language: AppLanguage | None = None,
 ) -> tuple[BaseTool, ...]:
-    """Construct the 8 LangChain ``@tool`` instances bound to ``runtime``."""
+    """Construct the 9 LangChain ``@tool`` instances bound to ``runtime``."""
     active_language: AppLanguage = (
         reply_language if reply_language is not None else settings.app_language
     )
@@ -600,6 +892,241 @@ def build_agent_tools(
             return json.dumps(await runtime.set_mute(muted=False), ensure_ascii=False)
         return f"不支持的观战动作：{action!r}"
 
+    @tool("present_smart_overlay", args_schema=PresentSmartOverlayInput)
+    async def present_smart_overlay(
+        card_type: Literal[
+            "item_recommendation",
+            "affix_diff",
+            "tactical_quick",
+            "win_condition",
+            "combo_sequence",
+            "threat_target",
+            "crafting_recipe",
+            "countdown_timers",
+        ] | None = "item_recommendation",
+        title: str = "",
+        verdict_badge: str = "",
+        why_tags: list[str] | None = None,
+        source_label: str = "",
+        items: list[PresentOverlayItemInput] | None = None,
+        affix_rows: list[PresentOverlayAffixRowInput] | None = None,
+        bullets: list[PresentOverlayBulletInput] | None = None,
+        win_verdict: Literal["fight", "poke", "farm_avoid", "retreat", "smoke_gank"] = "fight",
+        advantage_score: int = 0,
+        ally_edge_tags: list[str] | None = None,
+        enemy_risk_tags: list[str] | None = None,
+        combo_steps: list[PresentOverlayComboStepInput] | None = None,
+        combo_tip: str = "",
+        threat_targets: list[PresentOverlayThreatTargetInput] | None = None,
+        recipe_components: list[PresentOverlayRecipeComponentInput] | None = None,
+        target_category: Literal[
+            "weapon",
+            "armor",
+            "magic",
+            "consumable",
+            "utility",
+            "economy",
+            "reroll",
+            "defense",
+            "quest",
+        ] = "defense",
+        total_cost_label: str = "",
+        deficit_label: str = "",
+        progress_percent: int | None = None,
+        timers: list[PresentOverlayTimerInput] | None = None,
+        annotations: list[PresentOverlayAnnotationInput] | None = None,
+        paths: list[PresentOverlayPathInput] | None = None,
+        text_overlays: list[PresentOverlayTextOverlayInput] | None = None,
+        zones: list[PresentOverlayZoneInput] | None = None,
+        auto_locate_targets: list[str] | None = None,
+        spoken_summary: str = "",
+    ) -> str:
+        """在游戏内透明 Overlay 与主窗聊天记录中同步展示可视化卡片（8 种卡片）、小地图路线（paths）、外语翻译遮盖/气泡（text_overlays）与危险/安全区（zones）。"""
+        card_payload: dict[str, Any] | None = None
+        if card_type == "item_recommendation" and items:
+            card_payload = {
+                "card_type": "item_recommendation",
+                "title": title.strip() or ("Item Recommendation" if active_language == "en" else "装备建议"),
+                "items": [
+                    {
+                        "name": entry.name,
+                        "subtitle": entry.subtitle or None,
+                        "status": entry.status,
+                        "category": entry.category,
+                        "reason_tag": entry.reason_tag or None,
+                        "crop_box_2d": entry.crop_box_2d,
+                    }
+                    for entry in items[:4]
+                ],
+                "why_tags": list((why_tags or [])[:4]),
+                "source_label": source_label or None,
+            }
+        elif card_type == "affix_diff" and affix_rows:
+            card_payload = {
+                "card_type": "affix_diff",
+                "item_name": title.strip() or ("Gear Check" if active_language == "en" else "词条检查"),
+                "verdict_badge": verdict_badge or None,
+                "rows": [
+                    {
+                        "action": row.action,
+                        "current_text": row.current_text,
+                        "target_text": row.target_text or None,
+                        "note": row.note or None,
+                    }
+                    for row in affix_rows[:6]
+                ],
+                "source_label": source_label or None,
+            }
+        elif card_type == "tactical_quick" and bullets:
+            card_payload = {
+                "card_type": "tactical_quick",
+                "headline": title.strip() or ("Quick Call" if active_language == "en" else "战术要点"),
+                "bullets": [
+                    {
+                        "text": bullet.text,
+                        "tone": bullet.tone,
+                    }
+                    for bullet in bullets[:4]
+                ],
+                "source_label": source_label or None,
+            }
+        elif card_type == "win_condition":
+            card_payload = {
+                "card_type": "win_condition",
+                "verdict": win_verdict,
+                "headline": title.strip() or ("Fight Read" if active_language == "en" else "胜算判断"),
+                "advantage_score": advantage_score,
+                "ally_edge_tags": list((ally_edge_tags or [])[:3]),
+                "enemy_risk_tags": list((enemy_risk_tags or [])[:3]),
+                "source_label": source_label or None,
+            }
+        elif card_type == "combo_sequence" and combo_steps and len(combo_steps) >= 2:
+            card_payload = {
+                "card_type": "combo_sequence",
+                "title": title.strip() or ("Combo Order" if active_language == "en" else "连招顺序"),
+                "steps": [
+                    {
+                        "key_label": step.key_label,
+                        "action_label": step.action_label,
+                        "timing_note": step.timing_note or None,
+                        "category": step.category,
+                    }
+                    for step in combo_steps[:6]
+                ],
+                "summary_badge": verdict_badge or None,
+                "tip": combo_tip or None,
+                "source_label": source_label or None,
+            }
+        elif card_type == "threat_target" and threat_targets:
+            card_payload = {
+                "card_type": "threat_target",
+                "title": title.strip() or ("Priority Targets" if active_language == "en" else "集火与威胁"),
+                "targets": [
+                    {
+                        "target_name": target.target_name,
+                        "priority": target.priority,
+                        "action_hint": target.action_hint,
+                        "danger_tags": list(target.danger_tags[:3]),
+                    }
+                    for target in threat_targets[:4]
+                ],
+                "source_label": source_label or None,
+            }
+        elif card_type == "crafting_recipe" and recipe_components:
+            card_payload = {
+                "card_type": "crafting_recipe",
+                "target_item_name": title.strip() or ("Build Progress" if active_language == "en" else "合成进度"),
+                "target_category": target_category,
+                "total_cost_label": total_cost_label or None,
+                "deficit_label": deficit_label or None,
+                "progress_percent": progress_percent,
+                "components": [
+                    {
+                        "name": component.name,
+                        "cost_label": component.cost_label or None,
+                        "owned": component.owned,
+                        "category": component.category,
+                    }
+                    for component in recipe_components[:5]
+                ],
+                "source_label": source_label or None,
+            }
+        elif card_type == "countdown_timers" and timers:
+            now_epoch = time.time()
+            card_payload = {
+                "card_type": "countdown_timers",
+                "title": title.strip() or ("Key Timers" if active_language == "en" else "关键倒计时"),
+                "timers": [
+                    {
+                        "timer_id": timer.timer_id,
+                        "label": timer.label,
+                        "duration_seconds": timer.duration_seconds,
+                        "started_at_epoch": now_epoch,
+                        "tone": timer.tone,
+                    }
+                    for timer in timers[:4]
+                ],
+                "source_label": source_label or None,
+            }
+
+        scene_request: dict[str, Any] = {
+            "card": card_payload,
+            "annotations": [
+                {
+                    "annotation_id": annotation.annotation_id,
+                    "box_2d": annotation.box_2d,
+                    "label": annotation.label,
+                    "style": annotation.style,
+                    "tone": annotation.tone,
+                    "step_number": annotation.step_number,
+                }
+                for annotation in (annotations or [])[:6]
+            ],
+            "paths": [
+                {
+                    "path_id": path.path_id,
+                    "points": path.points,
+                    "interpolation": path.interpolation,
+                    "line_style": path.line_style,
+                    "tone": path.tone,
+                    "label": path.label or None,
+                    "show_waypoints": path.show_waypoints,
+                }
+                for path in (paths or [])[:4]
+            ],
+            "text_overlays": [
+                {
+                    "overlay_id": overlay.overlay_id,
+                    "box_2d": overlay.box_2d,
+                    "placement": overlay.placement,
+                    "title": overlay.title or None,
+                    "lines": [
+                        {
+                            "speaker": line.speaker or None,
+                            "text": line.text,
+                            "tone": line.tone,
+                        }
+                        for line in overlay.lines[:6]
+                    ],
+                }
+                for overlay in (text_overlays or [])[:4]
+            ],
+            "zones": [
+                {
+                    "zone_id": zone.zone_id,
+                    "box_2d": zone.box_2d,
+                    "shape": zone.shape,
+                    "tone": zone.tone,
+                    "label": zone.label,
+                }
+                for zone in (zones or [])[:4]
+            ],
+            "auto_locate_targets": list((auto_locate_targets or [])[:4]),
+            "spoken_summary": spoken_summary or None,
+        }
+        result = await runtime.present_overlay_scene(scene_request)
+        return json.dumps(result, ensure_ascii=False)
+
     return (
         web_search_game_info,
         build_or_update_game_wiki,
@@ -609,6 +1136,7 @@ def build_agent_tools(
         bootstrap_match_roster_and_state,
         calibrate_game_hud_ocr,
         control_watch_session,
+        present_smart_overlay,
     )
 
 
@@ -620,6 +1148,19 @@ __all__ = [
     "InspectLiveGameMediaInput",
     "OUTER_AGENT_SYSTEM_PROMPT",
     "OUTER_AGENT_SYSTEM_PROMPT_EN",
+    "PresentOverlayAffixRowInput",
+    "PresentOverlayAnnotationInput",
+    "PresentOverlayBulletInput",
+    "PresentOverlayComboStepInput",
+    "PresentOverlayItemInput",
+    "PresentOverlayPathInput",
+    "PresentOverlayRecipeComponentInput",
+    "PresentOverlayTextOverlayInput",
+    "PresentOverlayThreatTargetInput",
+    "PresentOverlayTimerInput",
+    "PresentOverlayTranslatedLineInput",
+    "PresentOverlayZoneInput",
+    "PresentSmartOverlayInput",
     "ReadGameKnowledgeInput",
     "WebSearchGameInfoInput",
     "build_agent_tools",

@@ -40,7 +40,8 @@ type ShortcutFieldKey =
   | "shortcut_ptt"
   | "shortcut_cancel"
   | "shortcut_mute"
-  | "shortcut_pause";
+  | "shortcut_pause"
+  | "shortcut_overlay_toggle";
 
 interface ShortcutRowDefinition {
   readonly field: ShortcutFieldKey;
@@ -55,6 +56,7 @@ const SHORTCUT_VOICE_RESET_FIELDS = [
   "shortcut_cancel",
   "shortcut_mute",
   "shortcut_pause",
+  "shortcut_overlay_toggle",
   "voice_trigger_mode",
   "voice_in_game_mode",
   "voice_input_device",
@@ -220,6 +222,13 @@ export function ShortcutsVoiceSection({
         description: t("settings.shortcuts.pauseDesc"),
         defaultValue: "Alt+Shift+P",
       },
+      {
+        field: "shortcut_overlay_toggle",
+        action: "toggle_overlay_interactive",
+        label: t("settings.shortcuts.overlayToggleLabel"),
+        description: t("settings.shortcuts.overlayToggleDesc"),
+        defaultValue: "Alt+Shift+O",
+      },
     ],
     [t],
   );
@@ -283,6 +292,7 @@ export function ShortcutsVoiceSection({
     shortcut_cancel: settings.values.shortcut_cancel ?? "",
     shortcut_mute: settings.values.shortcut_mute ?? "",
     shortcut_pause: settings.values.shortcut_pause ?? "",
+    shortcut_overlay_toggle: settings.values.shortcut_overlay_toggle ?? "",
   });
   const [capturingField, setCapturingField] = useState<ShortcutFieldKey | null>(
     null,
@@ -318,6 +328,7 @@ export function ShortcutsVoiceSection({
       shortcut_cancel: settings.values.shortcut_cancel ?? "",
       shortcut_mute: settings.values.shortcut_mute ?? "",
       shortcut_pause: settings.values.shortcut_pause ?? "",
+      shortcut_overlay_toggle: settings.values.shortcut_overlay_toggle ?? "",
     });
     setVoiceTriggerMode(settings.values.voice_trigger_mode ?? "hold");
     setVoiceInGameMode(settings.values.voice_in_game_mode ?? "medium");
@@ -430,6 +441,8 @@ export function ShortcutsVoiceSection({
         shortcut_cancel: shortcutDrafts.shortcut_cancel.trim() || null,
         shortcut_mute: shortcutDrafts.shortcut_mute.trim() || null,
         shortcut_pause: shortcutDrafts.shortcut_pause.trim() || null,
+        shortcut_overlay_toggle:
+          shortcutDrafts.shortcut_overlay_toggle.trim() || null,
         voice_trigger_mode: voiceTriggerMode,
         voice_in_game_mode: voiceInGameMode,
         voice_input_device: voiceInputDevice.trim() || null,

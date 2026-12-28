@@ -54,6 +54,8 @@ SSEEventType = Literal[
     "tts_status",
     "voice_status",
     "settings_updated",
+    "overlay_scene",
+    "overlay_dismiss",
     "session_error",
 ]
 
@@ -485,12 +487,74 @@ def build_outbound_tool_activity_event(
     )
 
 
+def build_overlay_scene_payload(
+    scene: Mapping[str, Any] | Any,
+) -> dict[str, Any]:
+    """Validate and normalize an ``overlay_scene`` payload for SSE transport."""
+    from app.overlay.schemas import OverlayScenePayload
+
+    if isinstance(scene, OverlayScenePayload):
+        return scene.to_wire_dict()
+    if isinstance(scene, Mapping):
+        validated = OverlayScenePayload.model_validate(dict(scene))
+        return validated.to_wire_dict()
+    raise TypeError(
+        f"scene must be an OverlayScenePayload or mapping (got {type(scene).__name__})."
+    )
+
+
+def build_outbound_overlay_scene_event(
+    *,
+    event_id: int,
+    scene: Mapping[str, Any] | Any,
+    timestamp_epoch: float | None = None,
+) -> OutboundSSEEvent:
+    """Wrap one validated ``overlay_scene`` payload into an ``OutboundSSEEvent``."""
+    return OutboundSSEEvent(
+        event_id=event_id,
+        event_type="overlay_scene",
+        timestamp_epoch=(
+            time.time() if timestamp_epoch is None else timestamp_epoch
+        ),
+        payload=build_overlay_scene_payload(scene),
+    )
+
+
+def build_overlay_dismiss_payload(
+    *,
+    reason: str = "user_cancel",
+) -> dict[str, Any]:
+    """Build the normalized JSON payload for an ``overlay_dismiss`` SSE event."""
+    cleaned_reason = str(reason).strip() if reason is not None else ""
+    return {
+        "reason": cleaned_reason or "user_cancel",
+    }
+
+
+def build_outbound_overlay_dismiss_event(
+    *,
+    event_id: int,
+    reason: str = "user_cancel",
+    timestamp_epoch: float | None = None,
+) -> OutboundSSEEvent:
+    """Wrap one ``overlay_dismiss`` payload into an immutable ``OutboundSSEEvent``."""
+    return OutboundSSEEvent(
+        event_id=event_id,
+        event_type="overlay_dismiss",
+        timestamp_epoch=(
+            time.time() if timestamp_epoch is None else timestamp_epoch
+        ),
+        payload=build_overlay_dismiss_payload(reason=reason),
+    )
+
+
 def build_controller_snapshot_payload(
     *,
     active: bool,
     session_id: int | None = None,
     session_snapshot: SessionSnapshot | None = None,
     target_label: str | None = None,
+    target_hwnd: int | None = None,
     engine_name: str | None = None,
     agent_backend: str | None = "langchain",
     models: Mapping[str, Any] | None = None,
@@ -509,6 +573,8 @@ def build_controller_snapshot_payload(
     """
     if session_id is not None:
         _validate_int_minimum(session_id, parameter_name="session_id", minimum=1)
+    if target_hwnd is not None:
+        _validate_int_minimum(target_hwnd, parameter_name="target_hwnd", minimum=1)
     _validate_int_minimum(
         subscribers_count, parameter_name="subscribers_count", minimum=0
     )
@@ -546,6 +612,7 @@ def build_controller_snapshot_payload(
         "status": resolved_status,
         "session_id": session_id,
         "target_label": target_label,
+        "target_hwnd": target_hwnd,
         "game_slug": resolved_game_slug,
         "pacing_mode": resolved_pacing_mode,
         "engine": engine_name,
@@ -846,7 +913,11 @@ __all__ = [
     "SSEEventType",
     "build_controller_snapshot_payload",
     "build_outbound_event_from_session_event",
+    "build_outbound_overlay_dismiss_event",
+    "build_outbound_overlay_scene_event",
     "build_outbound_tool_activity_event",
+    "build_overlay_dismiss_payload",
+    "build_overlay_scene_payload",
     "build_tool_activity_payload",
     "build_tts_status_payload",
     "build_voice_status_payload",

@@ -1,5 +1,6 @@
 import {
   Activity,
+  BookOpen,
   Languages,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,11 +44,13 @@ export interface SessionHeaderProps {
   showLayoutModeToggle?: boolean;
   desktopLayoutMode?: DesktopWindowLayoutMode;
   isSettingsOpen?: boolean;
+  isWikiOpen?: boolean;
   canClearChat?: boolean;
   onToggleTelemetry: () => void;
   onToggleAlwaysOnTop?: () => void;
   onToggleDesktopLayoutMode?: () => void;
   onToggleLanguage?: () => void;
+  onOpenWiki?: () => void;
   onToggleSettings?: () => void;
   onClearChat?: () => void;
   onToggleMute: () => void;
@@ -147,11 +150,13 @@ export function SessionHeader({
   showLayoutModeToggle = false,
   desktopLayoutMode = "standard",
   isSettingsOpen = false,
+  isWikiOpen = false,
   canClearChat = false,
   onToggleTelemetry,
   onToggleAlwaysOnTop,
   onToggleDesktopLayoutMode,
   onToggleLanguage,
+  onOpenWiki,
   onToggleSettings,
   onClearChat,
   onToggleMute,
@@ -357,6 +362,26 @@ export function SessionHeader({
                 </span>
               </Button>
             </>
+          ) : null}
+
+          {onOpenWiki ? (
+            <Button
+              variant={isWikiOpen ? "secondary" : "ghost"}
+              size="sm"
+              aria-label={t("header.wiki.ariaLabel")}
+              aria-pressed={isWikiOpen}
+              title={t("header.wiki.title")}
+              onClick={onOpenWiki}
+              className="h-8 min-w-8 px-2"
+            >
+              <BookOpen
+                className={cn("h-3.5 w-3.5", isWikiOpen && "text-primary")}
+                aria-hidden="true"
+              />
+              <span className="hidden @[440px]:inline">
+                {t("header.wiki.label")}
+              </span>
+            </Button>
           ) : null}
 
           {onToggleLanguage ? (

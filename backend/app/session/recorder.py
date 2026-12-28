@@ -118,6 +118,24 @@ def _serialize_decision_outcome(outcome: DecisionOutcome) -> dict[str, Any]:
     }
 
 
+def _sanitize_overlay_scene_for_log(value: Any) -> Any:
+    """Strip inline base64 ``data:image/...`` strings so session logs stay compact."""
+    if isinstance(value, str):
+        if value.startswith("data:image/"):
+            return "[inline_image_omitted]"
+        return value
+    if isinstance(value, Mapping):
+        return {
+            str(key): _sanitize_overlay_scene_for_log(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_overlay_scene_for_log(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_overlay_scene_for_log(item) for item in value]
+    return value
+
+
 def _serialize_session_config(config: SessionConfig) -> dict[str, Any]:
     return {
         "game_name": config.game_name,
@@ -201,6 +219,58 @@ class SessionRecorder:
         self._latest_notes_markdown = ""
         self._latest_match_state: dict[str, Any] = {}
         self._tts_summary: dict[str, Any] | None = None
+        self._agent_routes_by_reply_id: dict[int, dict[str, Any]] = {}
+        self._tool_activities_by_reply_id: dict[int, list[dict[str, Any]]] = {}
+        self._overlay_scenes_by_reply_id: dict[int, dict[str, Any]] = {}
+
+    def record_agent_route(
+        self,
+        reply_id: int,
+        route_payload: Mapping[str, Any],
+    ) -> None:
+        """Attach entrance Decision Router metadata to ``reply_id``."""
+        self._agent_routes_by_reply_id[reply_id] = dict(route_payload)
+
+    def record_tool_activity(
+        self,
+        reply_id: int,
+        activity_payload: Mapping[str, Any],
+    ) -> None:
+        """Record or update one outer-agent tool call for ``reply_id``."""
+        activities = self._tool_activities_by_reply_id.setdefault(reply_id, [])
+        sanitized_activity = dict(activity_payload)
+        call_id = sanitized_activity.get("call_id")
+        if call_id is not None:
+            for index, existing in enumerate(activities):
+                if existing.get("call_id") == call_id:
+                    activities[index] = sanitized_activity
+                    return
+        activities.append(sanitized_activity)
+
+    def record_overlay_scene(
+        self,
+        reply_id: int,
+        scene_payload: Mapping[str, Any],
+    ) -> None:
+        """Persist a compact, base64-stripped ``overlay_scene`` for ``reply_id``."""
+        sanitized_scene = _sanitize_overlay_scene_for_log(scene_payload)
+        if not isinstance(sanitized_scene, dict):
+            return
+        self._overlay_scenes_by_reply_id[reply_id] = sanitized_scene
+        updated = False
+        for existing_reply in self._replies:
+            if existing_reply.get("reply_id") == reply_id:
+                existing_reply["overlay_scene"] = sanitized_scene
+                updated = True
+        for timeline_entry in self._timeline:
+            if (
+                timeline_entry.get("type") == "reply_completed"
+                and timeline_entry.get("reply_id") == reply_id
+            ):
+                timeline_entry["overlay_scene"] = sanitized_scene
+                updated = True
+        if updated:
+            self.flush()
 
     @property
     def output_path(self) -> Path:
@@ -407,13 +477,24 @@ class SessionRecorder:
                 ),
                 "started_at_iso": start_info.get("started_at_iso"),
             }
+            agent_route = self._agent_routes_by_reply_id.pop(event.reply_id, None)
+            if agent_route is not None:
+                reply_entry["agent_route"] = agent_route
+            tool_activities = self._tool_activities_by_reply_id.pop(
+                event.reply_id, None
+            )
+            if tool_activities:
+                reply_entry["tool_activities"] = tool_activities
+            overlay_scene = self._overlay_scenes_by_reply_id.get(event.reply_id)
+            if overlay_scene is not None:
+                reply_entry["overlay_scene"] = overlay_scene
             self._replies.append(reply_entry)
             self._timeline.append({"type": "reply_completed", **reply_entry})
             should_flush = True
 
         elif isinstance(event, ReplyCancelledEvent):
             start_info = self._active_reply_starts.pop(event.reply_id, {})
-            cancelled_entry = {
+            cancelled_entry: dict[str, Any] = {
                 "type": "reply_cancelled",
                 "reply_id": event.reply_id,
                 "origin": start_info.get("origin"),
@@ -426,6 +507,17 @@ class SessionRecorder:
                 "route": start_info.get("route"),
                 "partial_text": event.partial_text,
             }
+            agent_route = self._agent_routes_by_reply_id.pop(event.reply_id, None)
+            if agent_route is not None:
+                cancelled_entry["agent_route"] = agent_route
+            tool_activities = self._tool_activities_by_reply_id.pop(
+                event.reply_id, None
+            )
+            if tool_activities:
+                cancelled_entry["tool_activities"] = tool_activities
+            overlay_scene = self._overlay_scenes_by_reply_id.pop(event.reply_id, None)
+            if overlay_scene is not None:
+                cancelled_entry["overlay_scene"] = overlay_scene
             self._cancelled_replies.append(cancelled_entry)
             self._timeline.append(cancelled_entry)
             should_flush = True

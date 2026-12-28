@@ -39,3 +39,6 @@ frontend/src-tauri/gen/schemas/
 
 # Portable release staging and archive artifacts
 dist-release/
+
+# Isolated local git worktrees
+.worktrees/

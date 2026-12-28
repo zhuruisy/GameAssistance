@@ -823,6 +823,13 @@ class TestFastApiSessionAndSSE(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 cancelled_events[0]["data"]["payload"]["partial_text"], "先等等，"
             )
+            dismiss_events = [
+                item for item in events if item["event"] == "overlay_dismiss"
+            ]
+            self.assertEqual(len(dismiss_events), 1)
+            self.assertEqual(
+                dismiss_events[0]["data"]["payload"]["reason"], "user_cancel"
+            )
 
     async def test_tts_graceful_fallback_missing_key_and_audio_device_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2512,6 +2519,283 @@ class TestVoicePushToTalkAndHotkeys(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(without_game_name.json()["game_slug"], "default")
                 await controller.shutdown()
+
+    async def test_wiki_endpoints_read_edit_and_build_with_hot_reload(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            games_dir = temp_root / "games"
+            (games_dir / "dota-2").mkdir(parents=True, exist_ok=True)
+            (games_dir / "dota-2" / "wiki.md").write_text(
+                "# Dota 2\nInitial wiki\n",
+                encoding="utf-8",
+            )
+            (games_dir / "dota-2" / "profile.json").write_text(
+                json.dumps({"schema_version": 1, "game_name": "Dota 2", "pacing": "fast"}),
+                encoding="utf-8",
+            )
+
+            from app.agent import GroundedSearchResult, GroundedWebSearcher
+
+            class _WikiJsonEngine:
+                async def generate_json(self, request: Any, *, response_json_schema: Any = None) -> ReplyResult:
+                    del request, response_json_schema
+                    return ReplyResult(
+                        text=json.dumps(
+                            {
+                                "pacing": "fast",
+                                "wiki_markdown": "# Dota 2\n## OpenData\n- api.opendota.com\n",
+                                "state_template_markdown": "- **阵容**: 5v5\n",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        model="fake-wiki-model",
+                        ttft_s=0.1,
+                        total_s=0.2,
+                        input_tokens=10,
+                        output_tokens=10,
+                        reasoning_tokens=0,
+                    )
+
+                async def stream(self, request: Any) -> AsyncIterator[Any]:
+                    del request
+                    yield TextDelta(text="{}")
+                    yield ReplyDone(
+                        result=ReplyResult(
+                            text="{}",
+                            model="fake-wiki-model",
+                            ttft_s=0.1,
+                            total_s=0.2,
+                            input_tokens=10,
+                            output_tokens=10,
+                            reasoning_tokens=0,
+                        )
+                    )
+
+                async def aclose(self) -> None:
+                    return None
+
+            def _web_searcher_factory(settings: Settings) -> GroundedWebSearcher:
+                async def _fake_search(query: str) -> GroundedSearchResult:
+                    return GroundedSearchResult(
+                        query=query,
+                        summary_markdown="OpenDota API & Liquipedia",
+                        sources=(("OpenDota", "https://api.opendota.com"),),
+                        available=True,
+                    )
+
+                return GroundedWebSearcher(settings, search_handler=_fake_search)
+
+            controller = SessionController(
+                settings_loader=_make_test_settings,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _settings: _WikiJsonEngine(),
+                web_searcher_factory=_web_searcher_factory,
+                games_directory=games_dir,
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            transport = httpx2.ASGITransport(app=application)
+
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                # 1. GET /api/wiki lists profiles and reads wiki.md
+                get_response = await client.get("/api/wiki")
+                self.assertEqual(get_response.status_code, 200)
+                get_payload = get_response.json()
+                self.assertEqual(get_payload["game_slug"], "dota-2")
+                self.assertTrue(get_payload["has_custom_wiki"])
+                self.assertIn("Initial wiki", get_payload["wiki_markdown"])
+
+                # 2. PATCH /api/wiki edits and saves markdown
+                patch_response = await client.patch(
+                    "/api/wiki",
+                    json={
+                        "game_name": "Dota 2",
+                        "wiki_markdown": "# Dota 2\nEdited by user\n",
+                        "pacing": "fast",
+                    },
+                )
+                self.assertEqual(patch_response.status_code, 200)
+                self.assertIn("Edited by user", patch_response.json()["wiki_markdown"])
+
+                # 3. POST /api/wiki/build regenerates with grounded search
+                build_response = await client.post(
+                    "/api/wiki/build",
+                    json={"game_name": "Dota 2", "focus_topic": "OpenDota"},
+                )
+                self.assertEqual(build_response.status_code, 200)
+                build_payload = build_response.json()
+                self.assertIn("api.opendota.com", build_payload["wiki_markdown"])
+                self.assertEqual(build_payload["build_summary"]["grounded_sources_count"], 1)
+
+                await controller.shutdown()
+
+    async def test_agent_router_spatial_memory_and_session_log_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            sessions_dir = temp_root / "sessions"
+            recorded_model_overrides: list[str | None] = []
+            recorded_agent_requests: list[Any] = []
+
+            class _DecisionAwareWatchEngine:
+                async def decide(self, *, text: str, questions: Any, **kwargs: Any) -> dict[str, Any]:
+                    del kwargs
+                    if "agent_complexity" in questions:
+                        if "翻译" in text:
+                            return {
+                                "answers": {
+                                    "agent_complexity": {"choice": "light_execution", "confidence": 0.96},
+                                    "needs_fine_grounding": {"probability": 0.02},
+                                },
+                                "latency_seconds": 0.22,
+                            }
+                        return {
+                            "answers": {
+                                "agent_complexity": {"choice": "deep_planning", "confidence": 0.92},
+                                "needs_fine_grounding": {"probability": 0.91},
+                            },
+                            "latency_seconds": 0.25,
+                        }
+                    return {
+                        "answers": {
+                            "gameplay_active": {"probability": 0.9},
+                            "notable_event": {"probability": 0.1},
+                            "needs_state_update": {"probability": 0.1},
+                            "model_route": {"choice": "none_silent", "confidence": 0.95},
+                            "needs_video": {"probability": 0.0},
+                        },
+                        "latency_seconds": 0.1,
+                    }
+
+                async def stream(self, request: Any) -> AsyncIterator[Any]:
+                    del request
+                    yield TextDelta(text="ok")
+                    yield ReplyDone(
+                        result=ReplyResult(
+                            text="ok",
+                            model="fake-watch-engine",
+                            ttft_s=0.05,
+                            total_s=0.1,
+                            input_tokens=5,
+                            output_tokens=5,
+                            reasoning_tokens=0,
+                        )
+                    )
+
+                async def aclose(self) -> None:
+                    return None
+
+            def _agent_factory(
+                settings: Settings,
+                *,
+                tools: Sequence[Any] = (),
+                model_override: str | None = None,
+                **kwargs: Any,
+            ) -> _ScriptedOuterAgentBackend:
+                del settings, kwargs
+                recorded_model_overrides.append(model_override)
+                if len(recorded_model_overrides) == 1:
+                    return _ScriptedOuterAgentBackend(
+                        tools=tools,
+                        recorded_requests=recorded_agent_requests,
+                        tool_calls_to_run=(
+                            (
+                                "present_smart_overlay",
+                                {
+                                    "card_type": None,
+                                    "annotations": [
+                                        {
+                                            "annotation_id": "hero-1",
+                                            "box_2d": [410, 220, 460, 260],
+                                            "label": "幻影长矛手",
+                                            "style": "pulse_ring",
+                                            "tone": "recommend",
+                                        }
+                                    ],
+                                },
+                            ),
+                        ),
+                        reply_chunks=("帮你圈出幻影长矛手了。",),
+                    )
+                return _ScriptedOuterAgentBackend(
+                    tools=tools,
+                    recorded_requests=recorded_agent_requests,
+                    reply_chunks=("意思是集合打盾。",),
+                )
+
+            def _settings_with_agent_router() -> Settings:
+                return _make_test_settings().model_copy(
+                    update={
+                        "engine": "gemini",
+                        "gemini_medium_model": "gemini-4-helium",
+                        "gemini_strong_model": "gemini-4-neon",
+                        "agent_model": "gemini:gemini-4-neon",
+                        "agent_auto_routing": True,
+                    }
+                )
+
+            controller = SessionController(
+                settings_loader=_settings_with_agent_router,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _settings: _DecisionAwareWatchEngine(),
+                agent_backend_factory=_agent_factory,
+                games_directory=temp_root / "games",
+                sessions_log_directory=sessions_dir,
+            )
+            application = create_app(controller=controller)
+            transport = httpx2.ASGITransport(app=application)
+
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                start_response = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "Dota 2",
+                        "enable_tts": False,
+                        "enable_session_log": True,
+                    },
+                )
+                self.assertEqual(start_response.status_code, 200)
+
+                # Turn 1: fine grounding -> Neon + overlay_scene annotation memory.
+                turn1 = await client.post(
+                    "/api/chat",
+                    json={"text": "高亮一下幻影长矛手在哪", "mode": "agent", "speak_tts": False},
+                )
+                self.assertEqual(turn1.status_code, 200)
+                self.assertEqual(recorded_model_overrides[0], "gemini:gemini-4-neon")
+                self.assertTrue(turn1.json()["agent_route"]["needs_fine_grounding"])
+
+                # Turn 2: translation -> Helium, and sees previous annotation coordinates in history.
+                turn2 = await client.post(
+                    "/api/chat",
+                    json={"text": "赶紧帮我翻译一下聊天框", "mode": "agent", "speak_tts": False},
+                )
+                self.assertEqual(turn2.status_code, 200)
+                self.assertEqual(recorded_model_overrides[1], "gemini:gemini-4-helium")
+                self.assertEqual(turn2.json()["agent_route"]["complexity"], "light_execution")
+                self.assertTrue(
+                    any("幻影长矛手@[410, 220, 460, 260]" in turn.text for turn in recorded_agent_requests[1].history)
+                )
+
+                await controller.shutdown()
+
+            log_files = list(sessions_dir.glob("session-*.json"))
+            self.assertEqual(len(log_files), 1)
+            log_payload = json.loads(log_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(len(log_payload["questions"]), 2)
+            self.assertEqual(len(log_payload["replies"]), 2)
+            first_reply = log_payload["replies"][0]
+            self.assertEqual(first_reply["agent_route"]["resolved_model"], "gemini-4-neon")
+            self.assertTrue(first_reply["tool_activities"])
+            self.assertEqual(
+                first_reply["overlay_scene"]["annotations"][0]["box_2d"],
+                [410, 220, 460, 260],
+            )
+            serialized_log = json.dumps(log_payload, ensure_ascii=False)
+            self.assertNotIn("data:image/jpeg;base64,", serialized_log)
 
 
 if __name__ == "__main__":

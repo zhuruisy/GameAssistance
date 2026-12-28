@@ -16,7 +16,11 @@ from app.events import (
     OutboundSSEEvent,
     build_controller_snapshot_payload,
     build_outbound_event_from_session_event,
+    build_outbound_overlay_dismiss_event,
+    build_outbound_overlay_scene_event,
     build_outbound_tool_activity_event,
+    build_overlay_dismiss_payload,
+    build_overlay_scene_payload,
     build_tool_activity_payload,
     build_tts_status_payload,
     build_voice_status_payload,
@@ -527,6 +531,7 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
         self.assertFalse(idle_payload["active"])
         self.assertEqual(idle_payload["status"], "idle")
         self.assertIsNone(idle_payload["session_id"])
+        self.assertIsNone(idle_payload["target_hwnd"])
         self.assertIsNone(idle_payload["session"])
         self.assertEqual(idle_payload["subscribers_count"], 2)
         self.assertEqual(idle_payload["last_event_id"], 7)
@@ -578,6 +583,7 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
             session_id=3,
             session_snapshot=snapshot,
             target_label="The Bazaar",
+            target_hwnd=123456,
             engine_name="gemini",
             models={"fast": "gemini-3.5-flash", "strong": "gemini-4-neon"},
             dry_run=False,
@@ -609,6 +615,7 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
         self.assertTrue(active_payload["active"])
         self.assertEqual(active_payload["status"], "paused")
         self.assertEqual(active_payload["session_id"], 3)
+        self.assertEqual(active_payload["target_hwnd"], 123456)
         self.assertEqual(active_payload["game_slug"], "the-bazaar")
         self.assertEqual(active_payload["pacing_mode"], "strategy")
         self.assertEqual(active_payload["session_log_path"], str(log_path))
@@ -637,6 +644,8 @@ class TestSnapshotAndTtsPayloadBuilders(unittest.TestCase):
     def test_controller_snapshot_validates_counters(self) -> None:
         with self.assertRaises(ValueError):
             build_controller_snapshot_payload(active=False, session_id=0)
+        with self.assertRaises(ValueError):
+            build_controller_snapshot_payload(active=False, target_hwnd=0)
         with self.assertRaises(ValueError):
             build_controller_snapshot_payload(active=False, subscribers_count=-1)
         with self.assertRaises(ValueError):
@@ -759,13 +768,80 @@ class TestSSEFramingAndValidation(unittest.TestCase):
 
 
 class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
-    """Verify the 15 SSE events (including voice_status), match_state delta, and agent_backend."""
+    """Verify the 17 SSE events (including overlay_scene & overlay_dismiss), match_state delta, and agent_backend."""
 
-    def test_known_sse_event_types_has_fifteen_named_events(self) -> None:
-        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 15)
+    def test_known_sse_event_types_has_seventeen_named_events(self) -> None:
+        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 17)
         self.assertIn("tool_activity", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("settings_updated", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("voice_status", KNOWN_SSE_EVENT_TYPES)
+        self.assertIn("overlay_scene", KNOWN_SSE_EVENT_TYPES)
+        self.assertIn("overlay_dismiss", KNOWN_SSE_EVENT_TYPES)
+
+    def test_overlay_scene_payload_and_single_line_sse_framing(self) -> None:
+        scene_payload = build_overlay_scene_payload(
+            {
+                "reply_id": 5,
+                "question_id": 2,
+                "game_slug": "dota-2",
+                "spoken_summary": "先做 BKB。",
+                "card": {
+                    "card_type": "item_recommendation",
+                    "title": "下件装备建议",
+                    "items": [
+                        {
+                            "name": "Black King Bar",
+                            "category": "defense",
+                            "status": "buy_now",
+                            "reason_tag": "反控保命",
+                        }
+                    ],
+                },
+                "annotations": [
+                    {
+                        "annotation_id": "shop-1",
+                        "box_2d": [720, 810, 780, 890],
+                        "label": "点击购买",
+                        "style": "pulse_ring",
+                        "tone": "recommend",
+                        "step_number": 1,
+                    }
+                ],
+            }
+        )
+        self.assertEqual(scene_payload["reply_id"], 5)
+        self.assertEqual(scene_payload["annotations"][0]["box_2d"], [720, 810, 780, 890])
+        outbound = build_outbound_overlay_scene_event(
+            event_id=22,
+            scene=scene_payload,
+            timestamp_epoch=1766430205.0,
+        )
+        frame = format_sse_event(outbound)
+        parsed_id, parsed_event, parsed_envelope = _parse_single_sse_frame(frame)
+        self.assertEqual(parsed_id, "22")
+        self.assertEqual(parsed_event, "overlay_scene")
+        self.assertEqual(parsed_envelope["payload"]["card"]["card_type"], "item_recommendation")
+
+    def test_overlay_dismiss_payload_and_single_line_sse_framing(self) -> None:
+        self.assertEqual(build_overlay_dismiss_payload(), {"reason": "user_cancel"})
+        self.assertEqual(
+            build_overlay_dismiss_payload(reason="  hotkey_cancel  "),
+            {"reason": "hotkey_cancel"},
+        )
+        self.assertEqual(
+            build_overlay_dismiss_payload(reason="   "),
+            {"reason": "user_cancel"},
+        )
+        outbound = build_outbound_overlay_dismiss_event(
+            event_id=21,
+            reason="hotkey_cancel",
+            timestamp_epoch=1766430200.0,
+        )
+        frame = format_sse_event(outbound)
+        parsed_id, parsed_event, parsed_envelope = _parse_single_sse_frame(frame)
+        self.assertEqual(parsed_id, "21")
+        self.assertEqual(parsed_event, "overlay_dismiss")
+        self.assertEqual(parsed_envelope["payload"], {"reason": "hotkey_cancel"})
 
     def test_voice_status_payload_and_user_message_input_source(self) -> None:
         voice_payload = build_voice_status_payload(

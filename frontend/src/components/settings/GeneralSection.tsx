@@ -21,6 +21,16 @@ const GENERAL_RESET_FIELDS = [
   "default_pacing",
   "default_video_mode",
   "enable_session_log_default",
+  "overlay_enabled",
+  "overlay_opacity",
+  "overlay_auto_fade_seconds",
+];
+
+const OVERLAY_FADE_OPTIONS: readonly RadioPillOption<string>[] = [
+  { value: "10", label: "10s", hint: "fast" },
+  { value: "15", label: "15s", hint: "default" },
+  { value: "25", label: "25s", hint: "long" },
+  { value: "45", label: "45s", hint: "max" },
 ];
 
 export interface GeneralSectionProps {
@@ -100,6 +110,15 @@ export function GeneralSection({
   );
   const [enableSessionLogDefault, setEnableSessionLogDefault] =
     useState<boolean>(settings.values.enable_session_log_default);
+  const [overlayEnabled, setOverlayEnabled] = useState<boolean>(
+    settings.values.overlay_enabled ?? true,
+  );
+  const [overlayOpacity, setOverlayOpacity] = useState<number>(
+    settings.values.overlay_opacity ?? 0.92,
+  );
+  const [overlayAutoFadeSeconds, setOverlayAutoFadeSeconds] = useState<number>(
+    settings.values.overlay_auto_fade_seconds ?? 15,
+  );
   const [statusMessage, setStatusMessage] = useState<{
     kind: "success" | "error";
     text: string;
@@ -109,6 +128,9 @@ export function GeneralSection({
     setDefaultPacing(settings.values.default_pacing);
     setDefaultVideoMode(settings.values.default_video_mode);
     setEnableSessionLogDefault(settings.values.enable_session_log_default);
+    setOverlayEnabled(settings.values.overlay_enabled ?? true);
+    setOverlayOpacity(settings.values.overlay_opacity ?? 0.92);
+    setOverlayAutoFadeSeconds(settings.values.overlay_auto_fade_seconds ?? 15);
   }, [settings]);
 
   const handleLanguageSelect = async (nextLanguage: AppLanguage) => {
@@ -129,6 +151,9 @@ export function GeneralSection({
         default_pacing: defaultPacing,
         default_video_mode: defaultVideoMode,
         enable_session_log_default: enableSessionLogDefault,
+        overlay_enabled: overlayEnabled,
+        overlay_opacity: overlayOpacity,
+        overlay_auto_fade_seconds: overlayAutoFadeSeconds,
       });
       setStatusMessage({
         kind: "success",
@@ -238,6 +263,67 @@ export function GeneralSection({
           />
           {t("settings.general.enableSessionLog")}
         </label>
+      </div>
+
+      {/* Smart Overlay Settings */}
+      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-3">
+        <div className="text-xs font-medium text-foreground">
+          {t("settings.general.overlayTitle")}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.general.overlayDesc")}
+        </p>
+
+        <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            checked={overlayEnabled}
+            onChange={(changeEvent) =>
+              setOverlayEnabled(changeEvent.target.checked)
+            }
+            className="h-3.5 w-3.5 rounded border-border"
+          />
+          {t("settings.general.overlayEnabledLabel")}
+        </label>
+
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-overlay-opacity`}
+            className="flex items-center justify-between text-xs text-foreground"
+          >
+            <span>{t("settings.general.overlayOpacityLabel")}</span>
+            <span className="font-mono tabular-nums text-muted-foreground">
+              {Math.round(overlayOpacity * 100)}%
+            </span>
+          </label>
+          <input
+            id={`${idPrefix}-overlay-opacity`}
+            type="range"
+            min={0.35}
+            max={1}
+            step={0.01}
+            value={overlayOpacity}
+            onChange={(changeEvent) =>
+              setOverlayOpacity(Number(changeEvent.target.value))
+            }
+            className="w-full accent-primary"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-foreground">
+            {t("settings.general.overlayFadeLabel")}
+          </div>
+          <RadioPills
+            name="settings-overlay-fade"
+            legend={t("settings.general.overlayFadeLabel")}
+            value={String(overlayAutoFadeSeconds)}
+            options={OVERLAY_FADE_OPTIONS}
+            onChange={(nextValue) =>
+              setOverlayAutoFadeSeconds(Number(nextValue))
+            }
+          />
+        </div>
       </div>
 
       {isDesktopShell ? (

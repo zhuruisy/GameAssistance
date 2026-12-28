@@ -97,6 +97,7 @@ def build_langchain_chat_model(
     if provider == "gemini":
         if settings.gemini_api_key is None:
             raise EngineError("GEMINI_API_KEY is missing. Add it to .env.")
+        from google.genai import types as genai_types
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         from app.engines.gemini import default_thinking_for
@@ -108,8 +109,19 @@ def build_langchain_chat_model(
             "streaming": True,
         }
         if not model_name.startswith("gemma-"):
+            gemini_kwargs["media_resolution"] = (
+                genai_types.MediaResolution.MEDIA_RESOLUTION_HIGH
+            )
+            lowered_model_name = model_name.lower()
+            is_strong_model = (
+                model_name == settings.gemini_strong_model
+                or "neon" in lowered_model_name
+                or "pro" in lowered_model_name
+            )
             gemini_kwargs["thinking_level"] = (
-                settings.gemini_medium_thinking or default_thinking_for(model_name)
+                (settings.gemini_strong_thinking or default_thinking_for(model_name))
+                if is_strong_model
+                else (settings.gemini_medium_thinking or default_thinking_for(model_name))
             )
         return ChatGoogleGenerativeAI(**gemini_kwargs), model_name
 

@@ -1,8 +1,10 @@
 pub mod backend;
+pub mod overlay;
 pub mod shortcuts;
 pub mod windows;
 
 use backend::{BackendStatusSnapshot, BackendSupervisor};
+use overlay::{OverlayController, OverlayRuntimeSnapshot, OverlaySyncRequest};
 use shortcuts::{
     GlobalShortcutController, ShortcutRegistrationStatus, ShortcutSyncRequest,
 };
@@ -56,15 +58,59 @@ fn set_global_shortcuts_suspended(
     controller.set_suspended(&app_handle, suspended)
 }
 
+#[tauri::command]
+fn sync_overlay_target(
+    controller: tauri::State<'_, OverlayController>,
+    request: OverlaySyncRequest,
+) -> OverlayRuntimeSnapshot {
+    controller.sync_target(request)
+}
+
+#[tauri::command]
+fn get_overlay_status(
+    controller: tauri::State<'_, OverlayController>,
+) -> OverlayRuntimeSnapshot {
+    controller.status_snapshot()
+}
+
+#[tauri::command]
+fn set_overlay_interactive(
+    app_handle: AppHandle,
+    controller: tauri::State<'_, OverlayController>,
+    interactive: Option<bool>,
+) -> OverlayRuntimeSnapshot {
+    let snapshot = controller.set_interactive(interactive);
+    #[cfg(windows)]
+    if let Some(overlay_window) = app_handle.get_webview_window("overlay") {
+        let _ = overlay_window.set_ignore_cursor_events(!snapshot.interactive);
+    }
+    #[cfg(not(windows))]
+    let _ = app_handle;
+    snapshot
+}
+
+fn shutdown_desktop_services(app_handle: &AppHandle) {
+    app_handle.state::<OverlayController>().shutdown();
+    if let Some(overlay_window) = app_handle.get_webview_window("overlay") {
+        let _ = overlay_window.destroy();
+    }
+    app_handle
+        .state::<GlobalShortcutController>()
+        .unregister_all(app_handle);
+    app_handle.state::<BackendSupervisor>().shutdown();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend_supervisor = BackendSupervisor::new_default();
     let startup_supervisor = backend_supervisor.clone();
+    let overlay_controller = OverlayController::new_default();
     let shortcut_controller =
         GlobalShortcutController::new_for_supervisor(backend_supervisor.clone());
 
     let application = tauri::Builder::default()
         .manage(backend_supervisor)
+        .manage(overlay_controller)
         .manage(shortcut_controller)
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -81,18 +127,48 @@ pub fn run() {
             capture_window_thumbnail,
             sync_global_shortcuts,
             get_global_shortcut_statuses,
-            set_global_shortcuts_suspended
+            set_global_shortcuts_suspended,
+            sync_overlay_target,
+            get_overlay_status,
+            set_overlay_interactive
         ])
-        .setup(move |_application| {
+        .setup(move |application| {
+            let app_handle_for_hotkey = application.handle().clone();
+            application
+                .state::<GlobalShortcutController>()
+                .set_local_overlay_toggle_handler(move || {
+                    let snapshot = app_handle_for_hotkey
+                        .state::<OverlayController>()
+                        .set_interactive(None);
+                    #[cfg(windows)]
+                    if let Some(overlay_window) =
+                        app_handle_for_hotkey.get_webview_window("overlay")
+                    {
+                        let _ = overlay_window.set_ignore_cursor_events(!snapshot.interactive);
+                    }
+                });
+            #[cfg(windows)]
+            if let Some(overlay_window) = application.get_webview_window("overlay") {
+                let _ = overlay_window.set_ignore_cursor_events(true);
+                if let Ok(hwnd) = overlay_window.hwnd() {
+                    application
+                        .state::<OverlayController>()
+                        .attach_overlay_hwnd(hwnd.0 as usize as u64);
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = application;
             startup_supervisor.start_in_background();
             Ok(())
         })
         .on_window_event(|window, window_event| {
-            if matches!(window_event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
-                window
-                    .state::<GlobalShortcutController>()
-                    .unregister_all(window.app_handle());
-                window.state::<BackendSupervisor>().shutdown();
+            if window.label() == "main"
+                && matches!(
+                    window_event,
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                )
+            {
+                shutdown_desktop_services(window.app_handle());
             }
         })
         .build(tauri::generate_context!())
@@ -103,10 +179,7 @@ pub fn run() {
             run_event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
-            application_handle
-                .state::<GlobalShortcutController>()
-                .unregister_all(application_handle);
-            application_handle.state::<BackendSupervisor>().shutdown();
+            shutdown_desktop_services(application_handle);
         }
     });
 }

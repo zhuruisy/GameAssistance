@@ -61,6 +61,16 @@ _TOOLS_EXPORTS = frozenset(
         "summarize_latest_session_log",
     }
 )
+_ROUTER_EXPORTS = frozenset(
+    {
+        "AGENT_ENTRANCE_DECISION_QUESTIONS",
+        "AgentComplexity",
+        "AgentRouteDecision",
+        "DEFAULT_AGENT_ROUTER_TIMEOUT_SECONDS",
+        "classify_agent_query_heuristic",
+        "route_outer_agent_request",
+    }
+)
 
 
 def create_agent_backend(
@@ -94,16 +104,24 @@ def __getattr__(attribute_name: str) -> Any:
         from app.agent import tools
 
         return getattr(tools, attribute_name)
+    if attribute_name in _ROUTER_EXPORTS:
+        from app.agent import router
+
+        return getattr(router, attribute_name)
     raise AttributeError(f"module {__name__!r} has no attribute {attribute_name!r}")
 
 
 __all__ = [
+    "AGENT_ENTRANCE_DECISION_QUESTIONS",
     "AgentBackend",
+    "AgentComplexity",
+    "AgentRouteDecision",
     "AgentRunRequest",
     "AgentRuntimePort",
     "AgentStreamEvent",
     "BuildOrUpdateGameWikiInput",
     "ControlWatchSessionInput",
+    "DEFAULT_AGENT_ROUTER_TIMEOUT_SECONDS",
     "EmptyToolInput",
     "GAME_WIKI_JSON_SCHEMA",
     "GAME_WIKI_SYSTEM_PROMPT",
@@ -123,10 +141,12 @@ __all__ = [
     "build_game_wiki_files",
     "build_langchain_chat_model",
     "build_langchain_messages",
+    "classify_agent_query_heuristic",
     "create_agent_backend",
     "extract_json_object",
     "redact_configured_secrets",
     "resolve_agent_model",
+    "route_outer_agent_request",
     "summarize_latest_session_log",
     "summarize_tool_arguments",
     "summarize_tool_result",

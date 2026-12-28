@@ -22,7 +22,8 @@ export type ShortcutActionId =
   | "push_to_talk"
   | "cancel"
   | "mute"
-  | "toggle_pause";
+  | "toggle_pause"
+  | "toggle_overlay_interactive";
 
 export type ShortcutRegistrationState =
   | "registered"
@@ -60,6 +61,7 @@ export interface ShortcutSyncRequestPayload {
   readonly shortcut_cancel: string | null;
   readonly shortcut_mute: string | null;
   readonly shortcut_pause: string | null;
+  readonly shortcut_overlay_toggle?: string | null;
   readonly voice_trigger_mode: VoiceTriggerMode;
 }
 
@@ -68,6 +70,30 @@ export interface ShortcutRegistrationStatusPayload {
   readonly shortcut: string | null;
   readonly state: ShortcutRegistrationState;
   readonly detail: string | null;
+}
+
+export interface OverlaySyncRequestPayload {
+  readonly active: boolean;
+  readonly enabled: boolean;
+  readonly target_hwnd: number | null;
+  readonly target_title: string | null;
+}
+
+export interface OverlayWindowRectPayload {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface OverlayRuntimeSnapshotPayload {
+  readonly active: boolean;
+  readonly enabled: boolean;
+  readonly resolved_target_hwnd: number | null;
+  readonly overlay_visible: boolean;
+  readonly interactive?: boolean;
+  readonly target_rect: OverlayWindowRectPayload | null;
+  readonly cursor_normalized: readonly [number, number] | null;
 }
 
 export const DESKTOP_LAYOUT_MODE_STORAGE_KEY =
@@ -85,6 +111,11 @@ export function isTauriDesktopRuntime(
   targetWindow?: RuntimeWindowLike,
 ): boolean {
   return isTauriRuntimeWindow(targetWindow);
+}
+
+export function isOverlayWindowUrl(search?: string): boolean {
+  const rawSearch = search ?? globalThis.location?.search ?? "";
+  return new URLSearchParams(rawSearch).get("window") === "overlay";
 }
 
 export function loadSavedDesktopLayoutMode(): DesktopWindowLayoutMode {
@@ -211,5 +242,38 @@ export async function captureDesktopWindowThumbnail(
   return invoke<WindowThumbnailResult>("capture_window_thumbnail", {
     hwnd,
     maxWidth,
+  });
+}
+
+export async function syncDesktopOverlayTarget(
+  request: OverlaySyncRequestPayload,
+  targetWindow?: RuntimeWindowLike,
+): Promise<OverlayRuntimeSnapshotPayload | null> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return null;
+  }
+  return invoke<OverlayRuntimeSnapshotPayload>("sync_overlay_target", {
+    request,
+  });
+}
+
+export async function fetchDesktopOverlayStatus(
+  targetWindow?: RuntimeWindowLike,
+): Promise<OverlayRuntimeSnapshotPayload | null> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return null;
+  }
+  return invoke<OverlayRuntimeSnapshotPayload>("get_overlay_status");
+}
+
+export async function setDesktopOverlayInteractive(
+  interactive: boolean | null,
+  targetWindow?: RuntimeWindowLike,
+): Promise<OverlayRuntimeSnapshotPayload | null> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return null;
+  }
+  return invoke<OverlayRuntimeSnapshotPayload>("set_overlay_interactive", {
+    interactive,
   });
 }

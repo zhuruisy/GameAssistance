@@ -373,6 +373,17 @@ class FakeAgentRuntimePort:
         self.reloaded_slugs.append(game_slug)
         return {"reloaded": True, "game_slug": game_slug or self.game_slug}
 
+    async def present_overlay_scene(
+        self,
+        scene_input: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self.actions.append(("present_overlay_scene", dict(scene_input)))
+        return {
+            "ok": True,
+            "card_type": (scene_input.get("card") or {}).get("card_type"),
+            "annotations_count": len(scene_input.get("annotations") or ()),
+        }
+
 
 class TestAgentLazyAndIsolation(unittest.TestCase):
     """Verify PEP 562 lazy loading and strict zero-FastAPI boundary."""
@@ -1052,7 +1063,7 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
                 engine_factory=_make_temp_engine,
                 ocr_callable=_fake_ocr,
             )
-            self.assertEqual(len(tools), 8)
+            self.assertEqual(len(tools), 9)
             tool_by_name = {tool_item.name: tool_item for tool_item in tools}
 
             # 1. web_search_game_info
@@ -1179,6 +1190,216 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
             recorded_actions = [name for name, _ in runtime.actions]
             for expected_action in ("start", "pause", "resume", "mute", "unmute", "stop"):
                 self.assertIn(expected_action, recorded_actions)
+
+            # 9. present_smart_overlay
+            overlay_output = json.loads(
+                await tool_by_name["present_smart_overlay"].ainvoke(
+                    {
+                        "card_type": "item_recommendation",
+                        "title": "下件装备",
+                        "items": [
+                            {
+                                "name": "Black King Bar",
+                                "status": "buy_now",
+                                "category": "defense",
+                                "reason_tag": "反控",
+                            }
+                        ],
+                        "annotations": [
+                            {
+                                "annotation_id": "shop-1",
+                                "box_2d": [720, 810, 790, 900],
+                                "label": "点击购买",
+                                "style": "pulse_ring",
+                                "tone": "recommend",
+                                "step_number": 1,
+                            }
+                        ],
+                    }
+                )
+            )
+            self.assertTrue(overlay_output["ok"])
+            self.assertEqual(overlay_output["card_type"], "item_recommendation")
+            self.assertEqual(overlay_output["annotations_count"], 1)
+
+            # Verify Step 21e path + text_overlays + zones + new card pass-through.
+            route_output = json.loads(
+                await tool_by_name["present_smart_overlay"].ainvoke(
+                    {
+                        "card_type": "win_condition",
+                        "title": "先避战刷三角区",
+                        "win_verdict": "farm_avoid",
+                        "advantage_score": -25,
+                        "ally_edge_tags": ["后期更强"],
+                        "enemy_risk_tags": ["潮汐有大"],
+                        "paths": [
+                            {
+                                "path_id": "farm-route",
+                                "points": [[860, 120], [820, 160], [790, 130]],
+                                "interpolation": "curve",
+                                "line_style": "animated_flow",
+                                "tone": "recommend",
+                                "label": "安全发育路线",
+                            }
+                        ],
+                        "text_overlays": [
+                            {
+                                "overlay_id": "tx-1",
+                                "box_2d": [650, 40, 760, 320],
+                                "placement": "cover",
+                                "title": "译文",
+                                "lines": [{"speaker": "Enemy", "text": "打盾", "tone": "enemy"}],
+                            }
+                        ],
+                        "zones": [
+                            {
+                                "zone_id": "danger-1",
+                                "box_2d": [450, 460, 560, 620],
+                                "shape": "ellipse",
+                                "tone": "warning",
+                                "label": "无视野区",
+                            }
+                        ],
+                    }
+                )
+            )
+            self.assertTrue(route_output["ok"])
+            self.assertEqual(route_output["card_type"], "win_condition")
+
+
+class TestAgentRouterAndHighResModel(unittest.IsolatedAsyncioTestCase):
+    """Step 21f tests: entrance Decision Router, Gemini HIGH media_resolution, and OpenData Wiki prompt."""
+
+    async def test_route_outer_agent_request_switches_light_deep_and_fine_grounding(self) -> None:
+        from app.agent import (
+            classify_agent_query_heuristic,
+            route_outer_agent_request,
+        )
+
+        settings = Settings(
+            _env_file=None,
+            engine="gemini",
+            gemini_api_key=SecretStr("AIza-fake"),
+            gemini_medium_model="gemini-4-helium",
+            gemini_strong_model="gemini-4-neon",
+            agent_model="gemini:gemini-4-neon",
+            agent_auto_routing=True,
+        )
+
+        # 1. Decision API routes translation -> light_execution (Helium).
+        async def _fake_light_decide(*, text: str, questions: Any) -> dict[str, Any]:
+            self.assertIn("翻译一下", text)
+            self.assertIn("agent_complexity", questions)
+            self.assertIn("needs_fine_grounding", questions)
+            return {
+                "answers": {
+                    "agent_complexity": {"choice": "light_execution", "confidence": 0.94},
+                    "needs_fine_grounding": {"probability": 0.03},
+                },
+                "latency_seconds": 0.21,
+            }
+
+        light_decision = await route_outer_agent_request(
+            user_text="赶紧帮我翻译一下聊天框在说什么",
+            settings=settings,
+            decision_callable=_fake_light_decide,
+            active_game_slug="dota-2",
+            watch_active=True,
+        )
+        self.assertEqual(light_decision.complexity, "light_execution")
+        self.assertEqual(light_decision.resolved_model, "gemini-4-helium")
+        self.assertFalse(light_decision.needs_fine_grounding)
+        self.assertTrue(light_decision.used_decision_api)
+
+        # 2. Decision API routes route planning -> deep_planning (Neon).
+        async def _fake_deep_decide(*, text: str, questions: Any) -> dict[str, Any]:
+            return {
+                "answers": {
+                    "agent_complexity": {"choice": "deep_planning", "confidence": 0.91},
+                    "needs_fine_grounding": {"probability": 0.12},
+                },
+                "latency_seconds": 0.24,
+            }
+
+        deep_decision = await route_outer_agent_request(
+            user_text="帮我规划一下这波逆风刷野路线",
+            settings=settings,
+            decision_callable=_fake_deep_decide,
+        )
+        self.assertEqual(deep_decision.complexity, "deep_planning")
+        self.assertEqual(deep_decision.resolved_model, "gemini-4-neon")
+        self.assertFalse(deep_decision.needs_fine_grounding)
+
+        # 3. Fine-grounding request forces Neon + needs_fine_grounding=True.
+        async def _fake_grounding_decide(*, text: str, questions: Any) -> dict[str, Any]:
+            return {
+                "answers": {
+                    "agent_complexity": {"choice": "light_execution", "confidence": 0.7},
+                    "needs_fine_grounding": {"probability": 0.92},
+                },
+                "latency_seconds": 0.19,
+            }
+
+        grounding_decision = await route_outer_agent_request(
+            user_text="帮我高亮一下幻影长矛手在哪",
+            settings=settings,
+            decision_callable=_fake_grounding_decide,
+        )
+        self.assertEqual(grounding_decision.complexity, "deep_planning")
+        self.assertEqual(grounding_decision.resolved_model, "gemini-4-neon")
+        self.assertTrue(grounding_decision.needs_fine_grounding)
+
+        # 4. Failing Decisions API falls back cleanly to bilingual heuristics.
+        async def _failing_decide(*, text: str, questions: Any) -> dict[str, Any]:
+            raise RuntimeError("network hiccup")
+
+        fallback_light = await route_outer_agent_request(
+            user_text="翻译一下他们说了啥",
+            settings=settings,
+            decision_callable=_failing_decide,
+        )
+        self.assertFalse(fallback_light.used_decision_api)
+        self.assertEqual(fallback_light.resolved_model, "gemini-4-helium")
+        self.assertEqual(classify_agent_query_heuristic("highlight Phantom Lancer"), ("deep_planning", True))
+
+        # 5. Disabling agent_auto_routing respects pinned agent_model.
+        pinned_settings = settings.model_copy(update={"agent_auto_routing": False})
+        pinned_decision = await route_outer_agent_request(
+            user_text="翻译一下",
+            settings=pinned_settings,
+            decision_callable=_fake_light_decide,
+        )
+        self.assertEqual(pinned_decision.route_reason, "auto_routing_disabled")
+        self.assertEqual(pinned_decision.resolved_model, "gemini-4-neon")
+
+    def test_gemini_langchain_model_enables_high_media_resolution(self) -> None:
+        from google.genai import types as genai_types
+
+        settings = Settings(
+            _env_file=None,
+            engine="gemini",
+            gemini_api_key=SecretStr("AIza-fake-local"),
+            gemini_medium_model="gemini-4-helium",
+            gemini_strong_model="gemini-4-neon",
+            gemini_strong_thinking="low",
+        )
+        chat_model, model_name = build_langchain_chat_model(
+            settings,
+            model_override="gemini:gemini-4-neon",
+        )
+        self.assertEqual(model_name, "gemini-4-neon")
+        self.assertEqual(
+            chat_model.media_resolution,
+            genai_types.MediaResolution.MEDIA_RESOLUTION_HIGH,
+        )
+
+    def test_wiki_prompt_includes_opendata_and_spatial_layout_sections(self) -> None:
+        from app.agent.wiki import GAME_WIKI_SYSTEM_PROMPT, GAME_WIKI_SYSTEM_PROMPT_EN
+
+        self.assertIn("OpenData", GAME_WIKI_SYSTEM_PROMPT)
+        self.assertIn("HUD", GAME_WIKI_SYSTEM_PROMPT)
+        self.assertIn("OpenData", GAME_WIKI_SYSTEM_PROMPT_EN)
+        self.assertIn("spatial layout", GAME_WIKI_SYSTEM_PROMPT_EN)
 
 
 if __name__ == "__main__":

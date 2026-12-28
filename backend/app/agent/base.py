@@ -8,7 +8,7 @@ decoupled from LangChain internals and ``import app.agent`` remains instant.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -153,6 +153,13 @@ class AgentRuntimePort(Protocol):
         game_slug: str | None = None,
     ) -> dict[str, Any]:
         """Hot-reload ``games/<slug>/`` wiki, templates, and HUD OCR regions."""
+        ...
+
+    async def present_overlay_scene(
+        self,
+        scene_input: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Hydrate and broadcast a structured visual scene to Overlay HUD & chat."""
         ...
 
 

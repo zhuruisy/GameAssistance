@@ -35,14 +35,16 @@ pub enum ShortcutAction {
     Cancel,
     Mute,
     TogglePause,
+    ToggleOverlayInteractive,
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 4] = [
+    pub const ALL: [ShortcutAction; 5] = [
         ShortcutAction::PushToTalk,
         ShortcutAction::Cancel,
         ShortcutAction::Mute,
         ShortcutAction::TogglePause,
+        ShortcutAction::ToggleOverlayInteractive,
     ];
 
     pub fn display_label(self) -> &'static str {
@@ -51,6 +53,7 @@ impl ShortcutAction {
             ShortcutAction::Cancel => "立即闭嘴",
             ShortcutAction::Mute => "静音切换",
             ShortcutAction::TogglePause => "暂停/恢复观战",
+            ShortcutAction::ToggleOverlayInteractive => "解锁/锁定 Overlay",
         }
     }
 }
@@ -75,6 +78,8 @@ pub struct ShortcutSyncRequest {
     pub shortcut_mute: Option<String>,
     pub shortcut_pause: Option<String>,
     #[serde(default)]
+    pub shortcut_overlay_toggle: Option<String>,
+    #[serde(default)]
     pub voice_trigger_mode: VoiceTriggerMode,
 }
 
@@ -85,6 +90,7 @@ impl ShortcutSyncRequest {
             ShortcutAction::Cancel => self.shortcut_cancel.as_deref(),
             ShortcutAction::Mute => self.shortcut_mute.as_deref(),
             ShortcutAction::TogglePause => self.shortcut_pause.as_deref(),
+            ShortcutAction::ToggleOverlayInteractive => self.shortcut_overlay_toggle.as_deref(),
         };
         raw.map(str::trim).filter(|value| !value.is_empty())
     }
@@ -116,6 +122,7 @@ pub enum ShortcutDispatchJob {
     Cancel,
     Mute,
     TogglePause,
+    ToggleOverlayInteractive,
 }
 
 impl ShortcutDispatchJob {
@@ -130,6 +137,7 @@ impl ShortcutDispatchJob {
             ShortcutDispatchJob::TogglePause => {
                 ("/api/session/toggle-pause", r#"{"from_hotkey":true}"#)
             }
+            ShortcutDispatchJob::ToggleOverlayInteractive => ("", ""),
         }
     }
 }
@@ -235,6 +243,9 @@ impl ShortcutRuntimeCore {
                     (ShortcutAction::Cancel, _) => Some(ShortcutDispatchJob::Cancel),
                     (ShortcutAction::Mute, _) => Some(ShortcutDispatchJob::Mute),
                     (ShortcutAction::TogglePause, _) => Some(ShortcutDispatchJob::TogglePause),
+                    (ShortcutAction::ToggleOverlayInteractive, _) => {
+                        Some(ShortcutDispatchJob::ToggleOverlayInteractive)
+                    }
                 }
             }
             ShortcutState::Released => {
@@ -302,10 +313,13 @@ pub fn send_localhost_post(
     status_line.starts_with("HTTP/1.1 2") || status_line.starts_with("HTTP/1.0 2")
 }
 
+type LocalOverlayToggleHandler = Arc<dyn Fn() + Send + Sync + 'static>;
+
 #[derive(Clone)]
 pub struct GlobalShortcutController {
     core: Arc<Mutex<ShortcutRuntimeCore>>,
     dispatch_sender: mpsc::Sender<ShortcutDispatchJob>,
+    local_overlay_toggle: Arc<Mutex<Option<LocalOverlayToggleHandler>>>,
 }
 
 impl GlobalShortcutController {
@@ -347,6 +361,16 @@ impl GlobalShortcutController {
         Self {
             core: Arc::new(Mutex::new(ShortcutRuntimeCore::default())),
             dispatch_sender: sender,
+            local_overlay_toggle: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_local_overlay_toggle_handler<F>(&self, handler: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        if let Ok(mut guard) = self.local_overlay_toggle.lock() {
+            *guard = Some(Arc::new(handler));
         }
     }
 
@@ -360,6 +384,14 @@ impl GlobalShortcutController {
             core.process_shortcut_event(shortcut, state)
         };
         if let Some(job) = maybe_job {
+            if job == ShortcutDispatchJob::ToggleOverlayInteractive {
+                if let Ok(guard) = self.local_overlay_toggle.lock() {
+                    if let Some(handler) = guard.as_ref() {
+                        handler();
+                    }
+                }
+                return;
+            }
             let _ = self.dispatch_sender.send(job);
         }
     }
@@ -488,12 +520,17 @@ mod tests {
             shortcut_cancel: Some("F8".to_string()),
             shortcut_mute: Some("   ".to_string()),
             shortcut_pause: Some("NotARealKey+ZZZ".to_string()),
+            shortcut_overlay_toggle: Some("Alt+Shift+O".to_string()),
             voice_trigger_mode: VoiceTriggerMode::Hold,
         };
 
         let plan = parse_and_validate_bindings(&request);
-        assert_eq!(plan.valid_entries.len(), 1);
+        assert_eq!(plan.valid_entries.len(), 2);
         assert_eq!(plan.valid_entries[0].0, ShortcutAction::PushToTalk);
+        assert_eq!(
+            plan.valid_entries[1].0,
+            ShortcutAction::ToggleOverlayInteractive
+        );
 
         let status_by_action: HashMap<ShortcutAction, &ShortcutRegistrationStatus> = plan
             .initial_statuses

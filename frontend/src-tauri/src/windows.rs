@@ -229,6 +229,51 @@ pub fn filter_and_sort_windows(
         .collect()
 }
 
+/// Pick the best matching window handle for a title query while preserving Z-order.
+///
+/// Priority order:
+/// 1. Non-minimized exact case-insensitive title match;
+/// 2. Non-minimized case-insensitive substring match;
+/// 3. Minimized exact or substring match.
+pub fn find_best_matching_window_hwnd(
+    candidates: &[CapturableWindowInfo],
+    title_query: &str,
+) -> Option<u64> {
+    let trimmed_query = title_query.trim();
+    if trimmed_query.is_empty() {
+        return None;
+    }
+    let lowered_query = trimmed_query.to_lowercase();
+
+    if let Some(window) = candidates
+        .iter()
+        .find(|candidate| !candidate.is_minimized && candidate.title.trim().to_lowercase() == lowered_query)
+    {
+        return Some(window.hwnd);
+    }
+    if let Some(window) = candidates.iter().find(|candidate| {
+        !candidate.is_minimized && candidate.title.to_lowercase().contains(&lowered_query)
+    }) {
+        return Some(window.hwnd);
+    }
+    if let Some(window) = candidates
+        .iter()
+        .find(|candidate| candidate.title.trim().to_lowercase() == lowered_query)
+    {
+        return Some(window.hwnd);
+    }
+    candidates
+        .iter()
+        .find(|candidate| candidate.title.to_lowercase().contains(&lowered_query))
+        .map(|candidate| candidate.hwnd)
+}
+
+/// Resolve a live top-level window handle matching `title_query`.
+pub fn resolve_window_hwnd_by_title(title_query: &str) -> Option<u64> {
+    let candidates = enumerate_capturable_windows().ok()?;
+    find_best_matching_window_hwnd(&candidates, title_query)
+}
+
 /// Enumerate currently open capturable top-level windows on Windows.
 #[cfg(windows)]
 pub fn enumerate_capturable_windows() -> Result<Vec<CapturableWindowInfo>, String> {
@@ -830,7 +875,8 @@ fn capture_window_thumbnail_win32(
 mod tests {
     use super::{
         compute_thumbnail_dimensions, encode_bgra_to_jpeg_data_url, filter_and_sort_windows,
-        is_effectively_blank_bgra, CapturableWindowInfo, RawWindowCandidate, ThumbnailStatus,
+        find_best_matching_window_hwnd, is_effectively_blank_bgra, CapturableWindowInfo,
+        RawWindowCandidate, ThumbnailStatus,
     };
 
     fn make_candidate(
@@ -1016,6 +1062,54 @@ mod tests {
             .expect("JPEG encoding should succeed");
         assert!(data_url.starts_with("data:image/jpeg;base64,"));
         assert!(data_url.len() > 64);
+    }
+
+    #[test]
+    fn finds_best_matching_window_hwnd_preferring_active_exact_then_substring() {
+        let candidates = vec![
+            CapturableWindowInfo {
+                hwnd: 101,
+                title: "Dota 2".to_string(),
+                process_name: Some("dota2.exe".to_string()),
+                process_id: 10,
+                width: 1920,
+                height: 1080,
+                is_minimized: true,
+                is_likely_utility: false,
+            },
+            CapturableWindowInfo {
+                hwnd: 202,
+                title: "Dota 2 Wiki - Browser".to_string(),
+                process_name: Some("chrome.exe".to_string()),
+                process_id: 20,
+                width: 1280,
+                height: 720,
+                is_minimized: false,
+                is_likely_utility: true,
+            },
+            CapturableWindowInfo {
+                hwnd: 303,
+                title: "Dota 2".to_string(),
+                process_name: Some("dota2.exe".to_string()),
+                process_id: 30,
+                width: 2560,
+                height: 1440,
+                is_minimized: false,
+                is_likely_utility: false,
+            },
+        ];
+
+        assert_eq!(find_best_matching_window_hwnd(&candidates, ""), None);
+        assert_eq!(find_best_matching_window_hwnd(&candidates, "   "), None);
+        assert_eq!(find_best_matching_window_hwnd(&candidates, "dota 2"), Some(303));
+        assert_eq!(find_best_matching_window_hwnd(&candidates, "wiki"), Some(202));
+        assert_eq!(find_best_matching_window_hwnd(&candidates, "unknown"), None);
+
+        let only_minimized = vec![candidates[0].clone()];
+        assert_eq!(
+            find_best_matching_window_hwnd(&only_minimized, "dota 2"),
+            Some(101)
+        );
     }
 
     #[cfg(windows)]

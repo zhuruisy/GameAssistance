@@ -10,6 +10,7 @@ import type {
   ToolActivityItem,
 } from "../types/events";
 import { Badge } from "./ui/badge";
+import { SmartVisualCardView } from "./smart/SmartVisualCardView";
 
 export interface ChatMessageRowProps {
   item: ChatMessageItem;
@@ -53,6 +54,8 @@ function getToolDisplayLabel(
       return t("chat.tool.calibrate_game_hud_ocr");
     case "control_watch_session":
       return t("chat.tool.control_watch_session");
+    case "present_smart_overlay":
+      return t("chat.tool.present_smart_overlay");
     default:
       return null;
   }
@@ -286,6 +289,10 @@ export function ChatMessageRow({
             </Streamdown>
           </div>
         )}
+
+        {item.overlayScene ? (
+          <SmartVisualCardView scene={item.overlayScene} surface="chat" />
+        ) : null}
 
         {showTelemetry ? (
           <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-muted-foreground">

@@ -213,16 +213,23 @@ class SettingsUpdateRequest(BaseModel):
     openai_medium_model: str | None = None
     openai_strong_model: str | None = None
     agent_model: str | None = None
+    agent_auto_routing: bool | None = None
 
     app_language: AppLanguage | None = None
     default_pacing: PacingOption | None = None
     default_video_mode: VideoModeOption | None = None
     enable_session_log_default: bool | None = None
+    overlay_enabled: bool | None = None
+    overlay_opacity: float | None = Field(
+        default=None, ge=0.35, le=1.0, allow_inf_nan=False
+    )
+    overlay_auto_fade_seconds: int | None = Field(default=None, ge=5, le=60)
 
     shortcut_ptt: str | None = None
     shortcut_cancel: str | None = None
     shortcut_mute: str | None = None
     shortcut_pause: str | None = None
+    shortcut_overlay_toggle: str | None = None
     voice_trigger_mode: VoiceTriggerModeOption | None = None
     voice_in_game_mode: VoiceInGameModeOption | None = None
     voice_input_device: str | None = None
@@ -232,7 +239,13 @@ class SettingsUpdateRequest(BaseModel):
 
     reset_fields: list[str] = Field(default_factory=list)
 
-    @field_validator("tts_volume", "tts_speed", mode="before")
+    @field_validator(
+        "tts_volume",
+        "tts_speed",
+        "overlay_opacity",
+        "overlay_auto_fade_seconds",
+        mode="before",
+    )
     @classmethod
     def _reject_boolean_numbers(cls, value: Any) -> Any:
         if isinstance(value, bool):
@@ -373,12 +386,50 @@ class VoiceTestRequest(BaseModel):
         return stripped if stripped else None
 
 
+class GameWikiUpdateRequest(BaseModel):
+    """Validated JSON request body for ``PATCH /api/wiki``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    game_name: str
+    wiki_markdown: str = Field(max_length=12000)
+    state_template_markdown: str | None = Field(default=None, max_length=2000)
+    pacing: PacingOption | None = None
+
+    @field_validator("game_name")
+    @classmethod
+    def _validate_wiki_game_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("game_name must not be empty.")
+        return stripped
+
+
+class GameWikiBuildRequest(BaseModel):
+    """Validated JSON request body for ``POST /api/wiki/build``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    game_name: str
+    focus_topic: str = Field(default="", max_length=300)
+
+    @field_validator("game_name")
+    @classmethod
+    def _validate_build_game_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("game_name must not be empty.")
+        return stripped
+
+
 __all__ = [
     "ApiKeyProvider",
     "ChatMode",
     "ChatRequest",
     "DEFAULT_TTS_PREVIEW_TEXT",
     "DEFAULT_TTS_PREVIEW_TEXT_BY_LANGUAGE",
+    "GameWikiBuildRequest",
+    "GameWikiUpdateRequest",
     "HotkeyActionRequest",
     "MuteRequest",
     "ProviderModelsRequest",
