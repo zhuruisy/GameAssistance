@@ -19,16 +19,6 @@ GameAssistance runs quietly beside your game. Whenever you want to plan a farmin
 
 > <img src="https://antigravity.google/assets/image/antigravity-logo.png" alt="Google Antigravity" width="18" align="absmiddle" /> Built with [**Google Antigravity**](https://antigravity.google) and [**Gemini**](https://deepmind.google/technologies/gemini/).
 
-## What It Helps You Do
-
-- **Minimap Route & Situation Planning:** Ask where to farm safely or whether to take a fight — draws animated routes and danger zones directly over the game screen alongside win-condition and threat cards.
-- **Item Builds, Affixes & Guide Lookup:** Ask what to buy next, how much gold is missing for a recipe, or whether to keep or reroll an affix — combines live screen reading with web search and OpenData stats to pop up visual item and affix cards.
-- **Instant Screen Translation & Timers:** Translate foreign in-game chat right beside the chat box or start objective and cooldown timers through fast, low-latency routing.
-- **Per-Game Knowledge Wiki & Quiet Background Awareness:** Builds and edits a local `wiki.md` (rules, HUD layout, OpenData endpoints) per game, locks match rosters and HUD numbers silently in the background, and stays **100% quiet by default** until you ask (optional proactive companion chatter toggle in Settings).
-- **Live Event-Driven Animations & 6 Color Palettes:** Real-time animated SVG micro-icons (`react-useanimations`) mirror each exact backend thinking phase and tool sub-step (search, verify, Wiki draft, zoom-refine), paired with **6 switchable dark OKLCH color palettes** (default: Nebula Indigo) and a free-drag / 5-corner Smart Overlay (`Alt+Shift+O`).
-
----
-
 ## In Action
 
 > Captured from real local recordings (`Dota 2` & `The Bazaar`) running through the live `SessionController`, `gemini-decision-2` router, `gemini-4-neon` / `gemini-4-helium`, and compiled React Smart Overlay UI.
@@ -50,6 +40,16 @@ GameAssistance runs quietly beside your game. Whenever you want to plan a farmin
 ![6 OKLCH color palettes and Alt+Shift+O overlay drag demo](docs/media/demo-palettes-and-drag.gif)
 
 *Instant zero-reload switching across all 6 themes (**Nebula Indigo**, **Aurora Cyan**, **Emerald Jade**, **Amethyst Dusk**, **Crimson Rose**, **Warm Amber**), followed by unlocking and dragging the Smart Overlay to snap flush top-right with inward edge alignment.*
+
+---
+
+## What It Helps You Do
+
+- **Minimap Route & Situation Planning:** Ask where to farm safely or whether to take a fight — draws animated routes and danger zones directly over the game screen alongside win-condition and threat cards.
+- **Item Builds, Affixes & Guide Lookup:** Ask what to buy next, how much gold is missing for a recipe, or whether to keep or reroll an affix — combines live screen reading with web search and OpenData stats to pop up visual item and affix cards.
+- **Instant Screen Translation & Timers:** Translate foreign in-game chat right beside the chat box or start objective and cooldown timers through fast, low-latency routing.
+- **Per-Game Knowledge Wiki & Quiet Background Awareness:** Builds and edits a local `wiki.md` (rules, HUD layout, OpenData endpoints) per game, locks match rosters and HUD numbers silently in the background, and stays **100% quiet by default** until you ask (optional proactive companion chatter toggle in Settings).
+- **Live Event-Driven Animations & 6 Color Palettes:** Real-time animated SVG micro-icons (`react-useanimations`) mirror each exact backend thinking phase and tool sub-step (search, verify, Wiki draft, zoom-refine), paired with **6 switchable dark OKLCH color palettes** (default: Nebula Indigo) and a free-drag / 5-corner Smart Overlay (`Alt+Shift+O`).
 
 ---
 
