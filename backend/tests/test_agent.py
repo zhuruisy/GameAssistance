@@ -275,6 +275,16 @@ class FakeAgentRuntimePort:
         self.actions: list[tuple[str, dict[str, Any]]] = []
         self.reloaded_slugs: list[str | None] = []
         self.bootstrap_calls: list[bool] = []
+        self.reported_sub_steps: list[tuple[str, str, str]] = []
+
+    def report_tool_sub_step(
+        self,
+        *,
+        tool_name: str,
+        sub_step: str,
+        detail: str = "",
+    ) -> None:
+        self.reported_sub_steps.append((tool_name, sub_step, detail))
 
     @property
     def games_directory(self) -> Path:
@@ -1265,6 +1275,30 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(route_output["ok"])
             self.assertEqual(route_output["card_type"], "win_condition")
+            self.assertIn(
+                ("web_search_game_info", "searching_web", "Dota 2 7.38 BKB"),
+                runtime.reported_sub_steps,
+            )
+            self.assertIn(
+                ("web_search_game_info", "verifying_sources", "1"),
+                runtime.reported_sub_steps,
+            )
+            self.assertIn(
+                ("build_or_update_game_wiki", "drafting_wiki", "Dota 2"),
+                runtime.reported_sub_steps,
+            )
+            self.assertIn(
+                ("build_or_update_game_wiki", "saving_wiki", "dota-2"),
+                runtime.reported_sub_steps,
+            )
+            self.assertIn(
+                ("calibrate_game_hud_ocr", "detecting_ocr_boxes", ""),
+                runtime.reported_sub_steps,
+            )
+            self.assertIn(
+                ("calibrate_game_hud_ocr", "claiming_hud_regions", "1"),
+                runtime.reported_sub_steps,
+            )
 
 
 class TestAgentRouterAndHighResModel(unittest.IsolatedAsyncioTestCase):

@@ -1,4 +1,4 @@
-import { Loader2, Mic, SendHorizontal, Square, X } from "lucide-react";
+import { Mic, SendHorizontal, Square, X } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -18,6 +18,7 @@ import type {
   VoiceStatusPayload,
   VoiceTriggerMode,
 } from "../types/events";
+import { AnimatedEventIcon } from "./ui/AnimatedEventIcon";
 import { Button } from "./ui/button";
 
 const POST_COMPOSITION_GUARD_MILLISECONDS = 50;
@@ -285,11 +286,16 @@ export function QuestionComposer({
           >
             <div className="flex min-w-0 items-center gap-2">
               {isVoiceRecording ? (
-                <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive" />
+                <AnimatedEventIcon
+                  variant="voice_recording"
+                  size={15}
+                  className="text-destructive"
+                />
               ) : (
-                <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
-                  aria-hidden="true"
+                <AnimatedEventIcon
+                  variant="voice_transcribing"
+                  size={15}
+                  className="text-primary"
                 />
               )}
               <span className="truncate font-medium">
@@ -380,7 +386,7 @@ export function QuestionComposer({
               className="h-9 w-9 shrink-0 select-none touch-none"
             >
               {isVoiceTranscribing ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <AnimatedEventIcon variant="voice_transcribing" size={16} />
               ) : (
                 <Mic className="h-4 w-4" aria-hidden="true" />
               )}

@@ -26,6 +26,17 @@ from app.state import DEFAULT_GAME_SLUG, DEFAULT_MAX_NOTES_CHARS, GAMES_DIR, Pac
 _VALID_MEDIA_RESOLUTIONS = frozenset(get_args(GeminiResolution))
 _VALID_APP_LANGUAGES = frozenset(get_args(AppLanguage))
 
+ReplyPhaseKind = Literal[
+    "capturing_frame",
+    "escalating_video",
+    "routing",
+    "thinking",
+    "reasoning",
+    "synthesizing",
+    "streaming_text",
+]
+VALID_REPLY_PHASES: frozenset[str] = frozenset(get_args(ReplyPhaseKind))
+
 
 class SessionStatus(StrEnum):
     """Lifecycle states of a ``WatchSession``."""
@@ -593,6 +604,34 @@ class ReplyTextDeltaEvent:
 
 
 @dataclass(frozen=True)
+class ReplyPhaseEvent:
+    """Emitted strictly on deduplicated execution phase transitions for one reply."""
+
+    reply_id: int
+    phase: ReplyPhaseKind
+    timestamp_epoch: float
+    question_id: int | None = None
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        _validate_int_bounds(self.reply_id, parameter_name="reply_id", minimum=1)
+        if self.question_id is not None:
+            _validate_int_bounds(
+                self.question_id, parameter_name="question_id", minimum=1
+            )
+        if self.phase not in VALID_REPLY_PHASES:
+            raise ValueError(
+                f"phase must be one of {sorted(VALID_REPLY_PHASES)} (got {self.phase!r})."
+            )
+        if isinstance(self.timestamp_epoch, bool) or not math.isfinite(
+            self.timestamp_epoch
+        ):
+            raise ValueError(
+                f"timestamp_epoch must be finite (got {self.timestamp_epoch!r})."
+            )
+
+
+@dataclass(frozen=True)
 class ReplyCompletedEvent:
     """Emitted once an active reply finishes streaming completely."""
 
@@ -638,6 +677,7 @@ SessionEvent = (
     | StateUpdatedEvent
     | UserQuestionEvent
     | ReplyStartedEvent
+    | ReplyPhaseEvent
     | ReplyTextDeltaEvent
     | ReplyCompletedEvent
     | ReplyCancelledEvent

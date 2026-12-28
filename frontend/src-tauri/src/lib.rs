@@ -8,7 +8,7 @@ use overlay::{OverlayController, OverlayRuntimeSnapshot, OverlaySyncRequest};
 use shortcuts::{
     GlobalShortcutController, ShortcutRegistrationStatus, ShortcutSyncRequest,
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::{CapturableWindowInfo, WindowThumbnailResult};
 
 #[tauri::command]
@@ -73,20 +73,36 @@ fn get_overlay_status(
     controller.status_snapshot()
 }
 
+fn apply_overlay_interactive_update(
+    app_handle: &AppHandle,
+    interactive: Option<bool>,
+) -> OverlayRuntimeSnapshot {
+    let snapshot = app_handle
+        .state::<OverlayController>()
+        .set_interactive(interactive);
+    #[cfg(windows)]
+    {
+        let main_thread_handle = app_handle.clone();
+        let next_interactive = snapshot.interactive;
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(overlay_window) = main_thread_handle.get_webview_window("overlay") {
+                let _ = overlay_window.set_ignore_cursor_events(!next_interactive);
+            }
+            main_thread_handle
+                .state::<OverlayController>()
+                .reapply_interactive_window_styles();
+        });
+    }
+    let _ = app_handle.emit("overlay-interactive-changed", &snapshot);
+    snapshot
+}
+
 #[tauri::command]
 fn set_overlay_interactive(
     app_handle: AppHandle,
-    controller: tauri::State<'_, OverlayController>,
     interactive: Option<bool>,
 ) -> OverlayRuntimeSnapshot {
-    let snapshot = controller.set_interactive(interactive);
-    #[cfg(windows)]
-    if let Some(overlay_window) = app_handle.get_webview_window("overlay") {
-        let _ = overlay_window.set_ignore_cursor_events(!snapshot.interactive);
-    }
-    #[cfg(not(windows))]
-    let _ = app_handle;
-    snapshot
+    apply_overlay_interactive_update(&app_handle, interactive)
 }
 
 fn shutdown_desktop_services(app_handle: &AppHandle) {
@@ -137,15 +153,7 @@ pub fn run() {
             application
                 .state::<GlobalShortcutController>()
                 .set_local_overlay_toggle_handler(move || {
-                    let snapshot = app_handle_for_hotkey
-                        .state::<OverlayController>()
-                        .set_interactive(None);
-                    #[cfg(windows)]
-                    if let Some(overlay_window) =
-                        app_handle_for_hotkey.get_webview_window("overlay")
-                    {
-                        let _ = overlay_window.set_ignore_cursor_events(!snapshot.interactive);
-                    }
+                    let _ = apply_overlay_interactive_update(&app_handle_for_hotkey, None);
                 });
             #[cfg(windows)]
             if let Some(overlay_window) = application.get_webview_window("overlay") {

@@ -1341,4 +1341,133 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     );
     expect(await screen.findByText("测试一下语音识别")).toBeInTheDocument();
   });
+
+  it("lets users switch between 6 color palettes and pick overlay position presets in General Settings", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let capturedEventSource: MockEventSource | null = null;
+    const fetchCalls: { url: string; method: string; body: unknown }[] = [];
+    let currentSettings = makeSettingsView({
+      values: {
+        ...makeSettingsView().values,
+        color_palette: "cyber_indigo",
+        shortcut_overlay_toggle: "Alt+Shift+O",
+      },
+    });
+
+    const mockFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        const parsedBody =
+          typeof init?.body === "string" ? JSON.parse(init.body) : null;
+        fetchCalls.push({ url, method, body: parsedBody });
+
+        if (url.endsWith("/api/settings") && method === "GET") {
+          return new Response(JSON.stringify(currentSettings), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/api/settings") && method === "PATCH") {
+          const patch = parsedBody as Record<string, unknown>;
+          currentSettings = {
+            ...currentSettings,
+            values: {
+              ...currentSettings.values,
+              ...(typeof patch.color_palette === "string"
+                ? { color_palette: patch.color_palette as typeof currentSettings.values.color_palette }
+                : {}),
+            },
+          };
+          return new Response(
+            JSON.stringify({
+              settings: currentSettings,
+              hot_reload: {
+                volume_applied_live: false,
+                tts_config_applied: false,
+                requires_session_restart_for_models: false,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("{}", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    ) as unknown as typeof fetch;
+
+    render(
+      <App
+        sessionOptions={{
+          apiBaseUrl: "http://127.0.0.1:8000",
+          fetchImplementation: mockFetch,
+          eventSourceFactory: (url) => {
+            capturedEventSource = new MockEventSource(url);
+            return capturedEventSource;
+          },
+        }}
+      />,
+    );
+
+    act(() => {
+      capturedEventSource?.emitOpen();
+      capturedEventSource?.emitNamedEvent({
+        event_id: 1,
+        event_type: "snapshot",
+        timestamp_epoch: 1000,
+        timestamp_iso: null,
+        payload: makeIdleSnapshot(),
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /General/i }));
+
+    // All 6 curated color palettes render as radio options.
+    const paletteRadios = await screen.findAllByRole("radio");
+    expect(
+      paletteRadios.filter((el) => el.hasAttribute("data-palette-option")),
+    ).toHaveLength(6);
+
+    const auroraOption = screen.getByRole("radio", { name: /Aurora Cyan/i });
+    fireEvent.click(auroraOption);
+
+    expect(document.documentElement.dataset.palette).toBe("aurora_cyan");
+    await waitFor(() => {
+      expect(
+        fetchCalls.some(
+          (call) =>
+            call.url.endsWith("/api/settings") &&
+            call.method === "PATCH" &&
+            (call.body as Record<string, unknown>)?.color_palette ===
+              "aurora_cyan",
+        ),
+      ).toBe(true);
+    });
+
+    // Overlay corner presets & hotkey drag hint appear in General Settings.
+    expect(screen.getByText(/Alt\+Shift\+O/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Bottom Right" }));
+    const savedAnchor = window.localStorage.getItem(
+      "game_assistance.overlay_anchor.default",
+    );
+    expect(savedAnchor).toContain('"alignX":"right"');
+    expect(savedAnchor).toContain('"alignY":"bottom"');
+  });
 });

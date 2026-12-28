@@ -316,6 +316,7 @@ async def build_game_wiki_files(
     model_engine: Engine,
     games_directory: Path = GAMES_DIR,
     language: AppLanguage = "zh-CN",
+    progress_callback: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Research a game and atomically generate ``wiki.md``, ``state_template.md``, and ``profile.json``."""
     is_english = language == "en"
@@ -327,6 +328,8 @@ async def build_game_wiki_files(
 
     grounded_result: GroundedSearchResult | None = None
     if searcher is not None:
+        if progress_callback is not None:
+            progress_callback("searching_web", cleaned_game_name)
         search_query = (
             f"{cleaned_game_name} core gameplay HUD layout latest patch wiki database opendata API stats build site"
             if is_english
@@ -374,6 +377,8 @@ async def build_game_wiki_files(
             "请生成 `pacing`、`wiki_markdown` 与 `state_template_markdown`，以严格 JSON 返回。"
         )
 
+    if progress_callback is not None:
+        progress_callback("drafting_wiki", cleaned_game_name)
     request = EngineRequest(
         instructions=(
             GAME_WIKI_SYSTEM_PROMPT_EN if is_english else GAME_WIKI_SYSTEM_PROMPT
@@ -420,6 +425,8 @@ async def build_game_wiki_files(
     profile_payload["game_name"] = cleaned_game_name
     profile_payload["pacing"] = pacing_mode.value
 
+    if progress_callback is not None:
+        progress_callback("saving_wiki", game_slug)
     atomic_write_text(wiki_path, wiki_markdown)
     atomic_write_text(template_path, template_markdown)
     atomic_write_text(

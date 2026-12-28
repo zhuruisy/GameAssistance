@@ -25,25 +25,23 @@ GameAssistance runs quietly beside your game. Whenever you want to plan a farmin
 - **Item Builds, Affixes & Guide Lookup:** Ask what to buy next, how much gold is missing for a recipe, or whether to keep or reroll an affix — combines live screen reading with web search and OpenData stats to pop up visual item and affix cards.
 - **Instant Screen Translation & Timers:** Translate foreign in-game chat right beside the chat box or start objective and cooldown timers through fast, low-latency routing.
 - **Per-Game Knowledge Wiki & Quiet Background Awareness:** Builds and edits a local `wiki.md` (rules, HUD layout, OpenData endpoints) per game, locks match rosters and HUD numbers silently in the background, and stays **100% quiet by default** until you ask (optional proactive companion chatter toggle in Settings).
+- **Live Event-Driven Animations & 6 Color Palettes:** Real-time animated SVG micro-icons (`react-useanimations`) mirror each exact backend thinking phase and tool sub-step (search, verify, Wiki draft, zoom-refine), paired with **6 switchable dark OKLCH color palettes** (default: Nebula Indigo) and a free-drag / 5-corner Smart Overlay (`Alt+Shift+O`).
 
 ---
 
 ## Quick Start
 
-> [!NOTE]
-> The latest packaged Windows release is **`v0.2.0`**. The new **Smart Overlay**, **Entrance Decision Router**, **Game Wiki Dialog**, and **pull-first quiet UI** are currently on `master` heading toward **`v0.3.0`** — run from source below if you want the latest changes before `v0.3.0` is tagged.
-
-### Option 1: Portable Windows `.zip` (`v0.2.0` Release)
+### Option 1: Portable Windows `.zip` (`v0.3.0` Release — Recommended)
 
 No Python, Node.js, or installer needed:
 
-1. Download and unzip `GameAssistance-<version>-win64.zip` from [**Releases**](https://github.com/zhuruisy/GameAssistance/releases/latest) (keep `GameAssistance.exe` next to `runtime/`).
+1. Download and unzip `GameAssistance-v0.3.0-win64.zip` from [**Releases**](https://github.com/zhuruisy/GameAssistance/releases/latest) (keep `GameAssistance.exe` next to `runtime/`).
 2. Launch **`GameAssistance.exe`** — it starts the bundled backend silently (auto-relocating if port `8000` is busy) and cleans up on exit.
-3. Open **Settings → Providers & Models**, paste an API key for any supported provider, click **Choose Game Window**, and press **`F8`** in-game whenever you need help.
+3. Open **Settings → Providers & Models**, paste an API key for any supported provider (optionally pick from **6 color palettes** or **Overlay corner presets** in **Settings → General**), click **Choose Game Window**, and press **`F8`** in-game whenever you need help — or press **`Alt+Shift+O`** to drag the Smart Overlay anywhere.
 
-### Option 2: Run Latest `master` from Source
+### Option 2: Run from Source
 
-See [Development](#development) to run `npm --prefix frontend run tauri dev` with the latest Smart Overlay and quiet on-demand agent workflow.
+See [Development](#development) to run `npm --prefix frontend run tauri dev` from the latest `master` checkout.
 
 > [!TIP]
 > User settings, encrypted keys (DPAPI), game wikis, and logs live in `%LOCALAPPDATA%\GameAssistance\`, so upgrading the app folder keeps your data. Use **Borderless Windowed** or **Windowed** mode for capture and Smart Overlay alignment. (Releases are unsigned; click *More info → Run anyway* if SmartScreen prompts.)
@@ -71,7 +69,7 @@ Rebind or disable any shortcut in **Settings → Shortcuts & Voice**:
 | `F8` | **Push-to-Talk** voice question (hold or toggle; interrupts current speech) |
 | `Alt+Shift+X` | **Stop / Cancel** active reply, recording, voice output (~20 ms), and dismiss Smart Overlay card |
 | `Alt+Shift+M` | **Mute / Unmute** voice output (skips TTS calls while muted) |
-| `Alt+Shift+O` | **Pin / Unlock Smart Overlay HUD** to drag and save card position per game |
+| `Alt+Shift+O` | **Unlock / Lock Smart Overlay HUD** to freely drag the badge or card anywhere (with 5 quick corner presets, 340px card footprint preview, and inward edge alignment; press again or `Esc` to restore click-through) |
 | `Esc` *(in-app)* | Close dialogs / Settings or stop active speech |
 
 *(An optional `Alt+Shift+P` Pause / Resume shortcut appears when **Allow occasional proactive companion remarks** is enabled in **Settings → General**.)*
@@ -90,17 +88,18 @@ Rebind or disable any shortcut in **Settings → Shortcuts & Voice**:
 
 ## Changelog
 
-Full commit-level history and unversioned pushes heading into `v0.3.0` are tracked in [**`CHANGELOG.md`**](CHANGELOG.md).
+Full commit-level history and versioned changes are tracked in [**`CHANGELOG.md`**](CHANGELOG.md).
 
-### Unreleased (`master` — Direction Pivot toward `v0.3.0`)
+### `v0.3.0` (2026-12-28) — Changes from `v0.2.0` to `v0.3.0`
 
-- **Direction Pivot:** Shifted from a talkative, proactive "AI companion" toward a **pull-first functional in-game AI helper & agent** — focused on planning, item/event/guide lookup, translation, and visual overlay answers when asked. Companionship remains available as an optional toggle (**Settings → General**).
-- **Zero-Injection Smart Overlay HUD:** Added a decoupled click-through overlay window aligned to game bounds with persistent presence badge (`idle` / `recording` / `thinking` + tool status), visual cards (items, affix diffs, recipes, win condition, threats, timers), animated minimap routes, danger zones, live chat translation overlays, and drag-to-reposition locking (`Alt+Shift+O`).
-- **Entrance Decision Router & Two-Stage Fine Grounding:** Routes every `mode="agent"` question automatically between **Fast Execution** (`gemini-4-helium`) and **Deep Planning** (`gemini-4-neon`), with `1920px` two-stage zoom-crop refinement for small hero/item icon highlights and spatial coordinate memory across follow-up turns.
+- **Direction Pivot (Pull-First Quiet Helper):** Shifted from a talkative, proactive "AI companion" toward an **on-demand functional in-game AI helper & agent** — focused on route planning, item/event/guide lookup, translation, and visual overlay answers when asked. Companionship remains available as an optional toggle (**Settings → General**).
+- **Zero-Injection Smart Overlay HUD & Free-Drag Anchoring:** Added a decoupled click-through overlay window aligned to game bounds with 8 shared visual card types, 4 spatial layers (annotations, animated minimap routes, danger zones, live chat translations), whole-badge/whole-card free dragging (`Alt+Shift+O`), 5 corner presets, 340px footprint preview in idle mode, `Esc` quick re-lock, quadrant inward alignment, and race-free main-thread Win32 hit-test syncing.
+- **Entrance Decision Router & 1920px Two-Stage Fine Grounding:** Routes every `mode="agent"` question automatically between **Fast Execution** (`gemini-4-helium`) and **Deep Planning** (`gemini-4-neon`), with `1920px` two-stage zoom-crop refinement for small hero/item icon highlights and spatial coordinate memory across follow-up turns.
 - **Game Wiki & OpenData Dialog:** Added in-app viewer, Markdown editor, and AI web-grounded builder for per-game `wiki.md` files (rules, HUD layout, and OpenData lookup sources).
-- **Quiet-Default UI & 3-Role Settings Cleanup:** Removed manual 4-tier chat pills, pacing/advanced connection panels, and legacy settings clutter; streamlined role selection to **3 core slots** (Deep Planning, Fast Execution, Entrance Router) while keeping customizable AI speaking tone presets.
+- **Event-Driven Animated SVG Micro-Icons (`react-useanimations` v3):** Added provider-neutral `ThinkingDelta` reasoning detection, deduplicated `reply_phase` SSE events (`18` event types total), and mid-tool `sub_step` progress callbacks across all 9 outer-agent tools driving 33 distinct icon states in Main Window and Overlay (0% CPU when completed).
+- **6 Curated OKLCH Color Palettes & 3-Role Settings Cleanup:** Replaced the single orange accent with **Nebula Indigo** (new default), **Aurora Cyan**, **Emerald Jade**, **Amethyst Dusk**, **Crimson Rose**, and **Warm Amber** with zero-FOUC load and instant cross-window sync; streamlined role selection to **3 core slots** while removing legacy composer/panel clutter.
 
-### Up to `v0.2.0`
+### Earlier Releases
 
 - **`v0.2.0` (2026-12-26):** Live multi-provider model discovery & mid-match hot-reload (Gemini, OpenRouter, OpenAI-compatible `/v1`), bilingual EN / 中文 UI & AI replies, visual Window Picker with local RAM thumbnails, global `F8` Push-to-Talk + 3-provider STT fallback, and customizable AI speaking persona.
 - **`v0.1.0` (2026-12-25):** Standalone Tauri v2 desktop app & zero-install portable Windows `.zip`, isolated Windows Graphics Capture worker, streaming WASAPI Shared TTS (`Seed-TTS 3.0`), LangChain v1 outer agent with Google Search, start-of-match roster lock, and local CPU `RapidOCR`.
@@ -148,7 +147,7 @@ npm --prefix frontend run build
 cargo test --manifest-path frontend/src-tauri/Cargo.toml
 
 # Package portable zip into dist-release/
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.2.0
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.3.0
 ```
 
 ## License

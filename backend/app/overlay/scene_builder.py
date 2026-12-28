@@ -288,6 +288,7 @@ async def extract_grounded_boxes_with_engine(
     grounding_tier: Tier = "medium",
     enable_zoom_refinement: bool = True,
     excluded_boxes: Sequence[tuple[str, tuple[int, int, int, int]]] = (),
+    on_zoom_refine: Any | None = None,
 ) -> list[SpatialAnnotation]:
     """Locate requested UI/item/hero targets with optional 2-stage zoom refinement."""
     cleaned_targets = [
@@ -370,6 +371,8 @@ async def extract_grounded_boxes_with_engine(
         resolved_box = coarse_box
         resolved_label = raw_label
         if can_zoom_refine and is_small_spatial_box(coarse_box):
+            if callable(on_zoom_refine):
+                on_zoom_refine(target_hint or raw_label)
             remapped_box, refined_label, _ = await _zoom_refine_single_box(
                 image_bgr,
                 target_name=target_hint or raw_label,

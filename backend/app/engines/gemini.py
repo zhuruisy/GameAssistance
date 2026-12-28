@@ -41,6 +41,7 @@ from app.engines.base import (
     ReplyDone,
     ReplyResult,
     TextDelta,
+    ThinkingDelta,
     Tier,
     Turn,
 )
@@ -301,9 +302,12 @@ class GeminiEngine:
             mime_type=request.mime_type,
             media_resolution=effective_resolution,
         )
+        thinking_config_kwargs: dict[str, Any] = {"thinking_level": thinking}
+        if not model.startswith("gemma-") and thinking != "minimal":
+            thinking_config_kwargs["include_thoughts"] = True
         config_kwargs: dict[str, Any] = {
             "system_instruction": request.instructions,
-            "thinking_config": types.ThinkingConfig(thinking_level=thinking),
+            "thinking_config": types.ThinkingConfig(**thinking_config_kwargs),
         }
         effective_max_output_tokens = _resolve_effective_max_output_tokens(
             model, thinking, request.max_output_tokens
@@ -330,6 +334,15 @@ class GeminiEngine:
                     raise EngineError(
                         f"Gemini blocked the prompt: {chunk.prompt_feedback.block_reason}"
                     )
+                if chunk.candidates:
+                    first_candidate = chunk.candidates[0]
+                    candidate_content = getattr(first_candidate, "content", None)
+                    candidate_parts = getattr(candidate_content, "parts", None) or ()
+                    for part in candidate_parts:
+                        if getattr(part, "thought", False) is True:
+                            yield ThinkingDelta(
+                                text=str(getattr(part, "text", "") or "")
+                            )
                 # .text joins the chunk's text parts and skips thinking parts.
                 text = chunk.text
                 if text:

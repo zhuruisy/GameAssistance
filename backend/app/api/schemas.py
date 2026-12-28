@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.config import (
     AppLanguage,
+    ColorPaletteOption,
     EngineName,
     PacingOption,
     VideoModeOption,
@@ -217,6 +218,7 @@ class SettingsUpdateRequest(BaseModel):
     agent_auto_routing: bool | None = None
 
     app_language: AppLanguage | None = None
+    color_palette: ColorPaletteOption | None = None
     default_pacing: PacingOption | None = None
     default_video_mode: VideoModeOption | None = None
     enable_session_log_default: bool | None = None

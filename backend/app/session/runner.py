@@ -30,6 +30,7 @@ from app.engines.base import (
     ReplyResult,
     StructuredJsonCapable,
     TextDelta,
+    ThinkingDelta,
     Tier,
     Turn,
     collect_stream,
@@ -59,6 +60,8 @@ from app.session.types import (
     ReplyCancelledEvent,
     ReplyCompletedEvent,
     ReplyOrigin,
+    ReplyPhaseEvent,
+    ReplyPhaseKind,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -799,6 +802,7 @@ class WatchSession:
         partial_chunks: list[str] = []
         buffered_chunks: list[str] = []
         reply_started_emitted = False
+        last_emitted_phase: ReplyPhaseKind | None = None
         completed_result: ReplyResult | None = None
         reply_started_monotonic = self._monotonic_clock()
         scene_age_at_start_seconds = (
@@ -806,6 +810,21 @@ class WatchSession:
             if frame_captured_at_monotonic is not None
             else None
         )
+
+        def _emit_reply_phase(phase: ReplyPhaseKind, detail: str = "") -> None:
+            nonlocal last_emitted_phase
+            if not reply_started_emitted or phase == last_emitted_phase:
+                return
+            last_emitted_phase = phase
+            self._emit(
+                ReplyPhaseEvent(
+                    reply_id=reply_id,
+                    phase=phase,
+                    timestamp_epoch=time.time(),
+                    question_id=question_id,
+                    detail=detail,
+                )
+            )
 
         def _emit_reply_started() -> None:
             nonlocal reply_started_emitted
@@ -826,6 +845,10 @@ class WatchSession:
                     question_id=question_id,
                 )
             )
+            _emit_reply_phase(
+                "thinking",
+                detail="video_escalation" if used_video_escalation else "",
+            )
 
         def _could_still_match_skip(candidate_text: str) -> bool:
             trimmed = candidate_text.lstrip()
@@ -842,6 +865,10 @@ class WatchSession:
         try:
             async with self._borrow_engine() as active_engine:
                 async for engine_event in active_engine.stream(request):
+                    if isinstance(engine_event, ThinkingDelta):
+                        if reply_started_emitted and not partial_chunks:
+                            _emit_reply_phase("reasoning")
+                        continue
                     if isinstance(engine_event, TextDelta):
                         partial_chunks.append(engine_event.text)
                         if not reply_started_emitted:
@@ -849,6 +876,7 @@ class WatchSession:
                             combined = "".join(buffered_chunks)
                             if not _could_still_match_skip(combined):
                                 _emit_reply_started()
+                                _emit_reply_phase("streaming_text")
                                 for buffered_piece in buffered_chunks:
                                     self._emit(
                                         ReplyTextDeltaEvent(
@@ -858,6 +886,7 @@ class WatchSession:
                                     )
                                 buffered_chunks.clear()
                         else:
+                            _emit_reply_phase("streaming_text")
                             self._emit(
                                 ReplyTextDeltaEvent(
                                     reply_id=reply_id,
@@ -894,6 +923,7 @@ class WatchSession:
                 )
                 return None
             _emit_reply_started()
+            _emit_reply_phase("streaming_text")
             for buffered_piece in buffered_chunks:
                 self._emit(
                     ReplyTextDeltaEvent(reply_id=reply_id, text=buffered_piece)

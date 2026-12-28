@@ -19,7 +19,16 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 AppLanguage = Literal["zh-CN", "en"]
-ToolActivityStatus = Literal["started", "completed", "failed"]
+ToolActivityStatus = Literal["started", "progress", "completed", "failed"]
+ReplyPhaseKind = Literal[
+    "capturing_frame",
+    "escalating_video",
+    "routing",
+    "thinking",
+    "reasoning",
+    "synthesizing",
+    "streaming_text",
+]
 
 
 @dataclass(frozen=True)
@@ -32,6 +41,15 @@ class ToolActivityEvent:
     arguments_summary: str
     result_summary: str | None = None
     latency_seconds: float | None = None
+    sub_step: str | None = None
+
+
+@dataclass(frozen=True)
+class AgentPhaseEvent:
+    """One deduplicated model/agent phase transition emitted during streaming."""
+
+    phase: ReplyPhaseKind
+    detail: str = ""
 
 
 @dataclass
@@ -63,7 +81,7 @@ class AgentRunRequest:
             )
 
 
-AgentStreamEvent = TextDelta | ToolActivityEvent | ReplyDone
+AgentStreamEvent = TextDelta | ToolActivityEvent | AgentPhaseEvent | ReplyDone
 
 
 @runtime_checkable
@@ -162,6 +180,16 @@ class AgentRuntimePort(Protocol):
         """Hydrate and broadcast a structured visual scene to Overlay HUD & chat."""
         ...
 
+    def report_tool_sub_step(
+        self,
+        *,
+        tool_name: str,
+        sub_step: str,
+        detail: str = "",
+    ) -> None:
+        """Emit an intermediate progress update for an active multi-stage tool call."""
+        ...
+
 
 def redact_configured_secrets(
     text: str,
@@ -189,9 +217,11 @@ def redact_configured_secrets(
 
 __all__ = [
     "AgentBackend",
+    "AgentPhaseEvent",
     "AgentRunRequest",
     "AgentRuntimePort",
     "AgentStreamEvent",
+    "ReplyPhaseKind",
     "ToolActivityEvent",
     "ToolActivityStatus",
     "redact_configured_secrets",

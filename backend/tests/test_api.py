@@ -1688,6 +1688,7 @@ class TestAlwaysOnChatCoordinator(unittest.IsolatedAsyncioTestCase):
                 "snapshot",
                 "user_message",
                 "reply_started",
+                "reply_phase",
                 "tool_activity",
                 "reply_delta",
                 "reply_completed",
@@ -1700,12 +1701,16 @@ class TestAlwaysOnChatCoordinator(unittest.IsolatedAsyncioTestCase):
                 if item["event"] == "tool_activity"
             ]
             self.assertEqual(
-                [(t["tool_name"], t["status"]) for t in tool_events],
+                [(t["tool_name"], t["status"], t.get("sub_step")) for t in tool_events],
                 [
-                    ("build_or_update_game_wiki", "started"),
-                    ("build_or_update_game_wiki", "completed"),
-                    ("control_watch_session", "started"),
-                    ("control_watch_session", "completed"),
+                    ("build_or_update_game_wiki", "started", None),
+                    ("build_or_update_game_wiki", "progress", "searching_web"),
+                    ("build_or_update_game_wiki", "progress", "drafting_wiki"),
+                    ("build_or_update_game_wiki", "progress", "saving_wiki"),
+                    ("build_or_update_game_wiki", "completed", None),
+                    ("control_watch_session", "started", None),
+                    ("control_watch_session", "progress", "controlling_session"),
+                    ("control_watch_session", "completed", None),
                 ],
             )
 

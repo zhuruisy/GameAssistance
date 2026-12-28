@@ -365,7 +365,7 @@ local Python backend automatically) runs via:
     .\frontend\src-tauri\target\release\game-assistance-desktop.exe
     npm --prefix frontend run tauri dev
     npm --prefix frontend run tauri build -- --no-bundle
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.2.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1 -Version v0.3.0
 
 Or run the React + TypeScript interface and FastAPI backend separately in a
 browser during development:
@@ -896,5 +896,15 @@ outer-agent entrance router `Helium ↔ Neon` + `needs_fine_grounding`,
 `GET/PATCH/POST /api/wiki` + `GameWikiDialog.tsx` & OpenData-enriched Wiki
 prompt; and full `SessionRecorder` outer-agent/overlay telemetry (**316 backend
 tests + 48 frontend Vitest tests + 20 Rust tests** passing).
+**`v0.3.0` (2026-12-28):** Added event-driven `react-useanimations` v3 SVG
+micro-icons (`ThinkingDelta` across Gemini/OpenRouter/OpenAI, deduplicated
+`reply_phase` as the 18th SSE event, and mid-tool `report_tool_sub_step()`
+progress callbacks across all 9 outer-agent tools driving 33 distinct states
+with 0%-CPU completed resting state), whole-HUD draggable Smart Overlay with 5
+corner presets, 340px idle footprint preview, `Esc` quick re-lock, quadrant
+inward edge alignment, race-free Rust main-thread Win32 click-through sync plus
+`overlay-interactive-changed` events, and 6 persistent OKLCH `color_palette`
+themes defaulting to `cyber_indigo` with zero-FOUC load and live cross-window
+sync (**323 backend tests + 54 frontend Vitest tests + 20 Rust tests** passing).
 Future candidate items (`Task 022+`) are tracked in `tasks/roadmap.md`. Record
 further decisions here as they are made.

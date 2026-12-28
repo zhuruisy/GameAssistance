@@ -79,7 +79,9 @@ export interface SettingsViewProps {
   isTestingVoice: boolean;
   isDesktopShell: boolean;
   desktopLayoutMode: DesktopWindowLayoutMode;
+  activeGameSlug?: string | null;
   shortcutStatuses: ShortcutRegistrationStatusPayload[];
+  onToggleOverlayInteractive?: () => Promise<void>;
   onRefreshSettings: () => Promise<AppSettingsViewPayload | null>;
   onRefreshAudioDevices: () => Promise<AudioOutputDevicePayload[]>;
   onLiveVolumeChange: (volume: number, options?: { commit?: boolean }) => void;
@@ -125,7 +127,9 @@ export function SettingsView({
   isTestingVoice,
   isDesktopShell,
   desktopLayoutMode,
+  activeGameSlug = null,
   shortcutStatuses,
+  onToggleOverlayInteractive,
   onRefreshSettings,
   onRefreshAudioDevices,
   onLiveVolumeChange,
@@ -278,9 +282,13 @@ export function SettingsView({
                 settings={settings}
                 isDesktopShell={isDesktopShell}
                 desktopLayoutMode={desktopLayoutMode}
+                activeSessionRunning={activeSessionRunning}
+                activeGameSlug={activeGameSlug}
                 isSaving={isSaving}
                 onChangeDesktopLayoutMode={onChangeDesktopLayoutMode}
                 onChangeAppLanguage={onChangeAppLanguage}
+                onNavigateToShortcuts={() => onTabChange("shortcuts_voice")}
+                onToggleOverlayInteractive={onToggleOverlayInteractive}
                 onSaveSettings={onSaveSettings}
               />
             )}

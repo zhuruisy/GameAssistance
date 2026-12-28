@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useI18n, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
+import type { EventIconVariant } from "../lib/eventIconMap";
 import type { DesktopWindowLayoutMode } from "../lib/tauriDesktop";
 import type {
   ConnectionState,
@@ -21,6 +22,7 @@ import type {
   SessionStatus,
   TTSStatusPayload,
 } from "../types/events";
+import { AnimatedEventIcon } from "./ui/AnimatedEventIcon";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
@@ -33,6 +35,8 @@ export interface SessionHeaderProps {
   pacingMode: PacingMode | null;
   dryRun: boolean;
   activityPulse: string;
+  pulseIconVariant?: EventIconVariant;
+  pulseIconAnimating?: boolean;
   tts: TTSStatusPayload;
   isControlBusy: boolean;
   proactiveCommentaryEnabled?: boolean;
@@ -137,6 +141,8 @@ export function SessionHeader({
   pacingMode,
   dryRun,
   activityPulse,
+  pulseIconVariant,
+  pulseIconAnimating,
   tts,
   isControlBusy,
   proactiveCommentaryEnabled = false,
@@ -393,14 +399,35 @@ export function SessionHeader({
 
       {/* Single-line activity pulse: intentionally no aria-live to avoid tick spam */}
       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <p
-          className="min-w-0 flex-1 truncate font-mono tabular-nums"
-          title={activityPulse}
-        >
-          {activityPulse}
-        </p>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {pulseIconVariant ? (
+            <AnimatedEventIcon
+              variant={pulseIconVariant}
+              size={14}
+              animating={pulseIconAnimating}
+              className={
+                pulseIconVariant === "error_alert"
+                  ? "text-destructive"
+                  : pulseIconVariant === "watching_live" || pulseIconAnimating
+                    ? "text-primary"
+                    : "text-muted-foreground"
+              }
+            />
+          ) : null}
+          <p
+            className="min-w-0 flex-1 truncate font-mono tabular-nums"
+            title={activityPulse}
+          >
+            {activityPulse}
+          </p>
+        </div>
         {tts.enabled && tts.stats?.is_speaking ? (
-          <span className="shrink-0 font-mono text-[10px] text-primary">
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-primary">
+            <AnimatedEventIcon
+              variant="tts_speaking"
+              size={13}
+              className="text-primary"
+            />
             {t("header.ttsSpeaking")}
           </span>
         ) : null}

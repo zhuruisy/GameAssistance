@@ -525,6 +525,22 @@ impl OverlayController {
         snapshot
     }
 
+    /// Re-apply native Win32 extended styles (`WS_EX_LAYERED | WS_EX_NOACTIVATE |
+    /// WS_EX_TOOLWINDOW`, plus `WS_EX_TRANSPARENT` when locked) on the UI thread
+    /// after Tauri's `set_ignore_cursor_events` so flags never race or lose
+    /// non-activating click-through protection.
+    pub fn reapply_interactive_window_styles(&self) {
+        let (state_mutex, _) = &*self.shared;
+        let style_update = if let Ok(state) = state_mutex.lock() {
+            (state.overlay_hwnd_raw != 0).then_some((state.overlay_hwnd_raw, state.interactive))
+        } else {
+            None
+        };
+        if let Some((overlay_hwnd_raw, interactive)) = style_update {
+            platform::set_overlay_interactive_styles(overlay_hwnd_raw, interactive);
+        }
+    }
+
     pub fn status_snapshot(&self) -> OverlayRuntimeSnapshot {
         let (state_mutex, _) = &*self.shared;
         if let Ok(state) = state_mutex.lock() {

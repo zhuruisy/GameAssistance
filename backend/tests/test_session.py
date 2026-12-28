@@ -1451,7 +1451,7 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-            # Verify event ordering: Decision -> ReplyStarted -> Deltas -> ReplyCompleted -> StateUpdated -> next Decision.
+            # Verify event ordering: Decision -> ReplyStarted -> Phase(thinking) -> Phase(streaming_text) -> Deltas -> ReplyCompleted -> StateUpdated -> next Decision.
             event_sequence = [
                 type(event).__name__
                 for event in events
@@ -1462,12 +1462,22 @@ class TestWatchSessionEndToEndPipeline(unittest.IsolatedAsyncioTestCase):
                 [
                     "DecisionEvent",
                     "ReplyStartedEvent",
+                    "ReplyPhaseEvent",
+                    "ReplyPhaseEvent",
                     "ReplyTextDeltaEvent",
                     "ReplyTextDeltaEvent",
                     "ReplyCompletedEvent",
                     "StateUpdatedEvent",
                     "DecisionEvent",
                 ],
+            )
+            self.assertEqual(
+                [
+                    event.phase
+                    for event in events
+                    if type(event).__name__ == "ReplyPhaseEvent"
+                ],
+                ["thinking", "streaming_text"],
             )
 
             # Atomic state files exist with updated notes & structured gameplay_active=True.

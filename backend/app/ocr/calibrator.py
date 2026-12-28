@@ -277,6 +277,7 @@ async def calibrate_hud_regions(
     vertical_padding: float = DEFAULT_VERTICAL_PADDING,
     save_empty: bool = True,
     language: AppLanguage = "zh-CN",
+    progress_callback: Any | None = None,
 ) -> HudCalibrationResult:
     """Auto-calibrate ``games/<slug>/hud_regions.json`` from one live gameplay frame."""
     target_path = (
@@ -308,6 +309,8 @@ async def calibrate_hud_regions(
             model=None,
         )
 
+    if callable(progress_callback):
+        progress_callback("claiming_hud_regions", f"{len(detected_boxes)}")
     annotated_jpeg = await asyncio.to_thread(
         encode_jpeg, annotated_bgr, max_side=max_side
     )

@@ -16,6 +16,7 @@ from app.engines.base import (
     ReplyDone,
     ReplyResult,
     TextDelta,
+    ThinkingDelta,
     Tier,
     Turn,
     collect_stream,
@@ -217,6 +218,11 @@ class OpenAIResponsesEngine:
                             ttft_s = time.perf_counter() - started
                         chunks.append(event.delta)
                         yield TextDelta(text=event.delta)
+                    elif event.type in (
+                        "response.reasoning_summary_text.delta",
+                        "response.reasoning_text.delta",
+                    ):
+                        yield ThinkingDelta(text=str(getattr(event, "delta", "") or ""))
                     elif event.type in ("response.completed", "response.incomplete"):
                         final_response = event.response
                     elif event.type == "response.failed":

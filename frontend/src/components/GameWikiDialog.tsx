@@ -1,4 +1,4 @@
-import { BookOpen, Eye, Loader2, Pencil, Save, Sparkles } from "lucide-react";
+import { BookOpen, Eye, Pencil, Save, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { Streamdown } from "streamdown/core";
 import { useI18n } from "../i18n";
@@ -12,6 +12,7 @@ import type {
   GameWikiViewPayload,
   PacingMode,
 } from "../types/events";
+import { AnimatedEventIcon } from "./ui/AnimatedEventIcon";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import {
@@ -308,10 +309,7 @@ export function GameWikiDialog({
                 className="h-7 shrink-0 px-2.5"
               >
                 {isBuilding ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
+                  <AnimatedEventIcon variant="tool_wiki_draft" size={14} />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
@@ -376,10 +374,7 @@ export function GameWikiDialog({
                 className="h-7 px-3"
               >
                 {isSaving ? (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
+                  <AnimatedEventIcon variant="tool_wiki_files" size={14} />
                 ) : (
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
@@ -392,9 +387,10 @@ export function GameWikiDialog({
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-border bg-background/60 p-3">
             {isLoading ? (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
-                <Loader2
-                  className="h-4 w-4 animate-spin text-primary"
-                  aria-hidden="true"
+                <AnimatedEventIcon
+                  variant="tool_wiki_files"
+                  size={16}
+                  className="text-primary"
                 />
                 <span>{t("wiki.loading")}</span>
               </div>

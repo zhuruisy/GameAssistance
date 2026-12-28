@@ -66,6 +66,8 @@ from app.session.types import (
     ReplyCancelledEvent,
     ReplyCompletedEvent,
     ReplyOrigin,
+    ReplyPhaseEvent,
+    ReplyPhaseKind,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -79,6 +81,7 @@ from app.session.types import (
     TickSkippedEvent,
     UserAskOutcome,
     UserQuestionEvent,
+    VALID_REPLY_PHASES,
     VideoEscalationMode,
 )
 
@@ -105,6 +108,8 @@ __all__ = [
     "ReplyCancelledEvent",
     "ReplyCompletedEvent",
     "ReplyOrigin",
+    "ReplyPhaseEvent",
+    "ReplyPhaseKind",
     "ReplyStartedEvent",
     "ReplyTextDeltaEvent",
     "RouteResolution",
@@ -129,6 +134,7 @@ __all__ = [
     "USER_ASK_SYSTEM_PROMPT_EN",
     "UserAskOutcome",
     "UserQuestionEvent",
+    "VALID_REPLY_PHASES",
     "VideoEscalationMode",
     "WatchSession",
     "build_decision_input_text",

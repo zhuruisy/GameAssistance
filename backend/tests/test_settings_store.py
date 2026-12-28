@@ -264,6 +264,16 @@ class TestUserSettingsStorePrecedenceAndPersistence(unittest.TestCase):
             self.assertFalse(defaults.show_telemetry)
             self.assertEqual(defaults.voice_stt_provider, "auto")
             self.assertTrue(defaults.voice_cue_enabled)
+            self.assertEqual(defaults.color_palette, "cyber_indigo")
+
+            # Update color_palette and verify persistence + reset.
+            palette_updated = store.update({"color_palette": "aurora_cyan"})
+            self.assertEqual(palette_updated.color_palette, "aurora_cyan")
+            self.assertEqual(
+                store.load_effective_settings().color_palette, "aurora_cyan"
+            )
+            palette_restored = store.update({}, reset_fields=["color_palette"])
+            self.assertEqual(palette_restored.color_palette, "cyber_indigo")
 
             # Update shortcut & voice fields, and explicitly disable shortcut_pause via None/"".
             updated = store.update(

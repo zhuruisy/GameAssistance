@@ -591,6 +591,18 @@ class ControlWatchSessionInput(BaseModel):
     )
 
 
+def _safe_report_sub_step(
+    runtime: AgentRuntimePort,
+    tool_name: str,
+    sub_step: str,
+    detail: str = "",
+) -> None:
+    """Invoke ``runtime.report_tool_sub_step`` when provided without failing test doubles."""
+    reporter = getattr(runtime, "report_tool_sub_step", None)
+    if callable(reporter):
+        reporter(tool_name=tool_name, sub_step=sub_step, detail=detail)
+
+
 def build_agent_tools(
     runtime: AgentRuntimePort,
     *,
@@ -611,12 +623,20 @@ def build_agent_tools(
     @tool("web_search_game_info", args_schema=WebSearchGameInfoInput)
     async def web_search_game_info(query: str) -> str:
         """实时联网搜索游戏版本更新、装备/技能机制、阵容克制或攻略信息（复用 Gemini Google Search）。"""
+        _safe_report_sub_step(runtime, "web_search_game_info", "searching_web", query)
         try:
             search_result = await active_searcher.search(
                 query, language=active_language
             )
         except TypeError:
             search_result = await active_searcher.search(query)
+        if getattr(search_result, "sources", ()):
+            _safe_report_sub_step(
+                runtime,
+                "web_search_game_info",
+                "verifying_sources",
+                f"{len(search_result.sources)}",
+            )
         return search_result.render_for_tool(language=active_language)
 
     @tool("build_or_update_game_wiki", args_schema=BuildOrUpdateGameWikiInput)
@@ -635,6 +655,9 @@ def build_agent_tools(
                 model_engine=model_engine,
                 games_directory=runtime.games_directory,
                 language=active_language,
+                progress_callback=lambda step, detail: _safe_report_sub_step(
+                    runtime, "build_or_update_game_wiki", step, detail
+                ),
             )
 
         reload_info = runtime.reload_active_profile(
@@ -651,6 +674,9 @@ def build_agent_tools(
     @tool("read_game_knowledge", args_schema=ReadGameKnowledgeInput)
     async def read_game_knowledge(game_name: str = "") -> str:
         """读取本地已保存的游戏 wiki.md、state_template.md、hud_regions.json 与当前对局状态笔记。"""
+        _safe_report_sub_step(
+            runtime, "read_game_knowledge", "reading_wiki", game_name.strip()
+        )
         games_dir = runtime.games_directory
         available_slugs = (
             sorted(
@@ -711,6 +737,12 @@ def build_agent_tools(
         include_recent_session_log: bool = True,
     ) -> str:
         """获取当前观战会话状态、实时 MatchState（含锁定阵容与 OCR 数值）以及最近一局的复盘日志摘要。"""
+        _safe_report_sub_step(
+            runtime,
+            "get_watch_status_and_state",
+            "reading_state",
+            "with_log" if include_recent_session_log else "",
+        )
         status_payload = runtime.get_status_and_state()
         combined: dict[str, Any] = {"live_status": status_payload}
         if include_recent_session_log:
@@ -733,6 +765,12 @@ def build_agent_tools(
         )
         is_english = active_language == "en"
         if mode == "recent_mp4":
+            _safe_report_sub_step(
+                runtime,
+                "inspect_live_game_media",
+                "exporting_clip",
+                f"{clamped_duration:.1f}s",
+            )
             media_bytes = await runtime.get_recent_mp4(
                 duration_seconds=clamped_duration
             )
@@ -743,6 +781,9 @@ def build_agent_tools(
                 else f"最近 {clamped_duration:.1f} 秒游戏录屏片段"
             )
         else:
+            _safe_report_sub_step(
+                runtime, "inspect_live_game_media", "capturing_frame", ""
+            )
             media_bytes = runtime.get_live_frame_jpeg()
             media_mime_type = "image/jpeg"
             media_label = (
@@ -788,6 +829,12 @@ def build_agent_tools(
             vision_instructions = (
                 "你是精准的游戏画面与回放观察员，只汇报画面里清晰可见的事实与因果。"
             )
+        _safe_report_sub_step(
+            runtime,
+            "inspect_live_game_media",
+            "analyzing_clip" if mode == "recent_mp4" else "analyzing_frame",
+            question.strip(),
+        )
         request = EngineRequest(
             instructions=vision_instructions,
             text=vision_prompt,
@@ -808,6 +855,9 @@ def build_agent_tools(
     @tool("bootstrap_match_roster_and_state", args_schema=EmptyToolInput)
     async def bootstrap_match_roster_and_state() -> str:
         """强制对当前游戏画面执行一次强模型开局建档（Match Bootstrap），锁定或刷新 5v5 敌我阵容与主角锚点。"""
+        _safe_report_sub_step(
+            runtime, "bootstrap_match_roster_and_state", "locking_roster", ""
+        )
         result = await runtime.bootstrap_match(force=True)
         return json.dumps(result, ensure_ascii=False)
 
@@ -818,6 +868,9 @@ def build_agent_tools(
         if image_bgr is None:
             return "当前没有可用的游戏实时画面帧，请先连接并进入游戏对局后再校准 HUD OCR 区域。"
 
+        _safe_report_sub_step(
+            runtime, "calibrate_game_hud_ocr", "detecting_ocr_boxes", ""
+        )
         from app.ocr import calibrate_hud_regions
 
         active_slug = _resolve_active_game_slug(runtime) or DEFAULT_GAME_SLUG
@@ -834,6 +887,9 @@ def build_agent_tools(
                 model_engine=model_engine,
                 ocr_callable=ocr_callable,
                 language=active_language,
+                progress_callback=lambda step, detail: _safe_report_sub_step(
+                    runtime, "calibrate_game_hud_ocr", step, detail
+                ),
             )
 
         reload_info = runtime.reload_active_profile(game_slug=profile.game_slug)
@@ -866,6 +922,9 @@ def build_agent_tools(
         pacing: Literal["auto", "fast", "balanced", "strategy"] = "auto",
     ) -> str:
         """隐私安全地控制观战循环（启动/停止/暂停/恢复/静音/取消静音）。start 必须提供玩家明确给出的窗口名。"""
+        _safe_report_sub_step(
+            runtime, "control_watch_session", "controlling_session", action
+        )
         if action == "start":
             cleaned_window = window_name.strip()
             if not cleaned_window:

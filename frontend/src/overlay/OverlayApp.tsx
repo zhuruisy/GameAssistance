@@ -1,17 +1,14 @@
 import {
   GripHorizontal,
-  Loader2,
   Lock,
-  Mic,
   Pin,
   RotateCcw,
-  Sparkles,
-  Volume2,
   VolumeX,
 } from "lucide-react";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Streamdown } from "streamdown/core";
+import { AnimatedEventIcon } from "../components/ui/AnimatedEventIcon";
 import { useAppSettings } from "../hooks/useAppSettings";
 import {
   useWatchSession,
@@ -19,6 +16,13 @@ import {
 } from "../hooks/useWatchSession";
 import { I18nProvider, useI18n, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
+import {
+  applyColorPalette,
+  COLOR_PALETTE_STORAGE_KEY,
+  loadSavedColorPalette,
+  normalizeColorPalette,
+} from "../lib/colorPalettes";
+import { resolveOverlayThinkingPresentation } from "../lib/eventIconMap";
 import type {
   AssistantChatMessageItem,
   WatchSessionState,
@@ -28,12 +32,18 @@ import {
   fetchDesktopOverlayStatus,
   isTauriDesktopRuntime,
   setDesktopOverlayInteractive,
+  subscribeDesktopOverlayInteractive,
 } from "../lib/tauriDesktop";
 import {
+  applyOverlayAnchorPreset,
   clearCustomOverlayAnchor,
+  CUSTOM_ANCHOR_STORAGE_PREFIX,
+  getOverlayAnchorStorageKey,
   loadCustomOverlayAnchor,
+  resolveOverlayAnchorStyle,
   saveCustomOverlayAnchor,
   type CustomOverlayAnchor,
+  type OverlayAnchorPresetId,
 } from "./overlayPlacement";
 import {
   DEFAULT_OVERLAY_AUTO_FADE_SECONDS,
@@ -41,31 +51,6 @@ import {
 } from "./overlayState";
 import { SmartVisualCardView } from "../components/smart/SmartVisualCardView";
 import { SpatialAnnotationCanvas } from "../components/smart/SpatialAnnotationCanvas";
-
-function getToolDisplayText(toolName: string, t: TranslateFn): string {
-  switch (toolName) {
-    case "web_search_game_info":
-      return t("chat.tool.web_search_game_info");
-    case "build_or_update_game_wiki":
-      return t("chat.tool.build_or_update_game_wiki");
-    case "read_game_knowledge":
-      return t("chat.tool.read_game_knowledge");
-    case "get_watch_status_and_state":
-      return t("chat.tool.get_watch_status_and_state");
-    case "inspect_live_game_media":
-      return t("chat.tool.inspect_live_game_media");
-    case "bootstrap_match_roster_and_state":
-      return t("chat.tool.bootstrap_match_roster_and_state");
-    case "calibrate_game_hud_ocr":
-      return t("chat.tool.calibrate_game_hud_ocr");
-    case "control_watch_session":
-      return t("chat.tool.control_watch_session");
-    case "present_smart_overlay":
-      return t("chat.tool.present_smart_overlay");
-    default:
-      return t("overlay.toolFallback", { tool: toolName });
-  }
-}
 
 function getReplyRoleTitle(
   reply: AssistantChatMessageItem,
@@ -109,7 +94,32 @@ export interface OverlayAppProps {
   overlayEnabled?: boolean;
   overlayOpacity?: number;
   interactive?: boolean;
+  toggleShortcutLabel?: string | null;
   onLockInteractive?: () => void;
+}
+
+const OVERLAY_TOOLBAR_PRESETS: readonly {
+  readonly id: OverlayAnchorPresetId;
+  readonly labelKey:
+    | "overlay.preset.top_left"
+    | "overlay.preset.top_center"
+    | "overlay.preset.top_right"
+    | "overlay.preset.bottom_left"
+    | "overlay.preset.bottom_right";
+}[] = [
+  { id: "top_left", labelKey: "overlay.preset.top_left" },
+  { id: "top_center", labelKey: "overlay.preset.top_center" },
+  { id: "top_right", labelKey: "overlay.preset.top_right" },
+  { id: "bottom_left", labelKey: "overlay.preset.bottom_left" },
+  { id: "bottom_right", labelKey: "overlay.preset.bottom_right" },
+];
+
+function resolveInitialAnchor(gameSlug: string | null): CustomOverlayAnchor | null {
+  const perGame = loadCustomOverlayAnchor(gameSlug);
+  if (perGame) {
+    return perGame;
+  }
+  return gameSlug ? loadCustomOverlayAnchor(null) : null;
 }
 
 export function OverlayApp({
@@ -119,6 +129,7 @@ export function OverlayApp({
   overlayEnabled = true,
   overlayOpacity = 0.92,
   interactive = false,
+  toggleShortcutLabel = "Alt+Shift+O",
   onLockInteractive,
 }: OverlayAppProps) {
   const { t } = useI18n();
@@ -126,18 +137,60 @@ export function OverlayApp({
     () => Date.now() / 1000,
   );
   const [customAnchor, setCustomAnchor] = useState<CustomOverlayAnchor | null>(
-    () => loadCustomOverlayAnchor(state.gameSlug),
+    () => resolveInitialAnchor(state.gameSlug),
   );
+  const anchorContainerReference = useRef<HTMLDivElement | null>(null);
+  const latestAnchorReference = useRef<CustomOverlayAnchor | null>(customAnchor);
+  latestAnchorReference.current = customAnchor;
   const dragOriginReference = useRef<{
     startX: number;
     startY: number;
-    originLeftFraction: number;
-    originTopFraction: number;
+    rectLeft: number;
+    rectTop: number;
+    rectWidth: number;
+    rectHeight: number;
   } | null>(null);
 
   useEffect(() => {
-    setCustomAnchor(loadCustomOverlayAnchor(state.gameSlug));
+    setCustomAnchor(resolveInitialAnchor(state.gameSlug));
   }, [state.gameSlug]);
+
+  // Synchronize preset/reset edits saved from the Main Window Settings immediately.
+  useEffect(() => {
+    const activeKey = getOverlayAnchorStorageKey(state.gameSlug);
+    const defaultKey = getOverlayAnchorStorageKey(null);
+    const handleStorage = (storageEvent: StorageEvent) => {
+      if (
+        storageEvent.key === null ||
+        storageEvent.key === activeKey ||
+        storageEvent.key === defaultKey ||
+        storageEvent.key.startsWith(CUSTOM_ANCHOR_STORAGE_PREFIX)
+      ) {
+        setCustomAnchor(resolveInitialAnchor(state.gameSlug));
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [state.gameSlug]);
+
+  // Pressing Escape while unlocked immediately re-locks click-through.
+  useEffect(() => {
+    if (!interactive || !onLockInteractive) {
+      return;
+    }
+    const handleKeyDown = (keyboardEvent: KeyboardEvent) => {
+      if (keyboardEvent.key === "Escape") {
+        keyboardEvent.preventDefault();
+        onLockInteractive();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [interactive, onLockInteractive]);
 
   const effectiveNowEpochSeconds =
     controlledNowEpochSeconds ?? internalNowEpochSeconds;
@@ -179,38 +232,46 @@ export function OverlayApp({
   }
 
   const clampedOpacity = Math.max(0.35, Math.min(1, overlayOpacity));
-  // 100% stationary position: fixed top-left unless manually dragged via Alt+Shift+O.
-  const containerStyle: React.CSSProperties = customAnchor
-    ? {
-        left: `${Math.round(customAnchor.leftFraction * 1000) / 10}%`,
-        top: `${Math.round(customAnchor.topFraction * 1000) / 10}%`,
-        opacity: hud.mode === "idle" ? undefined : clampedOpacity,
-      }
-    : {
-        left: "16px",
-        top: "16px",
-        opacity: hud.mode === "idle" ? undefined : clampedOpacity,
-      };
+  // 100% stationary position: fixed top-left unless manually dragged via hotkey or preset.
+  const {
+    style: containerStyle,
+    alignRight,
+    alignBottom,
+  } = resolveOverlayAnchorStyle(
+    customAnchor,
+    hud.mode === "idle" ? undefined : clampedOpacity,
+  );
 
   const handleDragPointerDown = (
-    pointerEvent: React.PointerEvent<HTMLButtonElement>,
+    pointerEvent: React.PointerEvent<HTMLDivElement>,
   ) => {
     if (!interactive) {
       return;
     }
+    const eventTarget = pointerEvent.target as HTMLElement | null;
+    if (eventTarget?.closest("[data-no-drag='true']")) {
+      return;
+    }
     pointerEvent.preventDefault();
-    pointerEvent.currentTarget.setPointerCapture(pointerEvent.pointerId);
+    const anchorElement = anchorContainerReference.current;
+    const rawRect = anchorElement?.getBoundingClientRect();
+    const hasMeasuredRect = Boolean(rawRect && rawRect.width > 0 && rawRect.height > 0);
+    const rectLeft = hasMeasuredRect && rawRect ? rawRect.left : 16;
+    const rectTop = hasMeasuredRect && rawRect ? rawRect.top : 16;
+    const rectWidth = hasMeasuredRect && rawRect ? rawRect.width : 220;
+    const rectHeight = hasMeasuredRect && rawRect ? rawRect.height : 80;
+
+    pointerEvent.currentTarget.setPointerCapture?.(pointerEvent.pointerId);
     const viewportWidth = Math.max(1, window.innerWidth);
     const viewportHeight = Math.max(1, window.innerHeight);
-    const currentLeftFraction =
-      customAnchor?.leftFraction ?? 16 / viewportWidth;
-    const currentTopFraction =
-      customAnchor?.topFraction ?? 16 / viewportHeight;
+
     dragOriginReference.current = {
       startX: pointerEvent.clientX,
       startY: pointerEvent.clientY,
-      originLeftFraction: currentLeftFraction,
-      originTopFraction: currentTopFraction,
+      rectLeft,
+      rectTop,
+      rectWidth,
+      rectHeight,
     };
 
     const handleMove = (moveEvent: PointerEvent) => {
@@ -218,16 +279,36 @@ export function OverlayApp({
       if (!origin) {
         return;
       }
+      const maxLeft = Math.max(8, viewportWidth - origin.rectWidth - 8);
+      const maxTop = Math.max(8, viewportHeight - origin.rectHeight - 8);
+      const nextLeft = Math.max(
+        8,
+        Math.min(maxLeft, origin.rectLeft + (moveEvent.clientX - origin.startX)),
+      );
+      const nextTop = Math.max(
+        8,
+        Math.min(maxTop, origin.rectTop + (moveEvent.clientY - origin.startY)),
+      );
+      const centerX = nextLeft + origin.rectWidth / 2;
+      const centerY = nextTop + origin.rectHeight / 2;
+      const alignX: "left" | "right" =
+        centerX > viewportWidth * 0.58 ? "right" : "left";
+      const alignY: "top" | "bottom" =
+        centerY > viewportHeight * 0.68 ? "bottom" : "top";
+
       const nextAnchor: CustomOverlayAnchor = {
-        leftFraction: Math.max(
-          0.01,
-          Math.min(0.88, origin.originLeftFraction + (moveEvent.clientX - origin.startX) / viewportWidth),
-        ),
-        topFraction: Math.max(
-          0.01,
-          Math.min(0.88, origin.originTopFraction + (moveEvent.clientY - origin.startY) / viewportHeight),
-        ),
+        leftFraction:
+          alignX === "right"
+            ? (nextLeft + origin.rectWidth) / viewportWidth
+            : nextLeft / viewportWidth,
+        topFraction:
+          alignY === "bottom"
+            ? (nextTop + origin.rectHeight) / viewportHeight
+            : nextTop / viewportHeight,
+        alignX,
+        alignY,
       };
+      latestAnchorReference.current = nextAnchor;
       setCustomAnchor(nextAnchor);
     };
 
@@ -235,20 +316,24 @@ export function OverlayApp({
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
       dragOriginReference.current = null;
-      setCustomAnchor((latest) => {
-        if (latest) {
-          saveCustomOverlayAnchor(state.gameSlug, latest);
-        }
-        return latest;
-      });
+      if (latestAnchorReference.current) {
+        saveCustomOverlayAnchor(state.gameSlug, latestAnchorReference.current);
+      }
     };
 
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
   };
 
+  const handleApplyPreset = (presetId: OverlayAnchorPresetId) => {
+    const applied = applyOverlayAnchorPreset(state.gameSlug, presetId);
+    latestAnchorReference.current = applied;
+    setCustomAnchor(applied);
+  };
+
   const handleResetAnchor = () => {
     clearCustomOverlayAnchor(state.gameSlug);
+    latestAnchorReference.current = null;
     setCustomAnchor(null);
   };
 
@@ -268,6 +353,10 @@ export function OverlayApp({
         hud.isSpeaking ||
         interactive),
   );
+  const thinkingPresentation =
+    hud.mode === "thinking"
+      ? resolveOverlayThinkingPresentation(state, hud, t)
+      : null;
 
   return (
     <LazyMotion features={domAnimation}>
@@ -286,33 +375,51 @@ export function OverlayApp({
         ) : null}
 
         <div
+          ref={anchorContainerReference}
           style={containerStyle}
           data-testid="overlay-hud-anchor"
+          onPointerDown={handleDragPointerDown}
           className={cn(
-            "fixed flex flex-col items-start gap-2",
-            interactive ? "pointer-events-auto" : "pointer-events-none",
+            "fixed flex gap-2",
+            alignBottom ? "flex-col-reverse" : "flex-col",
+            alignRight ? "items-end" : "items-start",
+            interactive
+              ? "pointer-events-auto cursor-grab rounded-2xl bg-black/25 p-1.5 ring-1 ring-dashed ring-primary/70 active:cursor-grabbing"
+              : "pointer-events-none",
           )}
         >
           {interactive && hud.mode !== "hidden" ? (
             <div
               data-testid="overlay-interactive-toolbar"
-              className="flex items-center gap-1 rounded-full border border-primary/60 bg-black/88 px-2 py-1 text-[11px] text-white shadow-xl backdrop-blur-md"
+              className="flex flex-wrap items-center gap-1 rounded-xl border border-primary/60 bg-black/88 px-2 py-1 text-[11px] text-white shadow-xl backdrop-blur-md"
             >
-              <button
-                type="button"
-                onPointerDown={handleDragPointerDown}
-                className="inline-flex cursor-grab items-center gap-1 rounded px-1.5 py-0.5 font-medium text-primary hover:bg-white/10 active:cursor-grabbing"
+              <span
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-primary"
                 title={t("overlay.dragHint")}
               >
                 <GripHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                 <Pin className="h-3 w-3" aria-hidden="true" />
                 <span>{t("overlay.pinned")}</span>
-              </button>
+              </span>
+              <div className="flex items-center gap-0.5 border-l border-white/15 pl-1">
+                {OVERLAY_TOOLBAR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-no-drag="true"
+                    onClick={() => handleApplyPreset(preset.id)}
+                    className="rounded px-1.5 py-0.5 text-[10px] text-white/80 hover:bg-white/12 hover:text-white cursor-pointer"
+                  >
+                    {t(preset.labelKey)}
+                  </button>
+                ))}
+              </div>
               {customAnchor ? (
                 <button
                   type="button"
+                  data-no-drag="true"
                   onClick={handleResetAnchor}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-white/80 hover:bg-white/10 hover:text-white"
+                  className="inline-flex items-center gap-1 rounded border-l border-white/15 pl-2 pr-1.5 py-0.5 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                   <span>{t("overlay.resetPosition")}</span>
@@ -320,11 +427,16 @@ export function OverlayApp({
               ) : null}
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={onLockInteractive}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/20"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
               >
                 <Lock className="h-3 w-3" aria-hidden="true" />
-                <span>{t("overlay.lock")}</span>
+                <span>
+                  {toggleShortcutLabel
+                    ? `${t("overlay.lock")} (${toggleShortcutLabel})`
+                    : t("overlay.lock")}
+                </span>
               </button>
             </div>
           ) : null}
@@ -334,7 +446,7 @@ export function OverlayApp({
               <m.div
                 key="overlay-idle"
                 initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 0.45, scale: 1 }}
+                animate={{ opacity: interactive ? 1 : 0.45, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.9 }}
                 transition={{ duration: 0.16, ease: "easeOut" }}
                 data-testid="overlay-idle-badge"
@@ -347,7 +459,11 @@ export function OverlayApp({
                   )}
                   aria-hidden="true"
                 />
-                <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <AnimatedEventIcon
+                  variant={hud.isPaused ? "watching_paused" : "watching_live"}
+                  size={15}
+                  className={hud.isPaused ? "text-amber-300" : "text-primary"}
+                />
                 <span>
                   {hud.isPaused
                     ? t("overlay.idlePaused")
@@ -373,7 +489,11 @@ export function OverlayApp({
                 className="flex items-center gap-2.5 rounded-full border border-emerald-400/60 bg-black/82 px-3 py-1.5 text-xs font-medium text-white shadow-[0_0_20px_rgba(52,211,153,0.28)] backdrop-blur-md"
               >
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  <AnimatedEventIcon
+                    variant="voice_recording"
+                    size={15}
+                    className="text-emerald-300"
+                  />
                 </span>
                 <span className="flex h-3.5 items-center gap-0.5" aria-hidden="true">
                   <span
@@ -396,7 +516,7 @@ export function OverlayApp({
               </m.div>
             ) : null}
 
-            {hud.mode === "thinking" ? (
+            {hud.mode === "thinking" && thinkingPresentation ? (
               <m.div
                 key="overlay-thinking"
                 initial={{ opacity: 0, y: -4, scale: 0.96 }}
@@ -407,17 +527,12 @@ export function OverlayApp({
                 className="flex max-w-[340px] flex-col gap-1 rounded-xl border border-primary/55 bg-black/82 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-md"
               >
                 <div className="flex items-center gap-2 font-medium text-primary">
-                  <Loader2
-                    className="h-3.5 w-3.5 shrink-0 animate-spin"
-                    aria-hidden="true"
+                  <AnimatedEventIcon
+                    variant={thinkingPresentation.variant}
+                    size={16}
+                    className="text-primary"
                   />
-                  <span>
-                    {state.voice.state === "transcribing"
-                      ? t("overlay.transcribing")
-                      : hud.activeTool && hud.activeTool.status === "started"
-                        ? getToolDisplayText(hud.activeTool.tool_name, t)
-                        : t("overlay.thinking")}
-                  </span>
+                  <span>{thinkingPresentation.label}</span>
                 </div>
                 {hud.questionText ? (
                   <p className="line-clamp-1 text-[11px] text-white/75">
@@ -442,9 +557,10 @@ export function OverlayApp({
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-white/75">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <Sparkles
-                      className="h-3.5 w-3.5 shrink-0 text-primary"
-                      aria-hidden="true"
+                    <AnimatedEventIcon
+                      variant={hud.isStreaming ? "phase_streaming" : "tool_completed"}
+                      size={15}
+                      className="text-primary"
                     />
                     <span className="font-semibold text-white/95">
                       {getReplyRoleTitle(hud.reply, t)}
@@ -457,7 +573,11 @@ export function OverlayApp({
                   </div>
                   {hud.isSpeaking ? (
                     <span className="inline-flex shrink-0 items-center gap-1 font-medium text-emerald-300">
-                      <Volume2 className="h-3 w-3" aria-hidden="true" />
+                      <AnimatedEventIcon
+                        variant="tts_speaking"
+                        size={14}
+                        className="text-emerald-300"
+                      />
                       {t("overlay.speaking")}
                     </span>
                   ) : hud.remainingFadeSeconds !== null && !hud.isStreaming ? (
@@ -500,6 +620,15 @@ export function OverlayApp({
               </m.article>
             ) : null}
           </AnimatePresence>
+
+          {interactive && hud.mode === "idle" ? (
+            <div
+              data-testid="overlay-card-footprint-preview"
+              className="flex h-[84px] w-[320px] max-w-[calc(100vw-2rem)] items-center justify-center rounded-xl border border-dashed border-primary/55 bg-black/45 px-3 text-center text-[11px] text-white/80 backdrop-blur-sm"
+            >
+              {t("overlay.footprintPreview")}
+            </div>
+          ) : null}
         </div>
       </div>
     </LazyMotion>
@@ -543,6 +672,7 @@ export function OverlayRoot({ sessionOptions }: OverlayRootProps) {
       return;
     }
     let isDisposed = false;
+    let unlisten: (() => void) | null = null;
     const pollOverlay = async () => {
       try {
         const snapshot = await fetchDesktopOverlayStatus();
@@ -555,11 +685,23 @@ export function OverlayRoot({ sessionOptions }: OverlayRootProps) {
       }
     };
     void pollOverlay();
+    void subscribeDesktopOverlayInteractive((snapshot) => {
+      if (!isDisposed) {
+        setInteractive(Boolean(snapshot.interactive));
+      }
+    }).then((dispose) => {
+      if (isDisposed) {
+        dispose();
+      } else {
+        unlisten = dispose;
+      }
+    });
     const intervalId = window.setInterval(() => {
       void pollOverlay();
-    }, 250);
+    }, 800);
     return () => {
       isDisposed = true;
+      unlisten?.();
       window.clearInterval(intervalId);
     };
   }, [isDesktopShell, state.active]);
@@ -606,6 +748,29 @@ export function OverlayRoot({ sessionOptions }: OverlayRootProps) {
   const effectiveSettingsValues =
     state.settingsSnapshot?.values ?? appSettings.settings?.values;
 
+  useEffect(() => {
+    if (effectiveSettingsValues?.color_palette) {
+      applyColorPalette(effectiveSettingsValues.color_palette);
+    }
+  }, [effectiveSettingsValues?.color_palette]);
+
+  useEffect(() => {
+    const handleStorage = (storageEvent: StorageEvent) => {
+      if (storageEvent.key === COLOR_PALETTE_STORAGE_KEY) {
+        applyColorPalette(
+          storageEvent.newValue
+            ? normalizeColorPalette(storageEvent.newValue)
+            : loadSavedColorPalette(),
+          { persist: false },
+        );
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
   return (
     <I18nProvider syncedLanguage={effectiveSettingsValues?.app_language ?? null}>
       <OverlayApp
@@ -617,6 +782,9 @@ export function OverlayRoot({ sessionOptions }: OverlayRootProps) {
           DEFAULT_OVERLAY_AUTO_FADE_SECONDS
         }
         interactive={interactive}
+        toggleShortcutLabel={
+          effectiveSettingsValues?.shortcut_overlay_toggle ?? null
+        }
         onLockInteractive={() => {
           void setDesktopOverlayInteractive(false).then((snapshot) => {
             setInteractive(Boolean(snapshot?.interactive));

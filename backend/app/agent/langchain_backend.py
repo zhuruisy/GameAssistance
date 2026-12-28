@@ -32,8 +32,10 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.errors import GraphRecursionError
 
 from app.agent.base import (
+    AgentPhaseEvent,
     AgentRunRequest,
     AgentStreamEvent,
+    ReplyPhaseKind,
     ToolActivityEvent,
     redact_configured_secrets,
 )
@@ -253,6 +255,27 @@ def summarize_tool_result(
     return _truncate_single_line(redact_configured_secrets(raw_text, settings))
 
 
+def _chunk_has_reasoning_content(chunk: Any) -> bool:
+    """Return ``True`` when a streamed ``AIMessageChunk`` carries reasoning/thought tokens."""
+    additional_kwargs = getattr(chunk, "additional_kwargs", None)
+    if isinstance(additional_kwargs, Mapping):
+        for key in ("reasoning_content", "reasoning"):
+            raw_reasoning = additional_kwargs.get(key)
+            if isinstance(raw_reasoning, str) and raw_reasoning:
+                return True
+            if isinstance(raw_reasoning, list) and len(raw_reasoning) > 0:
+                return True
+
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, Mapping):
+                block_type = block.get("type")
+                if block_type in ("thinking", "reasoning"):
+                    return True
+    return False
+
+
 def _extract_visible_chunk_text(chunk: Any) -> str:
     """Extract only visible text deltas from an ``AIMessageChunk`` (skipping thoughts)."""
     direct_text = getattr(chunk, "text", None)
@@ -467,11 +490,21 @@ class LangChainAgentBackend:
         first_token_seconds: float | None = None
         visible_chunks: list[str] = []
         active_tool_runs: dict[str, tuple[str, str, float]] = {}
+        completed_tool_calls_count = 0
+        last_emitted_phase: ReplyPhaseKind | None = None
+        call_has_emitted_visible_text = False
         total_input_tokens = 0
         total_output_tokens = 0
         total_reasoning_tokens = 0
         total_cached_tokens = 0
         resolved_model_name = model_name
+
+        def _make_phase_event(phase: ReplyPhaseKind, detail: str = "") -> AgentPhaseEvent | None:
+            nonlocal last_emitted_phase
+            if phase == last_emitted_phase:
+                return None
+            last_emitted_phase = phase
+            return AgentPhaseEvent(phase=phase, detail=detail)
 
         try:
             async for event in compiled_agent.astream_events(
@@ -483,6 +516,21 @@ class LangChainAgentBackend:
                 run_id = str(event.get("run_id") or "")
                 event_data = event.get("data") or {}
                 metadata = event.get("metadata") or {}
+
+                if event_kind == "on_chat_model_start":
+                    langgraph_node = metadata.get("langgraph_node")
+                    if active_tool_runs or langgraph_node not in (None, "model", "agent"):
+                        continue
+                    call_has_emitted_visible_text = False
+                    target_phase: ReplyPhaseKind = (
+                        "synthesizing"
+                        if completed_tool_calls_count > 0
+                        else "thinking"
+                    )
+                    phase_event = _make_phase_event(target_phase)
+                    if phase_event is not None:
+                        yield phase_event
+                    continue
 
                 if event_kind == "on_tool_start":
                     tool_name = str(event.get("name") or "tool")
@@ -505,6 +553,7 @@ class LangChainAgentBackend:
                     continue
 
                 if event_kind == "on_tool_end":
+                    completed_tool_calls_count += 1
                     call_id = run_id or "tool"
                     recorded = active_tool_runs.pop(call_id, None)
                     tool_name = (
@@ -541,6 +590,7 @@ class LangChainAgentBackend:
                     continue
 
                 if event_kind == "on_tool_error":
+                    completed_tool_calls_count += 1
                     call_id = run_id or "tool"
                     recorded = active_tool_runs.pop(call_id, None)
                     tool_name = (
@@ -573,8 +623,20 @@ class LangChainAgentBackend:
                     if active_tool_runs or langgraph_node not in (None, "model", "agent"):
                         continue
                     chunk = event_data.get("chunk")
+                    if (
+                        not call_has_emitted_visible_text
+                        and _chunk_has_reasoning_content(chunk)
+                    ):
+                        reasoning_event = _make_phase_event("reasoning")
+                        if reasoning_event is not None:
+                            yield reasoning_event
                     visible_text = _extract_visible_chunk_text(chunk)
                     if visible_text:
+                        if not call_has_emitted_visible_text:
+                            call_has_emitted_visible_text = True
+                            streaming_event = _make_phase_event("streaming_text")
+                            if streaming_event is not None:
+                                yield streaming_event
                         if first_token_seconds is None:
                             first_token_seconds = time.perf_counter() - started_monotonic
                         visible_chunks.append(visible_text)

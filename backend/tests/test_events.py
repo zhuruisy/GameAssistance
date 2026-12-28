@@ -18,9 +18,11 @@ from app.events import (
     build_outbound_event_from_session_event,
     build_outbound_overlay_dismiss_event,
     build_outbound_overlay_scene_event,
+    build_outbound_reply_phase_event,
     build_outbound_tool_activity_event,
     build_overlay_dismiss_payload,
     build_overlay_scene_payload,
+    build_reply_phase_payload,
     build_tool_activity_payload,
     build_tts_status_payload,
     build_voice_status_payload,
@@ -35,6 +37,7 @@ from app.session.types import (
     ReplyCancelledEvent,
     ReplyCompletedEvent,
     ReplyOrigin,
+    ReplyPhaseEvent,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionErrorEvent,
@@ -771,12 +774,63 @@ class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
     """Verify the 17 SSE events (including overlay_scene & overlay_dismiss), match_state delta, and agent_backend."""
 
     def test_known_sse_event_types_has_seventeen_named_events(self) -> None:
-        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 17)
+        self.assertEqual(len(KNOWN_SSE_EVENT_TYPES), 18)
         self.assertIn("tool_activity", KNOWN_SSE_EVENT_TYPES)
+        self.assertIn("reply_phase", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("settings_updated", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("voice_status", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("overlay_scene", KNOWN_SSE_EVENT_TYPES)
         self.assertIn("overlay_dismiss", KNOWN_SSE_EVENT_TYPES)
+
+    def test_reply_phase_and_tool_progress_sub_step_framing(self) -> None:
+        phase_event = ReplyPhaseEvent(
+            reply_id=4,
+            question_id=2,
+            phase="reasoning",
+            detail="deep",
+            timestamp_epoch=1766430300.0,
+        )
+        event_type, _, payload = serialize_session_event(phase_event)
+        self.assertEqual(event_type, "reply_phase")
+        self.assertEqual(
+            payload,
+            {
+                "reply_id": 4,
+                "question_id": 2,
+                "phase": "reasoning",
+                "detail": "deep",
+            },
+        )
+        outbound_phase = build_outbound_reply_phase_event(
+            event_id=30,
+            reply_id=4,
+            question_id=2,
+            phase="routing",
+            detail="",
+            timestamp_epoch=1766430301.0,
+        )
+        phase_id, phase_name, phase_envelope = _parse_single_sse_frame(
+            format_sse_event(outbound_phase)
+        )
+        self.assertEqual(phase_id, "30")
+        self.assertEqual(phase_name, "reply_phase")
+        self.assertEqual(phase_envelope["payload"]["phase"], "routing")
+
+        with self.assertRaises(ValueError):
+            build_reply_phase_payload(reply_id=4, phase="not_a_real_phase")
+
+        progress_payload = build_tool_activity_payload(
+            reply_id=4,
+            question_id=2,
+            call_id="call-wiki-1",
+            tool_name="build_or_update_game_wiki",
+            status="progress",
+            sub_step="drafting_wiki",
+            arguments_summary='game_name="Dota 2"',
+            result_summary="Dota 2",
+        )
+        self.assertEqual(progress_payload["status"], "progress")
+        self.assertEqual(progress_payload["sub_step"], "drafting_wiki")
 
     def test_overlay_scene_payload_and_single_line_sse_framing(self) -> None:
         scene_payload = build_overlay_scene_payload(
@@ -894,6 +948,7 @@ class TestStep12cToolActivityAndMatchStateEvents(unittest.TestCase):
                 "call_id": "call-web-1",
                 "tool_name": "web_search_game_info",
                 "status": "started",
+                "sub_step": None,
                 "arguments_summary": 'query="Dota 2 7.38 BKB"',
                 "result_summary": None,
                 "latency_seconds": None,

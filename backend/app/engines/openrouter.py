@@ -28,6 +28,7 @@ from app.engines.base import (
     ReplyDone,
     ReplyResult,
     TextDelta,
+    ThinkingDelta,
     Tier,
     Turn,
     collect_stream,
@@ -325,6 +326,13 @@ class OpenRouterEngine:
                                     finish_reason = raw_finish
                                 delta = first_choice.get("delta")
                                 if isinstance(delta, dict):
+                                    reasoning_piece = _extract_delta_text(
+                                        delta.get("reasoning")
+                                    ) or _extract_delta_text(
+                                        delta.get("reasoning_content")
+                                    )
+                                    if reasoning_piece:
+                                        yield ThinkingDelta(text=reasoning_piece)
                                     text = _extract_delta_text(delta.get("content"))
                                     if text:
                                         if ttft_s is None:

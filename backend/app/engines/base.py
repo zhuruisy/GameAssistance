@@ -87,13 +87,20 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class ThinkingDelta:
+    """One streamed chunk of model reasoning/thought activity (never spoken or rendered as reply text)."""
+
+    text: str = ""
+
+
+@dataclass(frozen=True)
 class ReplyDone:
     """Final event of a stream, carrying the full ``ReplyResult``."""
 
     result: ReplyResult
 
 
-EngineEvent = TextDelta | ReplyDone
+EngineEvent = TextDelta | ThinkingDelta | ReplyDone
 
 
 class Engine(Protocol):
@@ -133,6 +140,8 @@ async def collect_stream(
         if isinstance(event, TextDelta):
             if on_text_delta is not None:
                 on_text_delta(event.text)
+        elif isinstance(event, ThinkingDelta):
+            continue
         elif isinstance(event, ReplyDone):
             done = event.result
     if done is None:

@@ -25,6 +25,13 @@ export type AskMode = AskTier | "agent";
 export type EngineTier = "utility" | AskMode;
 export type EngineName = "gemini" | "openrouter" | "openai";
 export type AppLanguage = "en" | "zh-CN";
+export type ColorPaletteId =
+  | "cyber_indigo"
+  | "aurora_cyan"
+  | "emerald_jade"
+  | "amethyst_violet"
+  | "rose_neon"
+  | "amber_classic";
 export type VideoEscalationMode = "off" | "dual_frame" | "mp4";
 export type StateSource = "vision" | "decision" | "ocr" | "bootstrap" | "log";
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
@@ -37,6 +44,7 @@ export type SSEEventType =
   | "user_message"
   | "tool_activity"
   | "reply_started"
+  | "reply_phase"
   | "reply_delta"
   | "reply_completed"
   | "reply_cancelled"
@@ -56,6 +64,7 @@ export const ALL_SSE_EVENT_TYPES: readonly SSEEventType[] = [
   "user_message",
   "tool_activity",
   "reply_started",
+  "reply_phase",
   "reply_delta",
   "reply_completed",
   "reply_cancelled",
@@ -86,12 +95,48 @@ export interface VoiceStatusPayload {
   error_message: string | null;
 }
 
-export type ToolActivityStatus = "started" | "completed" | "failed";
+export type ReplyPhaseKind =
+  | "capturing_frame"
+  | "escalating_video"
+  | "routing"
+  | "thinking"
+  | "reasoning"
+  | "synthesizing"
+  | "streaming_text";
+
+export interface ReplyPhaseEventPayload {
+  reply_id: number;
+  question_id: number | null;
+  phase: ReplyPhaseKind;
+  detail: string;
+}
+
+export type ToolSubStepKind =
+  | "searching_web"
+  | "verifying_sources"
+  | "drafting_wiki"
+  | "saving_wiki"
+  | "reading_wiki"
+  | "reading_state"
+  | "capturing_frame"
+  | "analyzing_frame"
+  | "exporting_clip"
+  | "analyzing_clip"
+  | "locking_roster"
+  | "detecting_ocr_boxes"
+  | "claiming_hud_regions"
+  | "locating_targets"
+  | "zoom_refining"
+  | "hydrating_overlay"
+  | "controlling_session";
+
+export type ToolActivityStatus = "started" | "progress" | "completed" | "failed";
 
 export interface ToolActivityItem {
   call_id: string;
   tool_name: string;
   status: ToolActivityStatus;
+  sub_step?: string | null;
   arguments_summary: string;
   result_summary: string | null;
   latency_seconds: number | null;
@@ -321,6 +366,7 @@ export interface AppSettingsValuesPayload {
   agent_model: string | null;
   agent_auto_routing?: boolean;
   app_language?: AppLanguage;
+  color_palette?: ColorPaletteId;
   default_pacing: PacingRequestOption;
   default_video_mode: VideoEscalationMode;
   enable_session_log_default: boolean;
@@ -437,6 +483,7 @@ export interface SettingsUpdateRequestPayload {
   agent_model?: string | null;
   agent_auto_routing?: boolean | null;
   app_language?: AppLanguage | null;
+  color_palette?: ColorPaletteId | null;
   default_pacing?: PacingRequestOption | null;
   default_video_mode?: VideoEscalationMode | null;
   enable_session_log_default?: boolean | null;
@@ -996,6 +1043,9 @@ export type TypedSSEEnvelope =
     })
   | (OutboundSSEEnvelope<ReplyStartedEventPayload> & {
       event_type: "reply_started";
+    })
+  | (OutboundSSEEnvelope<ReplyPhaseEventPayload> & {
+      event_type: "reply_phase";
     })
   | (OutboundSSEEnvelope<ReplyDeltaEventPayload> & {
       event_type: "reply_delta";

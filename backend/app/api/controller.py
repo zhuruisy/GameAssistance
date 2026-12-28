@@ -30,6 +30,7 @@ from typing import Any, Literal
 
 from app.agent import (
     AgentBackend,
+    AgentPhaseEvent,
     AgentRunRequest,
     ToolActivityEvent,
     create_agent_backend,
@@ -97,6 +98,7 @@ from app.session import (
     ReplyCancelledEvent,
     ReplyCompletedEvent,
     ReplyOrigin,
+    ReplyPhaseEvent,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionConfig,
@@ -439,6 +441,7 @@ def _upsert_tool_activity_history(
         "call_id": activity_payload["call_id"],
         "tool_name": activity_payload["tool_name"],
         "status": activity_payload["status"],
+        "sub_step": activity_payload.get("sub_step"),
         "arguments_summary": activity_payload["arguments_summary"],
         "result_summary": activity_payload["result_summary"],
         "latency_seconds": activity_payload["latency_seconds"],
@@ -730,6 +733,19 @@ class _ControllerAgentRuntimePort:
     ) -> dict[str, Any]:
         return await self._controller._present_overlay_scene_from_agent(scene_input)
 
+    def report_tool_sub_step(
+        self,
+        *,
+        tool_name: str,
+        sub_step: str,
+        detail: str = "",
+    ) -> None:
+        self._controller._emit_active_tool_sub_step(
+            tool_name=tool_name,
+            sub_step=sub_step,
+            detail=detail,
+        )
+
 
 class SessionController:
     """Server-lifetime coordinator bridging ``WatchSession``, Outer Agent, TTS, and SSE.
@@ -838,6 +854,7 @@ class SessionController:
         self._active_agent_question_id: int | None = None
         self._active_agent_needs_fine_grounding = False
         self._active_agent_route_decision: Any | None = None
+        self._active_tool_calls: list[dict[str, Any]] = []
         self._cancelled_agent_reply_ids: set[int] = set()
         self._guarded_external_sessions: set[WatchSession] = set()
         self._cached_idle_decision_engine: Engine | None = None
@@ -2295,6 +2312,66 @@ class SessionController:
         decide_method = getattr(idle_engine, "decide", None)
         return decide_method if callable(decide_method) else None
 
+    def _emit_active_tool_sub_step(
+        self,
+        *,
+        tool_name: str,
+        sub_step: str,
+        detail: str = "",
+    ) -> None:
+        """Broadcast a deduplicated intermediate ``tool_activity(status='progress')`` update."""
+        reply_id = self._active_agent_reply_id
+        if reply_id is None or reply_id in self._cancelled_agent_reply_ids:
+            return
+        cleaned_sub_step = sub_step.strip()
+        if not cleaned_sub_step:
+            return
+
+        matched_call: dict[str, Any] | None = None
+        for candidate in reversed(self._active_tool_calls):
+            if candidate.get("tool_name") == tool_name:
+                matched_call = candidate
+                break
+        if matched_call is None and self._active_tool_calls:
+            matched_call = self._active_tool_calls[-1]
+        if matched_call is None:
+            return
+
+        if (
+            matched_call.get("last_sub_step") == cleaned_sub_step
+            and matched_call.get("last_detail") == detail
+        ):
+            return
+        matched_call["last_sub_step"] = cleaned_sub_step
+        matched_call["last_detail"] = detail
+
+        outbound_tool = build_outbound_tool_activity_event(
+            event_id=self._allocate_event_id(),
+            reply_id=reply_id,
+            question_id=self._active_agent_question_id,
+            call_id=str(matched_call["call_id"]),
+            tool_name=str(matched_call["tool_name"]),
+            status="progress",
+            sub_step=cleaned_sub_step,
+            arguments_summary=str(matched_call.get("arguments_summary") or ""),
+            result_summary=detail.strip() or None,
+        )
+        _upsert_tool_activity_history(
+            self._chat_history,
+            reply_id=reply_id,
+            activity_payload=outbound_tool.payload,
+        )
+        active_recorder_run = self._active_run
+        if (
+            active_recorder_run is not None
+            and active_recorder_run.session_recorder is not None
+        ):
+            with contextlib.suppress(Exception):
+                active_recorder_run.session_recorder.record_tool_activity(
+                    reply_id, outbound_tool.payload
+                )
+        self._broadcast_outbound(outbound_tool)
+
     def emit_overlay_scene(
         self,
         scene: Any,
@@ -2370,6 +2447,11 @@ class SessionController:
             settings.app_language if settings is not None else "zh-CN"
         )
         if auto_locate_targets and live_frame_bgr is not None and run is not None:
+            self._emit_active_tool_sub_step(
+                tool_name="present_smart_overlay",
+                sub_step="locating_targets",
+                detail=", ".join(str(target) for target in auto_locate_targets[:3]),
+            )
             located = await extract_grounded_boxes_with_engine(
                 live_frame_bgr,
                 auto_locate_targets,
@@ -2377,6 +2459,11 @@ class SessionController:
                 language=app_language,
                 grounding_tier=grounding_tier,
                 enable_zoom_refinement=True,
+                on_zoom_refine=lambda target_label: self._emit_active_tool_sub_step(
+                    tool_name="present_smart_overlay",
+                    sub_step="zoom_refining",
+                    detail=str(target_label),
+                ),
             )
             annotations_list.extend(
                 item.to_dict() if hasattr(item, "to_dict") else item.model_dump()
@@ -2389,6 +2476,11 @@ class SessionController:
             and live_frame_bgr is not None
             and run is not None
         ):
+            self._emit_active_tool_sub_step(
+                tool_name="present_smart_overlay",
+                sub_step="zoom_refining",
+                detail=f"{len(annotations_list)}",
+            )
             annotations_list = await refine_small_annotations_with_zoom(
                 live_frame_bgr,
                 annotations_list,
@@ -2419,6 +2511,11 @@ class SessionController:
                 "text_overlays": text_overlays_list,
                 "zones": zones_list,
             }
+        )
+        self._emit_active_tool_sub_step(
+            tool_name="present_smart_overlay",
+            sub_step="hydrating_overlay",
+            detail="",
         )
         resolver = IconAssetResolver(games_directory=self._resolved_games_directory())
         hydrated = await resolver.hydrate_overlay_scene(
@@ -2542,7 +2639,52 @@ class SessionController:
             try:
                 question_id = self._allocate_question_id()
                 reply_id = self._allocate_reply_id()
+                self._active_agent_reply_id = reply_id
+                self._active_agent_question_id = question_id
+                self._active_tool_calls.clear()
+
+                now_epoch = time.time()
+                user_event = UserQuestionEvent(
+                    question_id=question_id,
+                    text=request_body.text,
+                    tier="agent",
+                    frame_sequence=None,
+                    timestamp_epoch=now_epoch,
+                    input_source=input_source,
+                )
+                self._emit_controller_session_event(user_event, settings=settings)
+
+                started_event = ReplyStartedEvent(
+                    reply_id=reply_id,
+                    route=ModelRoute.TACTICAL_ADVICE,
+                    tier="agent",
+                    frame_sequence=0,
+                    timestamp_epoch=time.time(),
+                    media_count=0,
+                    used_video_escalation=False,
+                    origin=ReplyOrigin.AGENT_CHAT,
+                    question_id=question_id,
+                )
+                self._emit_controller_session_event(started_event, settings=settings)
+
+                if current_run is not None and self.is_active:
+                    self._emit_controller_session_event(
+                        ReplyPhaseEvent(
+                            reply_id=reply_id,
+                            question_id=question_id,
+                            phase="capturing_frame",
+                            timestamp_epoch=time.time(),
+                        ),
+                        settings=settings,
+                    )
                 images, frame_sequence = await self._capture_optional_agent_frame()
+                if frame_sequence is not None:
+                    for entry in reversed(self._chat_history):
+                        if entry.get("item_id") == f"q-{question_id}":
+                            entry["frame_sequence"] = frame_sequence
+                        elif entry.get("item_id") == f"r-{reply_id}":
+                            entry["frame_sequence"] = frame_sequence
+
                 instructions = self._build_agent_instructions(
                     game_name_hint=request_body.game_name,
                     speak_tts=request_body.speak_tts,
@@ -2576,6 +2718,15 @@ class SessionController:
                         else None
                     )
                 )
+                self._emit_controller_session_event(
+                    ReplyPhaseEvent(
+                        reply_id=reply_id,
+                        question_id=question_id,
+                        phase="routing",
+                        timestamp_epoch=time.time(),
+                    ),
+                    settings=settings,
+                )
                 decision_callable = await self._resolve_agent_decision_callable(
                     settings
                 )
@@ -2602,30 +2753,6 @@ class SessionController:
                     tools=tools,
                     model_override=route_decision.resolved_model_spec,
                 )
-
-                now_epoch = time.time()
-                user_event = UserQuestionEvent(
-                    question_id=question_id,
-                    text=request_body.text,
-                    tier="agent",
-                    frame_sequence=frame_sequence,
-                    timestamp_epoch=now_epoch,
-                    input_source=input_source,
-                )
-                self._emit_controller_session_event(user_event, settings=settings)
-
-                started_event = ReplyStartedEvent(
-                    reply_id=reply_id,
-                    route=ModelRoute.TACTICAL_ADVICE,
-                    tier="agent",
-                    frame_sequence=frame_sequence or 0,
-                    timestamp_epoch=time.time(),
-                    media_count=len(images),
-                    used_video_escalation=False,
-                    origin=ReplyOrigin.AGENT_CHAT,
-                    question_id=question_id,
-                )
-                self._emit_controller_session_event(started_event, settings=settings)
 
                 started_tts_targets: set[int] = set()
                 await self._emit_agent_tts_event(
@@ -2654,7 +2781,34 @@ class SessionController:
                     completed_result: ReplyResult | None = None
                     try:
                         async for agent_event in agent_backend.stream(agent_request):
-                            if isinstance(agent_event, ToolActivityEvent):
+                            if isinstance(agent_event, AgentPhaseEvent):
+                                self._emit_controller_session_event(
+                                    ReplyPhaseEvent(
+                                        reply_id=reply_id,
+                                        question_id=question_id,
+                                        phase=agent_event.phase,
+                                        detail=agent_event.detail,
+                                        timestamp_epoch=time.time(),
+                                    ),
+                                    settings=settings,
+                                )
+                            elif isinstance(agent_event, ToolActivityEvent):
+                                if agent_event.status == "started":
+                                    self._active_tool_calls.append(
+                                        {
+                                            "call_id": agent_event.call_id,
+                                            "tool_name": agent_event.tool_name,
+                                            "arguments_summary": agent_event.arguments_summary,
+                                            "last_sub_step": None,
+                                            "last_detail": "",
+                                        }
+                                    )
+                                elif agent_event.status in ("completed", "failed"):
+                                    self._active_tool_calls = [
+                                        call_item
+                                        for call_item in self._active_tool_calls
+                                        if call_item.get("call_id") != agent_event.call_id
+                                    ]
                                 outbound_tool = build_outbound_tool_activity_event(
                                     event_id=self._allocate_event_id(),
                                     reply_id=reply_id,
@@ -2662,6 +2816,7 @@ class SessionController:
                                     call_id=agent_event.call_id,
                                     tool_name=agent_event.tool_name,
                                     status=agent_event.status,
+                                    sub_step=agent_event.sub_step,
                                     arguments_summary=agent_event.arguments_summary,
                                     result_summary=agent_event.result_summary,
                                     latency_seconds=agent_event.latency_seconds,
@@ -2833,6 +2988,7 @@ class SessionController:
                         self._active_agent_reply_id = None
                     if self._active_agent_question_id == question_id:
                         self._active_agent_question_id = None
+                    self._active_tool_calls.clear()
                     self._active_agent_needs_fine_grounding = False
                     self._active_agent_route_decision = None
                     self._cancelled_agent_reply_ids.discard(reply_id)

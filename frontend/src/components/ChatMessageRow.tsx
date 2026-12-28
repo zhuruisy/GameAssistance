@@ -1,13 +1,23 @@
-import { AlertCircle, CheckCircle2, Loader2, Mic } from "lucide-react";
+import { Mic } from "lucide-react";
 import { m } from "motion/react";
 import { Streamdown } from "streamdown/core";
 import { useI18n, type AppLanguage, type TranslateFn } from "../i18n";
 import { cn } from "../lib/cn";
+import {
+  getLocalizedPhaseLabel,
+  getLocalizedToolLabel,
+  getLocalizedToolSubStepLabel,
+  isRunningToolStatus,
+  resolveAssistantPhaseIconVariant,
+  resolvePhaseIconVariant,
+  resolveToolActivityIconVariant,
+} from "../lib/eventIconMap";
 import type { ChatMessageItem } from "../lib/sessionReducer";
 import type {
   DecisionEventPayload,
   ToolActivityItem,
 } from "../types/events";
+import { AnimatedEventIcon } from "./ui/AnimatedEventIcon";
 import { Badge } from "./ui/badge";
 import { SmartVisualCardView } from "./smart/SmartVisualCardView";
 
@@ -15,34 +25,6 @@ export interface ChatMessageRowProps {
   item: ChatMessageItem;
   showTelemetry: boolean;
   matchingDecision?: DecisionEventPayload | null;
-}
-
-function getToolDisplayLabel(
-  toolName: string,
-  t: TranslateFn,
-): string | null {
-  switch (toolName) {
-    case "web_search_game_info":
-      return t("chat.tool.web_search_game_info");
-    case "build_or_update_game_wiki":
-      return t("chat.tool.build_or_update_game_wiki");
-    case "read_game_knowledge":
-      return t("chat.tool.read_game_knowledge");
-    case "get_watch_status_and_state":
-      return t("chat.tool.get_watch_status_and_state");
-    case "inspect_live_game_media":
-      return t("chat.tool.inspect_live_game_media");
-    case "bootstrap_match_roster_and_state":
-      return t("chat.tool.bootstrap_match_roster_and_state");
-    case "calibrate_game_hud_ocr":
-      return t("chat.tool.calibrate_game_hud_ocr");
-    case "control_watch_session":
-      return t("chat.tool.control_watch_session");
-    case "present_smart_overlay":
-      return t("chat.tool.present_smart_overlay");
-    default:
-      return null;
-  }
 }
 
 function formatClock(
@@ -71,12 +53,17 @@ function renderToolActivityPill(
   showTelemetry: boolean,
   t: TranslateFn,
 ) {
-  const localizedLabel = getToolDisplayLabel(activity.tool_name, t);
-  const displayLabel = localizedLabel ?? activity.tool_name;
-  const summaryText =
-    activity.status === "started"
-      ? activity.arguments_summary
-      : activity.result_summary || activity.arguments_summary;
+  const localizedLabel = getLocalizedToolLabel(activity.tool_name, t);
+  const baseLabel = localizedLabel ?? activity.tool_name;
+  const isRunning = isRunningToolStatus(activity.status);
+  const subStepLabel = isRunning
+    ? getLocalizedToolSubStepLabel(activity.sub_step, t)
+    : null;
+  const displayLabel = subStepLabel ? `${baseLabel} · ${subStepLabel}` : baseLabel;
+  const summaryText = isRunning
+    ? activity.result_summary || activity.arguments_summary
+    : activity.result_summary || activity.arguments_summary;
+  const iconVariant = resolveToolActivityIconVariant(activity);
 
   return (
     <div
@@ -90,22 +77,18 @@ function renderToolActivityPill(
       )}
     >
       <div className="flex min-w-0 items-start gap-1.5">
-        {activity.status === "started" ? (
-          <Loader2
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-primary"
-            aria-hidden="true"
-          />
-        ) : activity.status === "failed" ? (
-          <AlertCircle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive"
-            aria-hidden="true"
-          />
-        ) : (
-          <CheckCircle2
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success"
-            aria-hidden="true"
-          />
-        )}
+        <AnimatedEventIcon
+          variant={iconVariant}
+          size={15}
+          className={cn(
+            "mt-0.5",
+            activity.status === "failed"
+              ? "text-destructive"
+              : activity.status === "completed"
+                ? "text-success"
+                : "text-primary",
+          )}
+        />
 
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -211,6 +194,14 @@ export function ChatMessageRow({
   const isCancelled = item.status === "cancelled";
   const hasVisibleText = item.text.trim().length > 0;
   const hasToolActivities = item.toolActivities.length > 0;
+  const hasRunningToolActivity = item.toolActivities.some((activity) =>
+    isRunningToolStatus(activity.status),
+  );
+  const phaseVariant = resolvePhaseIconVariant(item.activePhase);
+  const headerIconVariant = resolveAssistantPhaseIconVariant(item);
+  const streamingStatusLabel = item.activePhase
+    ? getLocalizedPhaseLabel(item.activePhase, t)
+    : t("chat.streaming");
 
   return (
     <m.article
@@ -224,8 +215,13 @@ export function ChatMessageRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant={roleVariant}>{roleLabel}</Badge>
             {isStreaming ? (
-              <span className="font-mono text-[11px] text-primary">
-                {t("chat.streaming")}
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-primary">
+                <AnimatedEventIcon
+                  variant={headerIconVariant}
+                  size={14}
+                  className="text-primary"
+                />
+                <span>{streamingStatusLabel}</span>
               </span>
             ) : null}
             {isCancelled ? (
@@ -253,7 +249,17 @@ export function ChatMessageRow({
           <p className="mt-1.5 text-xs italic text-muted-foreground">
             {t("chat.cancelledBeforeSpeaking")}
           </p>
-        ) : isStreaming && !hasVisibleText && hasToolActivities ? null : (
+        ) : isStreaming && !hasVisibleText && hasRunningToolActivity ? null : isStreaming &&
+          !hasVisibleText ? (
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <AnimatedEventIcon
+              variant={phaseVariant}
+              size={15}
+              className="text-primary"
+            />
+            <span>{streamingStatusLabel}</span>
+          </div>
+        ) : (
           <div
             className={cn(
               "prose-chat mt-1.5 text-[13.5px] text-foreground",

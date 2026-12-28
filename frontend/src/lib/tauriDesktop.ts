@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type { VoiceTriggerMode } from "../types/events";
 import { isTauriRuntimeWindow, type RuntimeWindowLike } from "./apiClient";
@@ -276,4 +277,21 @@ export async function setDesktopOverlayInteractive(
   return invoke<OverlayRuntimeSnapshotPayload>("set_overlay_interactive", {
     interactive,
   });
+}
+
+export async function subscribeDesktopOverlayInteractive(
+  listener: (snapshot: OverlayRuntimeSnapshotPayload) => void,
+  targetWindow?: RuntimeWindowLike,
+): Promise<() => void> {
+  if (!isTauriDesktopRuntime(targetWindow)) {
+    return () => {};
+  }
+  return listen<OverlayRuntimeSnapshotPayload>(
+    "overlay-interactive-changed",
+    (event) => {
+      if (event.payload) {
+        listener(event.payload);
+      }
+    },
+  );
 }

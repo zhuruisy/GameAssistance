@@ -3,7 +3,7 @@ import type {
   UserChatMessageItem,
   WatchSessionState,
 } from "../lib/sessionReducer";
-import type { ToolActivityItem } from "../types/events";
+import type { ReplyPhaseKind, ToolActivityItem } from "../types/events";
 
 /**
  * Temporary placeholder auto-fade duration (seconds) after an assistant reply
@@ -28,6 +28,7 @@ export interface DerivedOverlayHudState {
   readonly recordingElapsedSeconds: number;
   readonly questionText: string | null;
   readonly activeTool: ToolActivityItem | null;
+  readonly activePhase: ReplyPhaseKind | null;
   readonly reply: AssistantChatMessageItem | null;
   readonly remainingFadeSeconds: number | null;
   readonly fadeProgress: number | null;
@@ -70,7 +71,7 @@ function findActiveToolActivity(
   }
   for (let index = reply.toolActivities.length - 1; index >= 0; index -= 1) {
     const activity = reply.toolActivities[index];
-    if (activity.status === "started") {
+    if (activity.status === "started" || activity.status === "progress") {
       return activity;
     }
   }
@@ -130,6 +131,7 @@ export function deriveOverlayHudState(
     recordingElapsedSeconds: 0,
     questionText: null,
     activeTool: null,
+    activePhase: null,
     reply: null,
     remainingFadeSeconds: null,
     fadeProgress: null,
@@ -204,6 +206,7 @@ export function deriveOverlayHudState(
             ? latestUser.text
             : null,
         activeTool,
+        activePhase: latestReply.activePhase ?? "thinking",
         reply: latestReply,
       };
     }
@@ -216,6 +219,7 @@ export function deriveOverlayHudState(
           ? latestUser.text
           : null,
       activeTool,
+      activePhase: latestReply.activePhase ?? "streaming_text",
       reply: latestReply,
       remainingFadeSeconds: autoFadeSeconds,
       fadeProgress: 1,

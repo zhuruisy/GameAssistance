@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import {
   createInitialWatchSessionState,
@@ -7,7 +7,9 @@ import {
 } from "../lib/sessionReducer";
 import { OverlayApp } from "../overlay/OverlayApp";
 import {
+  applyOverlayAnchorPreset,
   clearCustomOverlayAnchor,
+  detectOverlayAnchorPreset,
   loadCustomOverlayAnchor,
   saveCustomOverlayAnchor,
 } from "../overlay/overlayPlacement";
@@ -122,5 +124,98 @@ describe("Stationary overlay anchor & interactive pin/drag (auto-dodge removed)"
     expect(
       screen.getByTestId("overlay-interactive-toolbar"),
     ).toBeInTheDocument();
+  });
+
+  it("shows 340px card footprint preview while unlocked in idle mode", () => {
+    let state = createInitialWatchSessionState();
+    state = watchSessionReducer(state, {
+      type: "sse_event",
+      envelope: {
+        event_id: 1,
+        event_type: "session_status",
+        timestamp_epoch: 1000,
+        timestamp_iso: null,
+        payload: { status: "running", reason: "started" },
+      },
+    });
+    const onLockInteractive = vi.fn();
+    render(
+      <I18nProvider initialLanguage="en">
+        <OverlayApp
+          state={state}
+          nowEpochSeconds={1001}
+          interactive
+          toggleShortcutLabel="Alt+Shift+O"
+          onLockInteractive={onLockInteractive}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByTestId("overlay-card-footprint-preview"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-idle-badge")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onLockInteractive).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports dragging directly from the card surface and snaps inward on right/bottom edges", () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1000,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      writable: true,
+      configurable: true,
+      value: 800,
+    });
+
+    const state = {
+      ...makeRunningState(),
+      gameSlug: "dota-2",
+    };
+    render(
+      <I18nProvider initialLanguage="en">
+        <OverlayApp state={state} nowEpochSeconds={1006} interactive />
+      </I18nProvider>,
+    );
+
+    const anchor = screen.getByTestId("overlay-hud-anchor");
+    anchor.getBoundingClientRect = () =>
+      ({
+        left: 16,
+        top: 16,
+        width: 240,
+        height: 100,
+        right: 256,
+        bottom: 116,
+        x: 16,
+        y: 16,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const card = screen.getByTestId("overlay-answer-card");
+    fireEvent.pointerDown(card, { clientX: 50, clientY: 50, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 760, clientY: 700, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 760, clientY: 700, pointerId: 1 });
+
+    const saved = loadCustomOverlayAnchor("dota-2");
+    expect(saved).not.toBeNull();
+    expect(saved?.alignX).toBe("right");
+    expect(saved?.alignY).toBe("bottom");
+    expect(anchor.style.right).not.toBe("");
+    expect(anchor.style.bottom).not.toBe("");
+
+    // Toolbar preset buttons snap immediately without initiating drag.
+    fireEvent.click(screen.getByRole("button", { name: "Top Right" }));
+    expect(detectOverlayAnchorPreset(loadCustomOverlayAnchor("dota-2"))).toBe(
+      "top_right",
+    );
+    expect(anchor.style.right).toBe("1.5%");
+    expect(anchor.style.top).toBe("2%");
+
+    // Helper preset reset clears back to default top-left (16px, 16px).
+    expect(applyOverlayAnchorPreset("dota-2", "top_left")).toBeNull();
+    expect(loadCustomOverlayAnchor("dota-2")).toBeNull();
   });
 });

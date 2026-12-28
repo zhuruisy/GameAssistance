@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   KeyRound,
-  Loader2,
   Pause,
   Play,
   Square,
@@ -31,6 +30,7 @@ import {
 } from "./components/settings/SettingsView";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
+import { AnimatedEventIcon } from "./components/ui/AnimatedEventIcon";
 import { useAppSettings, type UseAppSettingsResult } from "./hooks/useAppSettings";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
@@ -39,6 +39,13 @@ import {
   type WatchSessionActions,
 } from "./hooks/useWatchSession";
 import { I18nProvider, useI18n, type AppLanguage } from "./i18n";
+import {
+  applyColorPalette,
+  COLOR_PALETTE_STORAGE_KEY,
+  loadSavedColorPalette,
+  normalizeColorPalette,
+} from "./lib/colorPalettes";
+import { resolveActivityPulseIconVariant } from "./lib/eventIconMap";
 import type { WatchSessionState } from "./lib/sessionReducer";
 import {
   applyDesktopWindowLayoutMode,
@@ -46,6 +53,7 @@ import {
   isTauriDesktopRuntime,
   loadSavedDesktopLayoutMode,
   readWindowAlwaysOnTop,
+  setDesktopOverlayInteractive,
   setDesktopShortcutsSuspended,
   setWindowAlwaysOnTop,
   syncDesktopGlobalShortcuts,
@@ -386,15 +394,50 @@ function AppContent({
     Math.min(100, (sidebarVolumePercent / 150) * 100),
   )}%`;
 
+  const handleToggleOverlayInteractive = useCallback(async (): Promise<void> => {
+    if (!isDesktopShell) {
+      return;
+    }
+    try {
+      await setDesktopOverlayInteractive(null);
+    } catch {
+      // Ignore non-fatal IPC errors.
+    }
+  }, [isDesktopShell]);
+
   const savedValues = appSettings.settings?.values;
+  useEffect(() => {
+    if (savedValues?.color_palette) {
+      applyColorPalette(savedValues.color_palette);
+    }
+  }, [savedValues?.color_palette]);
+
+  useEffect(() => {
+    const handleStorage = (storageEvent: StorageEvent) => {
+      if (storageEvent.key === COLOR_PALETTE_STORAGE_KEY) {
+        applyColorPalette(
+          storageEvent.newValue
+            ? normalizeColorPalette(storageEvent.newValue)
+            : loadSavedColorPalette(),
+          { persist: false },
+        );
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
   const localizedActivityPulse = t(
     state.activityPulseDescriptor.key,
     state.activityPulseDescriptor.params,
   );
+  const pulseIcon = resolveActivityPulseIconVariant(state);
 
   return (
     <LazyMotion features={domAnimation}>
-      <div className="flex h-full w-full flex-col overflow-clip bg-background text-foreground @container">
+      <div className="app-shell-ambient flex h-full w-full flex-col overflow-clip text-foreground @container">
         <SessionHeader
           connectionState={state.connectionState}
           active={state.active}
@@ -404,6 +447,8 @@ function AppContent({
           pacingMode={state.pacingMode}
           dryRun={state.dryRun}
           activityPulse={localizedActivityPulse}
+          pulseIconVariant={pulseIcon.variant}
+          pulseIconAnimating={pulseIcon.animating}
           tts={state.tts}
           isControlBusy={isControlBusy}
           proactiveCommentaryEnabled={proactiveCommentaryEnabled}
@@ -440,9 +485,10 @@ function AppContent({
               role="status"
               className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
             >
-              <Loader2
-                className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
-                aria-hidden="true"
+              <AnimatedEventIcon
+                variant="connecting"
+                size={15}
+                className="text-primary"
               />
               <span className="min-w-0 truncate">
                 {backendStatus.detail ?? t("app.backendStartingFallback")}
@@ -562,7 +608,9 @@ function AppContent({
             isTestingVoice={appSettings.isTestingVoice}
             isDesktopShell={isDesktopShell}
             desktopLayoutMode={desktopLayoutMode}
+            activeGameSlug={state.gameSlug}
             shortcutStatuses={shortcutStatuses}
+            onToggleOverlayInteractive={handleToggleOverlayInteractive}
             onRefreshSettings={appSettings.refreshSettings}
             onRefreshAudioDevices={appSettings.refreshAudioDevices}
             onLiveVolumeChange={appSettings.setLiveVolume}

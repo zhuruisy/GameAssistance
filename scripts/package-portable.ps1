@@ -13,7 +13,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "v0.2.0",
+    [string]$Version = "v0.3.0",
     [string]$OutputDir = "",
     [switch]$SkipTauriBuild
 )
@@ -187,17 +187,19 @@ GameAssistance ($cleanVersion) - Portable Windows Edition
 2. Double-click "GameAssistance.exe".
    Note: Because this is an unsigned open-source build, Windows SmartScreen
    may show a blue prompt on first launch. Click "More info" -> "Run anyway".
-3. Inside the app, open Settings (gear icon) -> API Keys and enter your
+3. Inside the app, open Settings (gear icon) -> Providers & Models and enter your
    Google Gemini API Key (recommended core brain + voice input) and/or
-   OpenRouter API Key (recommended for real-time voice output).
+   OpenRouter API Key (recommended for real-time voice output). You can also
+   switch between 6 color palettes and Overlay corner presets in Settings -> General.
    Keys are encrypted locally with Windows DPAPI under:
      %LOCALAPPDATA%\GameAssistance\settings.json
 4. Click "Select Game Window" (or enter part of your game window title)
    and press Start. Default global shortcuts:
      - F8          : Push-to-Talk voice question
-     - Alt+Shift+X : Stop speaking / cancel reply
+     - Alt+Shift+X : Stop speaking / cancel reply / dismiss overlay card
      - Alt+Shift+M : Mute / unmute voice
-     - Alt+Shift+P : Pause / resume proactive commentary
+     - Alt+Shift+O : Unlock / lock Smart Overlay HUD to drag position
+     (Alt+Shift+P appears when proactive commentary is enabled.)
 5. Updating later: replace this folder with the new zip contents. Your
    settings, game wikis, HUD OCR profiles, and session logs live safely in
    %LOCALAPPDATA%\GameAssistance\ and will not be overwritten.
@@ -211,15 +213,17 @@ GameAssistance ($cleanVersion) - Portable Windows Edition
 2. 双击运行 "GameAssistance.exe"。
    提示：由于本项目为开源个人签发前的未签名构建，Windows Defender
    SmartScreen 首次运行时可能会弹出提示，点击「更多信息」->「仍要运行」即可。
-3. 打开软件右上角「设置（齿轮图标）」->「API 密钥」，填入 Google Gemini
+3. 打开软件右上角「设置（齿轮图标）」->「服务商与模型」，填入 Google Gemini
    API Key（推荐：核心识图与按键说话语音识别）和/或 OpenRouter API Key
-   （推荐：低延迟实时语音播报）。密钥会使用 Windows DPAPI 加密保存在：
+   （推荐：低延迟实时语音播报）。也可以在「设置」->「常规默认」中切换 6 套
+   界面配色主题与悬浮窗预设位置。密钥会使用 Windows DPAPI 加密保存在：
      %LOCALAPPDATA%\GameAssistance\settings.json
 4. 点击「选择游戏窗口」（或手动输入窗口关键词）并开始观战。默认全局快捷键：
      - F8          ：按键说话（局内语音提问）
-     - Alt+Shift+X ：立即闭嘴 / 打断回复
+     - Alt+Shift+X ：立即闭嘴 / 打断回复 / 关闭悬浮卡片
      - Alt+Shift+M ：静音开关
-     - Alt+Shift+P ：暂停 / 恢复主动陪玩
+     - Alt+Shift+O ：解锁 / 锁定悬浮窗自由拖拽位置
+     （开启主动陪聊后额外支持 Alt+Shift+P 暂停/恢复）
 5. 后续升级：直接用新版本压缩包覆盖本文件夹即可。你的密钥设置、游戏攻略
    Wiki、HUD OCR 配置与对局日志全部独立保存在 %LOCALAPPDATA%\GameAssistance\，
    升级不会丢失数据。

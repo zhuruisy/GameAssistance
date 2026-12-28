@@ -2,26 +2,42 @@
 
 All notable changes to **GameAssistance** are documented in this file.
 
-Unversioned pushes to `master` are recorded under **`[Unreleased]`** so every change stays tracked and rolls cleanly into the next tagged release (currently heading toward **`v0.3.0`**).
+Unversioned pushes to `master` are recorded under **`[Unreleased]`** so every change stays tracked and rolls cleanly into the next tagged release.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased] — Direction Pivot Toward `v0.3.0`
+## [Unreleased]
+
+_No unreleased changes yet._
+
+---
+
+## [v0.3.0] - 2026-12-28
 
 ### Changed — Product Direction Pivot
-- **From proactive companion to pull-first in-game helper & agent:** Previously, GameAssistance leaned toward an always-talking "AI companion" that commented proactively on a timer. After live playtesting, the project is pivoting to focus on **on-demand functional help** — planning routes and situations, looking up items/events/builds/guides with live web and OpenData sources, translating in-game chat, and surfacing visual answers in-game. Companionship and speaking tone remain available as an **optional** toggle (**Settings → General → Allow occasional proactive companion remarks**, off by default).
+- **From proactive companion to pull-first in-game helper & agent:** Previously, GameAssistance leaned toward an always-talking "AI companion" that commented proactively on a timer. After live playtesting, the project pivoted to focus on **on-demand functional help** — planning routes and situations, looking up items/events/builds/guides with live web and OpenData sources, translating in-game chat, and surfacing visual answers in-game. Companionship and speaking tone remain available as an **optional** toggle (**Settings → General → Allow occasional proactive companion remarks**, off by default).
 
 ### Added
-- **Zero-Injection Smart Overlay HUD (`overlay` merge, `b01faa2`):**
+- **Zero-Injection Smart Overlay HUD & Free-Drag Quadrant Anchoring:**
   - Decoupled Tauri v2 transparent click-through overlay window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) aligned to Windowed / Borderless Windowed game bounds via `DWMWA_EXTENDED_FRAME_BOUNDS` (never injects DLLs, hooks DirectX, or reads game memory).
-  - Persistent semi-transparent presence badge (`idle` / `recording` / `thinking` + live tool status), auto-fade cards, instant dismiss via `Alt+Shift+X`, and drag-to-reposition per-game card locking via `Alt+Shift+O`.
-  - Shared smart visual components rendered inside both the Overlay and the main chat feed: item recommendation cards, affix diff cards, recipe cost breakdown, win-condition assessment, threat priority, objective timers, animated minimap routes, danger zones, and live chat translation overlays.
-- **Entrance Decision Router & Two-Stage Fine Grounding (`b01faa2`):**
+  - Persistent semi-transparent presence badge (`idle` / `recording` / `thinking` + live tool status), auto-fade cards, and instant dismiss via `Alt+Shift+X`.
+  - Shared smart visual components rendered inside both the Overlay and the main chat feed: 8 card types (item recommendations, affix diffs, recipe cost breakdown, win-condition assessment, threat priority, combo sequence, tactical quick card, objective timers) and 4 distortion-free `[0..1000]` spatial layers (annotations, animated minimap routes, danger/safe zones, and live chat translation overlays).
+  - **Whole-HUD free dragging (`Alt+Shift+O`):** Grab anywhere on the badge or card to reposition freely (with toolbar buttons guarded by `data-no-drag`), 5 quick corner presets (`Top Left` / `Top Center` / `Top Right` / `Bottom Left` / `Bottom Right`) mirrored in **Settings → General**, a 340px dashed answer-card footprint preview while unlocked in idle mode, `Esc` quick re-lock, quadrant inward alignment (`right`/`bottom` edge anchoring so wide or tall cards never clip off-screen), cross-window `localStorage` sync, and a live **Unlock drag now** button in Settings.
+  - Hardened Rust main-thread Win32 click-through sync (`reapply_interactive_window_styles` via `run_on_main_thread`) plus instant `overlay-interactive-changed` Tauri events eliminating style-flag races and polling lag.
+- **Event-Driven Animated SVG Micro-Icons (`react-useanimations` v3):**
+  - Added provider-neutral `ThinkingDelta` reasoning detection across Gemini (`include_thoughts`), OpenRouter, and OpenAI Responses streams (never spoken or rendered as visible reply text).
+  - Added deduplicated `reply_phase` SSE events (`18` SSE event types total: `capturing_frame`, `escalating_video`, `routing`, `thinking`, `reasoning`, `synthesizing`, `streaming_text`) across both `WatchSession` and `LangChainAgentBackend`.
+  - Added `AgentRuntimePort.report_tool_sub_step()` mid-tool bypass callbacks (`tool_activity` with `status="progress"` and `sub_step`) across all 9 outer-agent tools (web search, source verification, Wiki drafting/saving/reading, frame/clip inspection, roster locking, OCR box detection/calibration, and 1920px two-stage Overlay localization/zoom-refinement/hydration).
+  - Built `AnimatedEventIcon` + `eventIconMap` covering 33 distinct animated states across the Main Window header, chat messages, tool pills, and Smart Overlay — using `--ua-knockout` dark-surface mask alignment and single-shot `loop={false}` resting states (0% CPU on completed rows).
+- **6 Curated OKLCH Color Palettes:**
+  - Replaced the single flat orange accent with 6 switchable dark OKLCH themes in **Settings → General**: **Nebula Indigo (`cyber_indigo`, new default)**, **Aurora Cyan**, **Emerald Jade**, **Amethyst Dusk**, **Crimson Rose**, and **Warm Amber (`amber_classic`)**.
+  - Includes subtle two-tone radial ambient sheen (`app-shell-ambient`), zero-FOUC startup loading before React mounts, instant 0 ms cross-window sync between Main Window and Smart Overlay, and persistent `color_palette` backend storage (`Settings`, `settings_store.py`, `PATCH /api/settings`).
+- **Entrance Decision Router & Two-Stage Fine Grounding:**
   - Added a fast `gemini-decision-2` entrance router before the outer agent tool loop: sends translation, timers, and quick state reads to **Fast Execution** (`gemini-4-helium`), while routing route planning, Wiki builds, and fine icon highlights to **Deep Planning** (`gemini-4-neon`).
   - Upgraded outer-agent vision capture to `1920px` with `MEDIA_RESOLUTION_HIGH`, two-stage zoom-crop refinement for small hero/item icon highlights, spatial coordinate memory across follow-up turns, and full `SessionRecorder` persistence of outer-agent turns and overlay payloads.
-- **Game Knowledge Wiki & OpenData Dialog (`b01faa2`):**
+- **Game Knowledge Wiki & OpenData Dialog:**
   - Added in-app Wiki viewer, Markdown editor, and AI web-grounded builder (`GET/PATCH /api/wiki`, `POST /api/wiki/build`) covering game rules, HUD spatial layouts, and authoritative OpenData / lookup sources.
 
 ### Changed — UI & Settings Cleanup

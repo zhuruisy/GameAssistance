@@ -11,6 +11,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # The repository root: backend/app/config.py -> backend/app -> backend -> root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR_ENV_VAR = "GAME_ASSISTANCE_DATA_DIR"
+
+
+def _resolve_default_env_files(repo_root: Path) -> tuple[Path, ...]:
+    """Include the parent main-worktree .env as fallback when running inside .worktrees/<name>."""
+    if repo_root.parent.name == ".worktrees":
+        return (repo_root.parents[1] / ".env", repo_root / ".env")
+    return (repo_root / ".env",)
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 _OFFICIAL_OPENAI_BASE_URLS = frozenset(
     {
@@ -68,6 +75,15 @@ def resolve_default_captures_directory() -> Path:
 EngineName = Literal["gemini", "openai", "openrouter"]
 AppLanguage = Literal["zh-CN", "en"]
 DEFAULT_APP_LANGUAGE: AppLanguage = "en"
+ColorPaletteOption = Literal[
+    "cyber_indigo",
+    "aurora_cyan",
+    "emerald_jade",
+    "amethyst_violet",
+    "rose_neon",
+    "amber_classic",
+]
+DEFAULT_COLOR_PALETTE: ColorPaletteOption = "cyber_indigo"
 GeminiResolution = Literal["low", "medium", "high", "ultra_high"]
 GeminiThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh"]
 TTSAudioFormat = Literal["pcm", "mp3"]
@@ -90,7 +106,7 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=REPO_ROOT / ".env",
+        env_file=_resolve_default_env_files(REPO_ROOT),
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
@@ -142,6 +158,7 @@ class Settings(BaseSettings):
     assistant_persona_prompt: str | None = Field(default=None, max_length=400)
 
     app_language: AppLanguage = DEFAULT_APP_LANGUAGE
+    color_palette: ColorPaletteOption = DEFAULT_COLOR_PALETTE
     default_pacing: PacingOption = "auto"
     default_video_mode: VideoModeOption = "dual_frame"
     enable_session_log_default: bool = True

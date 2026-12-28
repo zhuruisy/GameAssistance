@@ -2,29 +2,126 @@
 @import "streamdown/styles.css";
 @source "../node_modules/streamdown/dist/*.js";
 
-:root {
+:root,
+:root[data-palette="cyber_indigo"] {
   color-scheme: dark;
-  --background: oklch(0.155 0.008 260);
-  --foreground: oklch(0.935 0.006 260);
-  --card: oklch(0.19 0.009 260);
-  --card-foreground: oklch(0.935 0.006 260);
-  --sidebar: oklch(0.17 0.008 260);
-  --muted: oklch(0.24 0.01 260);
-  --muted-foreground: oklch(0.68 0.012 260);
-  --border: oklch(0.29 0.012 260);
-  --input: oklch(0.22 0.01 260);
-  --primary: oklch(0.73 0.14 55);
-  --primary-foreground: oklch(0.16 0.01 55);
-  --accent: oklch(0.25 0.012 260);
-  --accent-foreground: oklch(0.94 0.006 260);
-  --success: oklch(0.74 0.15 152);
-  --warning: oklch(0.78 0.15 80);
-  --destructive: oklch(0.66 0.19 25);
-  --destructive-foreground: oklch(0.97 0.005 25);
-  --scrollbar-thumb: oklch(0.47 0.014 260);
-  --scrollbar-track: oklch(0.17 0.008 260);
+  --background: oklch(0.148 0.021 274);
+  --foreground: oklch(0.945 0.01 268);
+  --card: oklch(0.188 0.024 274);
+  --card-foreground: oklch(0.945 0.01 268);
+  --sidebar: oklch(0.165 0.022 274);
+  --muted: oklch(0.242 0.028 272);
+  --muted-foreground: oklch(0.71 0.024 268);
+  --border: oklch(0.295 0.032 272);
+  --input: oklch(0.215 0.026 274);
+  --primary: oklch(0.75 0.145 268);
+  --primary-foreground: oklch(0.145 0.028 268);
+  --secondary-accent: oklch(0.78 0.125 215);
+  --accent: oklch(0.255 0.034 268);
+  --accent-foreground: oklch(0.95 0.01 268);
+  --success: oklch(0.76 0.15 156);
+  --warning: oklch(0.8 0.145 84);
+  --destructive: oklch(0.68 0.19 22);
+  --destructive-foreground: oklch(0.97 0.006 22);
+  --scrollbar-thumb: oklch(0.45 0.035 272);
+  --scrollbar-track: oklch(0.165 0.022 274);
   --radius: 0.5rem;
   accent-color: var(--primary);
+}
+
+:root[data-palette="aurora_cyan"] {
+  --background: oklch(0.145 0.022 226);
+  --foreground: oklch(0.945 0.012 215);
+  --card: oklch(0.185 0.025 224);
+  --card-foreground: oklch(0.945 0.012 215);
+  --sidebar: oklch(0.162 0.023 226);
+  --muted: oklch(0.238 0.028 220);
+  --muted-foreground: oklch(0.71 0.026 215);
+  --border: oklch(0.29 0.032 218);
+  --input: oklch(0.212 0.026 224);
+  --primary: oklch(0.77 0.13 205);
+  --primary-foreground: oklch(0.14 0.028 212);
+  --secondary-accent: oklch(0.78 0.13 172);
+  --accent: oklch(0.25 0.035 212);
+  --accent-foreground: oklch(0.95 0.01 215);
+  --scrollbar-thumb: oklch(0.45 0.038 216);
+  --scrollbar-track: oklch(0.162 0.023 226);
+}
+
+:root[data-palette="emerald_jade"] {
+  --background: oklch(0.145 0.02 174);
+  --foreground: oklch(0.945 0.01 168);
+  --card: oklch(0.186 0.023 172);
+  --card-foreground: oklch(0.945 0.01 168);
+  --sidebar: oklch(0.162 0.021 174);
+  --muted: oklch(0.238 0.026 170);
+  --muted-foreground: oklch(0.71 0.024 166);
+  --border: oklch(0.292 0.03 168);
+  --input: oklch(0.212 0.024 172);
+  --primary: oklch(0.76 0.15 158);
+  --primary-foreground: oklch(0.14 0.03 160);
+  --secondary-accent: oklch(0.78 0.12 198);
+  --accent: oklch(0.252 0.032 164);
+  --accent-foreground: oklch(0.95 0.01 168);
+  --scrollbar-thumb: oklch(0.45 0.035 168);
+  --scrollbar-track: oklch(0.162 0.021 174);
+}
+
+:root[data-palette="amethyst_violet"] {
+  --background: oklch(0.148 0.023 302);
+  --foreground: oklch(0.948 0.01 300);
+  --card: oklch(0.188 0.027 302);
+  --card-foreground: oklch(0.948 0.01 300);
+  --sidebar: oklch(0.166 0.024 302);
+  --muted: oklch(0.242 0.03 300);
+  --muted-foreground: oklch(0.715 0.026 298);
+  --border: oklch(0.298 0.034 300);
+  --input: oklch(0.216 0.028 302);
+  --primary: oklch(0.76 0.155 298);
+  --primary-foreground: oklch(0.145 0.032 298);
+  --secondary-accent: oklch(0.76 0.15 335);
+  --accent: oklch(0.255 0.036 298);
+  --accent-foreground: oklch(0.952 0.01 300);
+  --scrollbar-thumb: oklch(0.45 0.038 300);
+  --scrollbar-track: oklch(0.166 0.024 302);
+}
+
+:root[data-palette="rose_neon"] {
+  --background: oklch(0.148 0.02 350);
+  --foreground: oklch(0.948 0.01 350);
+  --card: oklch(0.188 0.024 352);
+  --card-foreground: oklch(0.948 0.01 350);
+  --sidebar: oklch(0.165 0.021 350);
+  --muted: oklch(0.242 0.026 352);
+  --muted-foreground: oklch(0.715 0.022 350);
+  --border: oklch(0.296 0.03 352);
+  --input: oklch(0.216 0.024 352);
+  --primary: oklch(0.75 0.165 10);
+  --primary-foreground: oklch(0.145 0.03 10);
+  --secondary-accent: oklch(0.76 0.135 288);
+  --accent: oklch(0.254 0.034 354);
+  --accent-foreground: oklch(0.952 0.01 350);
+  --scrollbar-thumb: oklch(0.45 0.034 352);
+  --scrollbar-track: oklch(0.165 0.021 350);
+}
+
+:root[data-palette="amber_classic"] {
+  --background: oklch(0.15 0.016 58);
+  --foreground: oklch(0.945 0.01 65);
+  --card: oklch(0.19 0.019 58);
+  --card-foreground: oklch(0.945 0.01 65);
+  --sidebar: oklch(0.168 0.017 58);
+  --muted: oklch(0.245 0.022 60);
+  --muted-foreground: oklch(0.71 0.02 68);
+  --border: oklch(0.3 0.024 60);
+  --input: oklch(0.218 0.02 58);
+  --primary: oklch(0.78 0.145 72);
+  --primary-foreground: oklch(0.155 0.028 65);
+  --secondary-accent: oklch(0.74 0.145 36);
+  --accent: oklch(0.255 0.026 62);
+  --accent-foreground: oklch(0.95 0.01 65);
+  --scrollbar-thumb: oklch(0.46 0.026 60);
+  --scrollbar-track: oklch(0.168 0.017 58);
 }
 
 @theme inline {
@@ -39,6 +136,7 @@
   --color-input: var(--input);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-secondary-accent: var(--secondary-accent);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-success: var(--success);
@@ -242,6 +340,21 @@ html.overlay-window #root {
   to {
     stroke-dashoffset: 0;
   }
+}
+
+.app-shell-ambient {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(
+      90% 42% at 8% 0%,
+      color-mix(in oklch, var(--primary) 11%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      80% 38% at 96% 4%,
+      color-mix(in oklch, var(--secondary-accent) 9%, transparent),
+      transparent 72%
+    );
 }
 
 .overlay-flow-path {

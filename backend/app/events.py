@@ -26,6 +26,8 @@ from app.session.types import (
     ModelRoute,
     ReplyCancelledEvent,
     ReplyCompletedEvent,
+    ReplyPhaseEvent,
+    ReplyPhaseKind,
     ReplyStartedEvent,
     ReplyTextDeltaEvent,
     SessionErrorEvent,
@@ -36,6 +38,7 @@ from app.session.types import (
     StateUpdatedEvent,
     TickSkippedEvent,
     UserQuestionEvent,
+    VALID_REPLY_PHASES,
 )
 from app.tts.base import TTSConfig, TTSStats
 
@@ -47,6 +50,7 @@ SSEEventType = Literal[
     "user_message",
     "tool_activity",
     "reply_started",
+    "reply_phase",
     "reply_delta",
     "reply_completed",
     "reply_cancelled",
@@ -423,7 +427,8 @@ def build_tool_activity_payload(
     question_id: int | None,
     call_id: str,
     tool_name: str,
-    status: Literal["started", "completed", "failed"],
+    status: Literal["started", "progress", "completed", "failed"],
+    sub_step: str | None = None,
     arguments_summary: str = "",
     result_summary: str | None = None,
     latency_seconds: float | None = None,
@@ -432,16 +437,20 @@ def build_tool_activity_payload(
     _validate_int_minimum(reply_id, parameter_name="reply_id", minimum=1)
     if question_id is not None:
         _validate_int_minimum(question_id, parameter_name="question_id", minimum=1)
-    if status not in ("started", "completed", "failed"):
+    if status not in ("started", "progress", "completed", "failed"):
         raise ValueError(
-            f"status must be 'started', 'completed', or 'failed' (got {status!r})."
+            f"status must be 'started', 'progress', 'completed', or 'failed' (got {status!r})."
         )
+    cleaned_sub_step = (
+        str(sub_step).strip() if sub_step is not None and str(sub_step).strip() else None
+    )
     return {
         "reply_id": reply_id,
         "question_id": question_id,
         "call_id": str(call_id),
         "tool_name": str(tool_name),
         "status": status,
+        "sub_step": cleaned_sub_step,
         "arguments_summary": str(arguments_summary),
         "result_summary": (
             str(result_summary) if result_summary is not None else None
@@ -461,7 +470,8 @@ def build_outbound_tool_activity_event(
     question_id: int | None,
     call_id: str,
     tool_name: str,
-    status: Literal["started", "completed", "failed"],
+    status: Literal["started", "progress", "completed", "failed"],
+    sub_step: str | None = None,
     arguments_summary: str = "",
     result_summary: str | None = None,
     latency_seconds: float | None = None,
@@ -480,9 +490,58 @@ def build_outbound_tool_activity_event(
             call_id=call_id,
             tool_name=tool_name,
             status=status,
+            sub_step=sub_step,
             arguments_summary=arguments_summary,
             result_summary=result_summary,
             latency_seconds=latency_seconds,
+        ),
+    )
+
+
+def build_reply_phase_payload(
+    *,
+    reply_id: int,
+    phase: ReplyPhaseKind | str,
+    question_id: int | None = None,
+    detail: str = "",
+) -> dict[str, Any]:
+    """Build the normalized JSON payload for a ``reply_phase`` SSE event."""
+    _validate_int_minimum(reply_id, parameter_name="reply_id", minimum=1)
+    if question_id is not None:
+        _validate_int_minimum(question_id, parameter_name="question_id", minimum=1)
+    if phase not in VALID_REPLY_PHASES:
+        raise ValueError(
+            f"phase must be one of {sorted(VALID_REPLY_PHASES)} (got {phase!r})."
+        )
+    return {
+        "reply_id": reply_id,
+        "question_id": question_id,
+        "phase": str(phase),
+        "detail": str(detail or ""),
+    }
+
+
+def build_outbound_reply_phase_event(
+    *,
+    event_id: int,
+    reply_id: int,
+    phase: ReplyPhaseKind | str,
+    question_id: int | None = None,
+    detail: str = "",
+    timestamp_epoch: float | None = None,
+) -> OutboundSSEEvent:
+    """Wrap one ``reply_phase`` payload into an immutable ``OutboundSSEEvent``."""
+    return OutboundSSEEvent(
+        event_id=event_id,
+        event_type="reply_phase",
+        timestamp_epoch=(
+            time.time() if timestamp_epoch is None else timestamp_epoch
+        ),
+        payload=build_reply_phase_payload(
+            reply_id=reply_id,
+            phase=phase,
+            question_id=question_id,
+            detail=detail,
         ),
     )
 
@@ -745,6 +804,20 @@ def serialize_session_event(
             },
         )
 
+    if isinstance(event, ReplyPhaseEvent):
+        return (
+            "reply_phase",
+            _validate_finite_number(
+                event.timestamp_epoch, parameter_name="timestamp_epoch"
+            ),
+            build_reply_phase_payload(
+                reply_id=event.reply_id,
+                phase=event.phase,
+                question_id=event.question_id,
+                detail=event.detail,
+            ),
+        )
+
     if isinstance(event, ReplyTextDeltaEvent):
         timestamp_epoch = (
             time.time()
@@ -915,9 +988,11 @@ __all__ = [
     "build_outbound_event_from_session_event",
     "build_outbound_overlay_dismiss_event",
     "build_outbound_overlay_scene_event",
+    "build_outbound_reply_phase_event",
     "build_outbound_tool_activity_event",
     "build_overlay_dismiss_payload",
     "build_overlay_scene_payload",
+    "build_reply_phase_payload",
     "build_tool_activity_payload",
     "build_tts_status_payload",
     "build_voice_status_payload",

@@ -97,6 +97,7 @@ MODEL_FIELD_NAMES: tuple[str, ...] = (
 
 GENERAL_FIELD_NAMES: tuple[str, ...] = (
     "app_language",
+    "color_palette",
     "default_pacing",
     "default_video_mode",
     "enable_session_log_default",
@@ -162,6 +163,32 @@ CURATED_SETTINGS_PRESETS: dict[str, Any] = {
         {
             "id": "zh-CN",
             "label": "简体中文",
+        },
+    ],
+    "color_palettes": [
+        {
+            "id": "cyber_indigo",
+            "label": "Nebula Indigo / 星云靛蓝",
+        },
+        {
+            "id": "aurora_cyan",
+            "label": "Aurora Cyan / 极光冰青",
+        },
+        {
+            "id": "emerald_jade",
+            "label": "Emerald Jade / 翡翠幽林",
+        },
+        {
+            "id": "amethyst_violet",
+            "label": "Amethyst Dusk / 暮光紫晶",
+        },
+        {
+            "id": "rose_neon",
+            "label": "Crimson Rose / 绯红霓虹",
+        },
+        {
+            "id": "amber_classic",
+            "label": "Warm Amber / 暖曜琥珀",
         },
     ],
     "tts_models": [

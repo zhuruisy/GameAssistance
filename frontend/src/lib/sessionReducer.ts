@@ -16,6 +16,7 @@ import type {
   OverlaySceneEventPayload,
   PacingMode,
   ReplyOrigin,
+  ReplyPhaseKind,
   ReplyTokensPayload,
   SessionSnapshotPayload,
   SessionStatus,
@@ -51,6 +52,8 @@ export interface AssistantChatMessageItem {
   frameSequence: number;
   text: string;
   status: "streaming" | "completed" | "cancelled";
+  activePhase: ReplyPhaseKind | null;
+  phaseDetail: string | null;
   model: string | null;
   usedVideoEscalation: boolean;
   sceneToFirstTextSeconds: number | null;
@@ -248,6 +251,8 @@ function mapChatHistoryItem(item: ChatHistoryItem): ChatMessageItem {
     frameSequence: item.frame_sequence,
     text: item.text,
     status: item.status,
+    activePhase: null,
+    phaseDetail: null,
     model: item.model,
     usedVideoEscalation: item.used_video_escalation,
     sceneToFirstTextSeconds: item.scene_to_first_text_seconds,
@@ -293,6 +298,8 @@ function mapFallbackRecentTurns(
       frameSequence: 0,
       text: turn.text,
       status: "completed",
+      activePhase: null,
+      phaseDetail: null,
       model: null,
       usedVideoEscalation: false,
       sceneToFirstTextSeconds: null,
@@ -339,10 +346,32 @@ function upsertToolActivity(
   return updated;
 }
 
+function describeReplyPhasePulse(
+  phase: ReplyPhaseKind,
+): ActivityPulseDescriptor {
+  switch (phase) {
+    case "capturing_frame":
+      return { key: "pulse.phaseCapturing" };
+    case "escalating_video":
+      return { key: "pulse.phaseEscalatingVideo" };
+    case "routing":
+      return { key: "pulse.phaseRouting" };
+    case "reasoning":
+      return { key: "pulse.phaseReasoning" };
+    case "synthesizing":
+      return { key: "pulse.phaseSynthesizing" };
+    case "streaming_text":
+      return { key: "pulse.replyAgent" };
+    case "thinking":
+    default:
+      return { key: "pulse.phaseThinking" };
+  }
+}
+
 function describeToolActivityPulse(
   payload: ToolActivityEventPayload,
 ): ActivityPulseDescriptor {
-  if (payload.status === "started") {
+  if (payload.status === "started" || payload.status === "progress") {
     return { key: "pulse.toolStarted", params: { tool: payload.tool_name } };
   }
   if (payload.status === "failed") {
@@ -740,6 +769,7 @@ export function watchSessionReducer(
             call_id: payload.call_id,
             tool_name: payload.tool_name,
             status: payload.status,
+            sub_step: payload.sub_step ?? null,
             arguments_summary: payload.arguments_summary,
             result_summary: payload.result_summary,
             latency_seconds: payload.latency_seconds,
@@ -782,6 +812,8 @@ export function watchSessionReducer(
         frameSequence: payload.frame_sequence,
         text: existingAssistant ? existingAssistant.text : "",
         status: "streaming",
+        activePhase: existingAssistant?.activePhase ?? "thinking",
+        phaseDetail: existingAssistant?.phaseDetail ?? null,
         model: null,
         usedVideoEscalation: payload.used_video_escalation,
         sceneToFirstTextSeconds: null,
@@ -822,6 +854,33 @@ export function watchSessionReducer(
       };
     }
 
+    case "reply_phase": {
+      const payload = envelope.payload;
+      const targetItemId = `r-${payload.reply_id}`;
+      const targetIndex = state.chatMessages.findIndex(
+        (entry) => entry.itemId === targetItemId,
+      );
+      let nextMessages = state.chatMessages;
+      if (targetIndex !== -1) {
+        const targetItem = state.chatMessages[targetIndex];
+        if (targetItem.kind === "assistant" && targetItem.status === "streaming") {
+          nextMessages = state.chatMessages.slice();
+          nextMessages[targetIndex] = {
+            ...targetItem,
+            activePhase: payload.phase,
+            phaseDetail: payload.detail || null,
+          };
+        }
+      }
+      const phasePulse = describeReplyPhasePulse(payload.phase);
+      return {
+        ...state,
+        lastEventId: nextEventId,
+        chatMessages: nextMessages,
+        ...makePulse(phasePulse.key, phasePulse.params),
+      };
+    }
+
     case "reply_delta": {
       const payload = envelope.payload;
       const targetItemId = `r-${payload.reply_id}`;
@@ -844,6 +903,7 @@ export function watchSessionReducer(
       const nextMessages = state.chatMessages.slice();
       nextMessages[targetIndex] = {
         ...targetItem,
+        activePhase: "streaming_text",
         text: `${targetItem.text}${payload.text}`,
       };
       return {
@@ -874,6 +934,8 @@ export function watchSessionReducer(
         frameSequence: payload.frame_sequence,
         text: payload.text,
         status: "completed",
+        activePhase: null,
+        phaseDetail: null,
         model: payload.model,
         usedVideoEscalation: payload.used_video_escalation,
         sceneToFirstTextSeconds: payload.scene_to_first_text_seconds,
@@ -941,6 +1003,8 @@ export function watchSessionReducer(
           nextMessages[targetIndex] = {
             ...targetItem,
             status: "cancelled",
+            activePhase: null,
+            phaseDetail: null,
             text: payload.partial_text,
           };
         }
