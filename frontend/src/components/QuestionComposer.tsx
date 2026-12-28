@@ -2,7 +2,6 @@ import { Loader2, Mic, SendHorizontal, Square, X } from "lucide-react";
 import {
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   type CompositionEvent,
@@ -13,7 +12,6 @@ import {
 import { useI18n } from "../i18n";
 import { ApiClientError } from "../lib/apiClient";
 import type {
-  AskMode,
   ChatRequestPayload,
   ConnectionState,
   VoicePttStartRequestPayload,
@@ -21,7 +19,6 @@ import type {
   VoiceTriggerMode,
 } from "../types/events";
 import { Button } from "./ui/button";
-import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
 
 const POST_COMPOSITION_GUARD_MILLISECONDS = 50;
 const MAX_CHAT_CHARACTERS = 1000;
@@ -71,14 +68,11 @@ export function QuestionComposer({
   const isPointerHoldingMicReference = useRef(false);
 
   const [questionText, setQuestionText] = useState("");
-  const [selectedInGameMode, setSelectedInGameMode] =
-    useState<AskMode>("medium");
   const [isSending, setIsSending] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
   const isConnected = connectionState === "connected";
-  const effectiveMode: AskMode = active ? selectedInGameMode : "agent";
   const voiceState = voice?.state ?? "idle";
   const isVoiceRecording = voiceState === "recording";
   const isVoiceTranscribing = voiceState === "transcribing";
@@ -86,16 +80,6 @@ export function QuestionComposer({
     isReplyStreaming || isTtsSpeaking || isVoiceRecording || isVoiceTranscribing;
   const hasVoiceHandlers = Boolean(
     onStartVoicePtt && onStopVoicePtt && onToggleVoicePtt,
-  );
-
-  const askModeOptions = useMemo<readonly RadioPillOption<AskMode>[]>(
-    () => [
-      { value: "fast", label: t("composer.mode.fast"), hint: "Fast", disabled: !active },
-      { value: "medium", label: t("composer.mode.medium"), hint: "Helium", disabled: !active },
-      { value: "strong", label: t("composer.mode.strong"), hint: "Neon", disabled: !active },
-      { value: "agent", label: t("composer.mode.agent"), hint: t("composer.modeHint.agent") },
-    ],
-    [active, t],
   );
 
   const triggerCancel = async (): Promise<void> => {
@@ -181,7 +165,7 @@ export function QuestionComposer({
     try {
       await onSendChat({
         text: trimmedQuestion,
-        mode: effectiveMode,
+        mode: "agent",
       });
     } catch (error) {
       if (error instanceof ApiClientError) {
@@ -211,7 +195,7 @@ export function QuestionComposer({
     } catch {
       // Ignore synthetic PointerEvent environments without pointer capture.
     }
-    void onStartVoicePtt?.({ mode: effectiveMode, source: "ui" }).catch(
+    void onStartVoicePtt?.({ mode: "agent", source: "ui" }).catch(
       (error) => {
         isPointerHoldingMicReference.current = false;
         const message =
@@ -258,7 +242,7 @@ export function QuestionComposer({
       return;
     }
     setComposerError(null);
-    void onToggleVoicePtt?.({ mode: effectiveMode, source: "ui" }).catch(
+    void onToggleVoicePtt?.({ mode: "agent", source: "ui" }).catch(
       (error) => {
         const message =
           error instanceof ApiClientError
@@ -273,13 +257,9 @@ export function QuestionComposer({
 
   let placeholderText = t("composer.placeholderConnecting");
   if (isConnected) {
-    if (!active) {
-      placeholderText = t("composer.placeholderIdle");
-    } else if (effectiveMode === "agent") {
-      placeholderText = t("composer.placeholderAgent");
-    } else {
-      placeholderText = t("composer.placeholderInGame");
-    }
+    placeholderText = active
+      ? t("composer.placeholderInGame")
+      : t("composer.placeholderIdle");
   }
 
   const pttHintSuffix =
@@ -298,35 +278,6 @@ export function QuestionComposer({
   return (
     <div className="shrink-0 border-t border-border bg-sidebar/95 px-3 py-2.5">
       <div className="mx-auto w-full max-w-3xl">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <RadioPills
-            name="ask-mode"
-            legend={t("composer.modeLegend")}
-            value={effectiveMode}
-            options={askModeOptions}
-            onChange={(nextMode) => {
-              if (active) {
-                setSelectedInGameMode(nextMode);
-              }
-            }}
-            disabled={!isConnected}
-            compact
-          />
-
-          <Button
-            type="button"
-            variant={isSpeakingOrStreaming ? "destructive" : "dangerSoft"}
-            size="sm"
-            disabled={!isConnected || isCancelling}
-            onClick={() => void triggerCancel()}
-            title={t("composer.silenceTitle")}
-            className="h-7 px-2.5 font-medium"
-          >
-            <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-            {t("composer.silence")}
-          </Button>
-        </div>
-
         {isVoiceRecording || isVoiceTranscribing ? (
           <div
             role="status"
@@ -435,6 +386,22 @@ export function QuestionComposer({
               )}
             </Button>
           ) : null}
+
+          <Button
+            type="button"
+            variant={isSpeakingOrStreaming ? "destructive" : "dangerSoft"}
+            size="sm"
+            aria-label={t("composer.silence")}
+            disabled={!isConnected || isCancelling}
+            onClick={() => void triggerCancel()}
+            title={t("composer.silenceTitle")}
+            className="h-9 shrink-0 px-2.5 font-medium"
+          >
+            <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+            <span className="hidden @[420px]:inline">
+              {t("composer.silence")}
+            </span>
+          </Button>
 
           <Button
             type="submit"

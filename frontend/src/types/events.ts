@@ -324,6 +324,8 @@ export interface AppSettingsValuesPayload {
   default_pacing: PacingRequestOption;
   default_video_mode: VideoEscalationMode;
   enable_session_log_default: boolean;
+  proactive_commentary_enabled?: boolean;
+  show_telemetry?: boolean;
   shortcut_ptt?: string | null;
   shortcut_cancel?: string | null;
   shortcut_mute?: string | null;
@@ -438,6 +440,8 @@ export interface SettingsUpdateRequestPayload {
   default_pacing?: PacingRequestOption | null;
   default_video_mode?: VideoEscalationMode | null;
   enable_session_log_default?: boolean | null;
+  proactive_commentary_enabled?: boolean | null;
+  show_telemetry?: boolean | null;
   overlay_enabled?: boolean | null;
   overlay_opacity?: number | null;
   overlay_auto_fade_seconds?: number | null;
@@ -460,6 +464,7 @@ export interface SettingsHotReloadSummaryPayload {
   tts_config_applied: boolean;
   language_applied_live?: boolean;
   persona_applied_live?: boolean;
+  proactive_commentary_applied_live?: boolean;
   models_applied_live?: boolean;
   requires_session_restart_for_models: boolean;
 }
@@ -1044,6 +1049,7 @@ export interface SessionStartRequestPayload {
   tts_voice?: string | null;
   tts_speed?: number | null;
   enable_session_log?: boolean;
+  enable_proactive_commentary?: boolean;
   dry_run?: boolean;
 }
 

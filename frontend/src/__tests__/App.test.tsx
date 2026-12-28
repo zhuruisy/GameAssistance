@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { RECENT_WINDOWS_STORAGE_KEY } from "../components/ConnectWindowCard";
@@ -297,38 +297,32 @@ describe("App interactive workflow", () => {
     // Recent window chip loaded from localStorage.
     expect(screen.getByRole("button", { name: "The Bazaar" })).toBeInTheDocument();
 
-    // Composer is enabled in IDLE (locked to Agent mode; direct vision tiers disabled).
+    // Composer is enabled in IDLE with no 4-tier ask-mode selector or pacing selector.
     const composerTextarea = screen.getByLabelText(
       "Send a message to your game companion",
     );
     expect(composerTextarea).toBeEnabled();
-    const askModeGroup = screen.getByRole("group", {
-      name: "Select reply mode or model tier",
-    });
-    expect(within(askModeGroup).getByRole("radio", { name: /Agent/ })).toBeChecked();
-    expect(within(askModeGroup).getByRole("radio", { name: /^Fast$/ })).toBeDisabled();
-    expect(within(askModeGroup).getByRole("radio", { name: /Tactical/ })).toBeDisabled();
-    expect(within(askModeGroup).getByRole("radio", { name: /Coach/ })).toBeDisabled();
+    expect(
+      screen.queryByRole("group", { name: "Select reply mode or model tier" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("group", { name: "Select game pacing preset" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Advanced Options/ }),
+    ).toBeNull();
 
-    // Enter a new window title and switch pacing to "Fast" in one click.
+    // Enter a new window title and start watching directly.
     const windowInput = screen.getByLabelText("Game Window Title Keyword");
     fireEvent.change(windowInput, { target: { value: "Dota 2" } });
-    const pacingGroup = screen.getByRole("group", {
-      name: "Select game pacing preset",
-    });
-    fireEvent.click(within(pacingGroup).getByRole("radio", { name: /^Fast$/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start Watching" }));
 
     await waitFor(() => {
       expect(fetchCalls).toHaveLength(1);
     });
     expect(fetchCalls[0].url).toBe("/api/session/start");
-    expect(fetchCalls[0].body).toMatchObject({
+    expect(fetchCalls[0].body).toEqual({
       window_name: "Dota 2",
-      pacing: "fast",
-      video_mode: "dual_frame",
-      enable_tts: true,
-      dry_run: false,
     });
 
     // Session transitioned into active ChatFeed view after startSession resolved.
@@ -411,11 +405,10 @@ describe("App interactive workflow", () => {
     );
     expect(textarea).toBeEnabled();
 
-    // All 4 in-game pills are enabled when active.
-    expect(screen.getByRole("radio", { name: /Fast/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /Tactical/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /Coach/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /Agent/ })).toBeEnabled();
+    // No 4-tier ask pills exist in the streamlined composer; all asks route via mode="agent".
+    expect(
+      screen.queryByRole("group", { name: "Select reply mode or model tier" }),
+    ).toBeNull();
 
     // Typing never calls /api/session/cancel.
     fireEvent.change(textarea, { target: { value: "先出BKB还是林肯？" } });
@@ -463,8 +456,7 @@ describe("App interactive workflow", () => {
     });
     expect(fetchCalls).toHaveLength(0);
 
-    // Switch mode to "Coach Neon" ("strong") in one click, then press clean Enter (> 50ms later).
-    fireEvent.click(screen.getByRole("radio", { name: /Coach/ }));
+    // Clean Enter (> 50ms after compositionend) submits automatically via mode="agent".
     const cleanEnter = new KeyboardEvent("keydown", {
       key: "Enter",
       bubbles: true,
@@ -480,11 +472,10 @@ describe("App interactive workflow", () => {
     });
     expect(fetchCalls[0]).toEqual({
       url: "/api/chat",
-      body: { text: "先出BKB还是林肯？", mode: "strong" },
+      body: { text: "先出BKB还是林肯？", mode: "agent" },
     });
 
-    // Switch to "Agent Tools" in-game and submit.
-    fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
+    // Submitting a second message via Send button also uses mode="agent".
     fireEvent.change(textarea, { target: { value: "帮我锁一下开局阵容" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => {
@@ -583,14 +574,83 @@ describe("App interactive workflow", () => {
     fireEvent.click(drawerTrigger);
     expect(drawerTrigger).toHaveAttribute("aria-expanded", "false");
 
-    // Telemetry toggle flips aria-pressed and reveals model & frame telemetry.
-    const telemetryButton = screen.getByRole("button", {
-      name: "Toggle telemetry",
-    });
-    expect(telemetryButton).toHaveAttribute("aria-pressed", "false");
+    // Telemetry & Language buttons were moved out of SessionHeader into Settings -> General.
+    expect(screen.queryByRole("button", { name: "Toggle telemetry" })).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Switch interface and AI replies to 中文",
+      }),
+    ).toBeNull();
     expect(screen.queryByText("gemini-4-helium")).not.toBeInTheDocument();
-    fireEvent.click(telemetryButton);
-    expect(telemetryButton).toHaveAttribute("aria-pressed", "true");
+
+    // Enabling show_telemetry via settings_updated reveals model & frame telemetry.
+    act(() => {
+      sources[0].emitNamedEvent({
+        event_id: 2,
+        event_type: "settings_updated",
+        timestamp_epoch: 1001,
+        timestamp_iso: null,
+        payload: {
+          settings_path: "settings.json",
+          dpapi_supported: false,
+          has_any_llm_key: true,
+          api_keys: {
+            gemini_api_key: {
+              configured: true,
+              source: "user_settings",
+              masked_preview: "AIza...1234",
+              storage_protection: "plain",
+              has_env_fallback: false,
+            },
+            openrouter_api_key: {
+              configured: false,
+              source: "none",
+              masked_preview: null,
+              storage_protection: null,
+              has_env_fallback: false,
+            },
+            openai_api_key: {
+              configured: false,
+              source: "none",
+              masked_preview: null,
+              storage_protection: null,
+              has_env_fallback: false,
+            },
+          },
+          values: {
+            tts_volume: 1.0,
+            tts_output_device: null,
+            tts_enabled_default: true,
+            tts_model: "bytedance-seed/seed-tts-3-0",
+            tts_voice: "multi_female_kailangjiejie_v3_uranus_bigtts",
+            tts_speed: 1.12,
+            tts_instructions: null,
+            engine: "gemini",
+            gemini_model: "gemini-3.6-flash",
+            gemini_utility_model: "gemini-4-helium",
+            gemini_medium_model: "gemini-4-helium",
+            gemini_strong_model: "gemini-4-neon",
+            gemini_decision_model: "gemini-decision-2",
+            openrouter_model: "qwen/qwen3-vl-30b-a3b-instruct",
+            openrouter_utility_model: null,
+            openrouter_medium_model: "qwen/qwen3-vl-235b-a22b-instruct",
+            openrouter_strong_model: "qwen/qwen3-vl-235b-a22b-instruct",
+            openrouter_reasoning_enabled: false,
+            openai_model: "gpt-6-luna",
+            openai_medium_model: null,
+            openai_strong_model: "gpt-6.2-sol",
+            agent_model: null,
+            default_pacing: "auto",
+            default_video_mode: "dual_frame",
+            enable_session_log_default: true,
+            proactive_commentary_enabled: false,
+            show_telemetry: true,
+          },
+          overridden_fields: ["show_telemetry"],
+          presets: { tts_models: [], tts_voices: [], llm_models: { gemini: {}, openrouter: {}, openai: {} } },
+        },
+      });
+    });
     expect(screen.getByText("gemini-4-helium")).toBeInTheDocument();
     expect(screen.getByText("TTFT 2.15s")).toBeInTheDocument();
 
@@ -861,8 +921,74 @@ describe("App interactive workflow", () => {
     expect(screen.getByText("已写入 games/dota-2/wiki.md")).toBeInTheDocument();
     expect(screen.getByText("已帮你联网整理好 Dota 2 Wiki！")).toBeInTheDocument();
 
-    // Turning on telemetry reveals raw tool name and latency.
-    fireEvent.click(screen.getByRole("button", { name: "Toggle telemetry" }));
+    // Turning on show_telemetry via settings_updated reveals raw tool name and latency.
+    act(() => {
+      sources[0].emitNamedEvent({
+        event_id: 8,
+        event_type: "settings_updated",
+        timestamp_epoch: 1005.0,
+        timestamp_iso: null,
+        payload: {
+          settings_path: "settings.json",
+          dpapi_supported: false,
+          has_any_llm_key: true,
+          api_keys: {
+            gemini_api_key: {
+              configured: true,
+              source: "user_settings",
+              masked_preview: "AIza...1234",
+              storage_protection: "plain",
+              has_env_fallback: false,
+            },
+            openrouter_api_key: {
+              configured: false,
+              source: "none",
+              masked_preview: null,
+              storage_protection: null,
+              has_env_fallback: false,
+            },
+            openai_api_key: {
+              configured: false,
+              source: "none",
+              masked_preview: null,
+              storage_protection: null,
+              has_env_fallback: false,
+            },
+          },
+          values: {
+            tts_volume: 1.0,
+            tts_output_device: null,
+            tts_enabled_default: true,
+            tts_model: "bytedance-seed/seed-tts-3-0",
+            tts_voice: "multi_female_kailangjiejie_v3_uranus_bigtts",
+            tts_speed: 1.12,
+            tts_instructions: null,
+            engine: "gemini",
+            gemini_model: "gemini-3.6-flash",
+            gemini_utility_model: "gemini-4-helium",
+            gemini_medium_model: "gemini-4-helium",
+            gemini_strong_model: "gemini-4-neon",
+            gemini_decision_model: "gemini-decision-2",
+            openrouter_model: "qwen/qwen3-vl-30b-a3b-instruct",
+            openrouter_utility_model: null,
+            openrouter_medium_model: "qwen/qwen3-vl-235b-a22b-instruct",
+            openrouter_strong_model: "qwen/qwen3-vl-235b-a22b-instruct",
+            openrouter_reasoning_enabled: false,
+            openai_model: "gpt-6-luna",
+            openai_medium_model: null,
+            openai_strong_model: "gpt-6.2-sol",
+            agent_model: null,
+            default_pacing: "auto",
+            default_video_mode: "dual_frame",
+            enable_session_log_default: true,
+            proactive_commentary_enabled: false,
+            show_telemetry: true,
+          },
+          overridden_fields: ["show_telemetry"],
+          presets: { tts_models: [], tts_voices: [], llm_models: { gemini: {}, openrouter: {}, openai: {} } },
+        },
+      });
+    });
     expect(screen.getByText("build_or_update_game_wiki")).toBeInTheDocument();
     expect(screen.getByText("1.42s")).toBeInTheDocument();
 

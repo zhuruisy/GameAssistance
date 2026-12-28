@@ -5,10 +5,9 @@ import {
   Keyboard,
   Loader2,
   MonitorPlay,
-  SlidersHorizontal,
   X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useI18n } from "../i18n";
 import { ApiClientError } from "../lib/apiClient";
 import { cn } from "../lib/cn";
@@ -19,10 +18,7 @@ import {
 } from "../lib/tauriDesktop";
 import type {
   ConnectionState,
-  EngineName,
-  PacingRequestOption,
   SessionStartRequestPayload,
-  VideoEscalationMode,
 } from "../types/events";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -31,7 +27,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "./ui/collapsible";
-import { RadioPills, type RadioPillOption } from "./ui/radio-pills";
 import {
   WindowPickerDialog,
   formatWindowResolution,
@@ -39,8 +34,6 @@ import {
 
 export const RECENT_WINDOWS_STORAGE_KEY = "game_assistance.recent_windows";
 const MAX_RECENT_WINDOWS = 5;
-
-type EngineOption = "default" | EngineName;
 
 export function loadRecentWindows(): string[] {
   try {
@@ -115,8 +108,6 @@ export interface ConnectWindowCardProps {
     hwnd: number,
     maxWidth?: number,
   ) => Promise<WindowThumbnailResult>;
-  defaultPacing?: PacingRequestOption;
-  defaultVideoMode?: VideoEscalationMode;
   defaultEnableTts?: boolean;
   defaultEnableSessionLog?: boolean;
   onStartSession: (requestBody: SessionStartRequestPayload) => Promise<unknown>;
@@ -131,48 +122,14 @@ export function ConnectWindowCard({
   onWindowPickerOpenChange,
   listCapturableWindows,
   captureWindowThumbnail,
-  defaultPacing = "auto",
-  defaultVideoMode = "dual_frame",
   defaultEnableTts = true,
   defaultEnableSessionLog = true,
   onStartSession,
 }: ConnectWindowCardProps) {
   const { t } = useI18n();
   const windowInputId = useId();
-  const gameNameInputId = useId();
-  const fastModelInputId = useId();
-  const ttsSpeedInputId = useId();
 
   const resolvedDesktopShell = isDesktopShell ?? isTauriDesktopRuntime();
-
-  const pacingOptions = useMemo<readonly RadioPillOption<PacingRequestOption>[]>(
-    () => [
-      { value: "auto", label: t("connect.pacing.auto"), hint: "auto" },
-      { value: "fast", label: t("connect.pacing.fast"), hint: "fast" },
-      { value: "balanced", label: t("connect.pacing.balanced"), hint: "balanced" },
-      { value: "strategy", label: t("connect.pacing.strategy"), hint: "strategy" },
-    ],
-    [t],
-  );
-
-  const engineOptions = useMemo<readonly RadioPillOption<EngineOption>[]>(
-    () => [
-      { value: "default", label: t("connect.engine.default") },
-      { value: "gemini", label: "Gemini" },
-      { value: "openrouter", label: "OpenRouter" },
-      { value: "openai", label: "OpenAI" },
-    ],
-    [t],
-  );
-
-  const videoModeOptions = useMemo<readonly RadioPillOption<VideoEscalationMode>[]>(
-    () => [
-      { value: "dual_frame", label: t("connect.videoMode.dual"), hint: "dual" },
-      { value: "mp4", label: t("connect.videoMode.mp4"), hint: "mp4" },
-      { value: "off", label: t("connect.videoMode.off"), hint: "off" },
-    ],
-    [t],
-  );
 
   const [internalOpen, setInternalOpen] = useState(true);
   const resolvedOpen = open ?? internalOpen;
@@ -195,26 +152,6 @@ export function ConnectWindowCard({
   const [recentWindows, setRecentWindows] = useState<string[]>(() =>
     loadRecentWindows(),
   );
-  const [pacing, setPacing] = useState<PacingRequestOption>(defaultPacing);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [gameNameOverride, setGameNameOverride] = useState("");
-  const [fastModelOverride, setFastModelOverride] = useState("");
-  const [engineOption, setEngineOption] = useState<EngineOption>("default");
-  const [videoMode, setVideoMode] =
-    useState<VideoEscalationMode>(defaultVideoMode);
-  const [enableTts, setEnableTts] = useState(defaultEnableTts);
-  const [ttsSpeedText, setTtsSpeedText] = useState("");
-  const [dryRun, setDryRun] = useState(false);
-
-  const hasUserEditedDefaultsReference = useRef(false);
-  useEffect(() => {
-    if (hasUserEditedDefaultsReference.current) {
-      return;
-    }
-    setPacing(defaultPacing);
-    setVideoMode(defaultVideoMode);
-    setEnableTts(defaultEnableTts);
-  }, [defaultPacing, defaultVideoMode, defaultEnableTts]);
 
   const handlePickerOpenChange = (nextOpen: boolean) => {
     setIsPickerOpen(nextOpen);
@@ -244,39 +181,20 @@ export function ConnectWindowCard({
       return;
     }
 
-    const requestBody: SessionStartRequestPayload = {
-      pacing,
-      video_mode: videoMode,
-      enable_tts: enableTts,
-      dry_run: dryRun,
-    };
+    const requestBody: SessionStartRequestPayload = {};
 
     if (targetWindow) {
       requestBody.window_hwnd = targetWindow.hwnd;
-      requestBody.game_name = gameNameOverride.trim() || targetWindow.title;
+      requestBody.game_name = targetWindow.title;
     } else {
       requestBody.window_name = trimmedWindowName;
-      if (gameNameOverride.trim()) {
-        requestBody.game_name = gameNameOverride.trim();
-      }
     }
 
+    if (!defaultEnableTts) {
+      requestBody.enable_tts = false;
+    }
     if (!defaultEnableSessionLog) {
       requestBody.enable_session_log = false;
-    }
-    if (fastModelOverride.trim()) {
-      requestBody.fast_model = fastModelOverride.trim();
-    }
-    if (engineOption !== "default") {
-      requestBody.engine = engineOption;
-    }
-    if (ttsSpeedText.trim()) {
-      const parsedSpeed = Number(ttsSpeedText.trim());
-      if (Number.isNaN(parsedSpeed) || parsedSpeed < 0.25 || parsedSpeed > 4.0) {
-        setErrorMessage(t("connect.errorInvalidSpeed"));
-        return;
-      }
-      requestBody.tts_speed = parsedSpeed;
     }
 
     setErrorMessage(null);
@@ -548,174 +466,6 @@ export function ConnectWindowCard({
             </CollapsibleContent>
           </Collapsible>
         ) : null}
-
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("connect.pacingLabel")}
-          </div>
-          <RadioPills
-            name="session-pacing"
-            legend={t("connect.pacingLegend")}
-            value={pacing}
-            options={pacingOptions}
-            onChange={(nextPacing) => {
-              hasUserEditedDefaultsReference.current = true;
-              setPacing(nextPacing);
-            }}
-            compact
-          />
-        </div>
-
-        <Collapsible
-          open={advancedOpen}
-          onOpenChange={setAdvancedOpen}
-          className="rounded-md border border-border/80 bg-background/50"
-        >
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5">
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("connect.advancedToggle")}
-              </span>
-              <ChevronDown
-                className={cn(
-                  "h-3.5 w-3.5 transition-transform duration-150",
-                  advancedOpen && "rotate-180",
-                )}
-                aria-hidden="true"
-              />
-            </button>
-          </CollapsibleTrigger>
-
-          <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3 text-xs">
-            <div>
-              <label
-                htmlFor={gameNameInputId}
-                className="block text-xs text-muted-foreground"
-              >
-                {t("connect.gameNameLabel")}
-              </label>
-              <input
-                id={gameNameInputId}
-                type="text"
-                value={gameNameOverride}
-                onChange={(changeEvent) =>
-                  setGameNameOverride(changeEvent.target.value)
-                }
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={t("connect.gameNamePlaceholder")}
-                className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor={fastModelInputId}
-                className="block text-xs text-muted-foreground"
-              >
-                {t("connect.fastModelLabel")}
-              </label>
-              <input
-                id={fastModelInputId}
-                type="text"
-                value={fastModelOverride}
-                onChange={(changeEvent) =>
-                  setFastModelOverride(changeEvent.target.value)
-                }
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={t("connect.fastModelPlaceholder")}
-                className="mt-1 w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <div className="text-xs text-muted-foreground">
-                {t("connect.engineLabel")}
-              </div>
-              <RadioPills
-                name="session-engine"
-                legend={t("connect.engineLegend")}
-                value={engineOption}
-                options={engineOptions}
-                onChange={setEngineOption}
-                compact
-              />
-            </div>
-
-            <div className="space-y-1">
-              <div className="text-xs text-muted-foreground">
-                {t("connect.videoModeLabel")}
-              </div>
-              <RadioPills
-                name="session-video-mode"
-                legend={t("connect.videoModeLegend")}
-                value={videoMode}
-                options={videoModeOptions}
-                onChange={(nextMode) => {
-                  hasUserEditedDefaultsReference.current = true;
-                  setVideoMode(nextMode);
-                }}
-                compact
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-              <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={enableTts}
-                  onChange={(changeEvent) => {
-                    hasUserEditedDefaultsReference.current = true;
-                    setEnableTts(changeEvent.target.checked);
-                  }}
-                  className="h-3.5 w-3.5 rounded border-border"
-                />
-                {t("connect.enableTts")}
-              </label>
-
-              <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={dryRun}
-                  onChange={(changeEvent) =>
-                    setDryRun(changeEvent.target.checked)
-                  }
-                  className="h-3.5 w-3.5 rounded border-border"
-                />
-                {t("connect.dryRun")}
-              </label>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor={ttsSpeedInputId}
-                className="text-xs text-muted-foreground"
-              >
-                {t("connect.ttsSpeedLabel")}
-              </label>
-              <input
-                id={ttsSpeedInputId}
-                type="number"
-                min={0.25}
-                max={4.0}
-                step={0.05}
-                value={ttsSpeedText}
-                onChange={(changeEvent) =>
-                  setTtsSpeedText(changeEvent.target.value)
-                }
-                placeholder="1.12"
-                className="w-24 rounded-md border border-border bg-input px-2 py-1 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-primary"
-              />
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
 
         {errorMessage ? (
           <div

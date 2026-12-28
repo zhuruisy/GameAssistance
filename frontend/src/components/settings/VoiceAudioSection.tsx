@@ -1,4 +1,5 @@
 import {
+  ChevronDown,
   Loader2,
   Play,
   RefreshCw,
@@ -8,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
 import { useI18n } from "../../i18n";
+import { cn } from "../../lib/cn";
 import type {
   AppSettingsViewPayload,
   AudioOutputDevicePayload,
@@ -18,6 +20,11 @@ import type {
   TTSStatusPayload,
 } from "../../types/events";
 import { Button } from "../ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "../ui/collapsible";
 
 export interface VoiceAudioSectionProps {
   settings: AppSettingsViewPayload;
@@ -70,7 +77,6 @@ export function VoiceAudioSection({
   const deviceSelectId = `${idPrefix}-device`;
   const modelInputId = `${idPrefix}-model`;
   const voiceInputId = `${idPrefix}-voice`;
-  const instructionsInputId = `${idPrefix}-instructions`;
   const personaInputId = `${idPrefix}-persona`;
 
   const [selectedDevice, setSelectedDevice] = useState<string>(
@@ -82,12 +88,10 @@ export function VoiceAudioSection({
   const [ttsEnabledDefault, setTtsEnabledDefault] = useState<boolean>(
     settings.values.tts_enabled_default,
   );
-  const [ttsInstructions, setTtsInstructions] = useState<string>(
-    settings.values.tts_instructions ?? "",
-  );
   const [assistantPersonaPrompt, setAssistantPersonaPrompt] = useState<string>(
     settings.values.assistant_persona_prompt ?? "",
   );
+  const [customIdsOpen, setCustomIdsOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     kind: "success" | "error";
     text: string;
@@ -99,7 +103,6 @@ export function VoiceAudioSection({
     setTtsVoice(settings.values.tts_voice);
     setTtsSpeed(settings.values.tts_speed);
     setTtsEnabledDefault(settings.values.tts_enabled_default);
-    setTtsInstructions(settings.values.tts_instructions ?? "");
     setAssistantPersonaPrompt(settings.values.assistant_persona_prompt ?? "");
   }, [settings]);
 
@@ -123,7 +126,7 @@ export function VoiceAudioSection({
         tts_model: ttsModel.trim() || null,
         tts_voice: ttsVoice.trim() || null,
         tts_speed: Number(ttsSpeed.toFixed(2)),
-        tts_instructions: ttsInstructions.trim() ? ttsInstructions.trim() : null,
+        tts_instructions: null,
         assistant_persona_prompt: assistantPersonaPrompt.trim()
           ? assistantPersonaPrompt.trim()
           : null,
@@ -171,7 +174,6 @@ export function VoiceAudioSection({
         speed: Number(ttsSpeed.toFixed(2)),
         volume: liveVolume,
         output_device: selectedDevice.trim() ? selectedDevice.trim() : null,
-        instructions: ttsInstructions.trim() ? ttsInstructions.trim() : null,
       });
       setStatusMessage({
         kind: "success",
@@ -438,12 +440,9 @@ export function VoiceAudioSection({
 
         {/* TTS Model */}
         <div className="space-y-1.5">
-          <label
-            htmlFor={modelInputId}
-            className="block text-xs font-medium text-foreground"
-          >
+          <div className="text-xs font-medium text-foreground">
             {t("settings.voice.model")}
-          </label>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {settings.presets.tts_models.map((preset) => {
               const isSelected = ttsModel === preset.id;
@@ -466,28 +465,13 @@ export function VoiceAudioSection({
               );
             })}
           </div>
-          <input
-            id={modelInputId}
-            name="tts_model"
-            type="text"
-            value={ttsModel}
-            onChange={(changeEvent) => setTtsModel(changeEvent.target.value)}
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="bytedance-seed/seed-tts-3-0"
-            className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-          />
         </div>
 
         {/* TTS Voice */}
         <div className="space-y-1.5">
-          <label
-            htmlFor={voiceInputId}
-            className="block text-xs font-medium text-foreground"
-          >
+          <div className="text-xs font-medium text-foreground">
             {t("settings.voice.voiceId")}
-          </label>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {settings.presets.tts_voices.map((voicePreset) => {
               const isSelected = ttsVoice === voicePreset.id;
@@ -510,40 +494,74 @@ export function VoiceAudioSection({
               );
             })}
           </div>
-          <input
-            id={voiceInputId}
-            name="tts_voice"
-            type="text"
-            value={ttsVoice}
-            onChange={(changeEvent) => setTtsVoice(changeEvent.target.value)}
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="multi_female_kailangjiejie_v3_uranus_bigtts"
-            className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-          />
         </div>
 
-        {/* Optional Voice Instructions */}
-        <div className="space-y-1.5">
-          <label
-            htmlFor={instructionsInputId}
-            className="block text-xs font-medium text-foreground"
-          >
-            {t("settings.voice.instructions")}
-          </label>
-          <input
-            id={instructionsInputId}
-            name="tts_instructions"
-            type="text"
-            value={ttsInstructions}
-            onChange={(changeEvent) =>
-              setTtsInstructions(changeEvent.target.value)
-            }
-            placeholder={t("settings.voice.instructionsPlaceholder")}
-            className="w-full rounded-md border border-border bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-          />
-        </div>
+        {/* Custom Raw Model / Voice ID (collapsed by default) */}
+        <Collapsible
+          open={customIdsOpen}
+          onOpenChange={setCustomIdsOpen}
+          className="rounded-md border border-border/80 bg-background/50"
+        >
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
+            >
+              <span>{t("settings.voice.customIdToggle")}</span>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 transition-transform duration-150",
+                  customIdsOpen && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          </CollapsibleTrigger>
+
+          <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3">
+            <div className="space-y-1.5">
+              <label
+                htmlFor={modelInputId}
+                className="block text-xs text-muted-foreground"
+              >
+                {t("settings.voice.model")}
+              </label>
+              <input
+                id={modelInputId}
+                name="tts_model"
+                type="text"
+                value={ttsModel}
+                onChange={(changeEvent) => setTtsModel(changeEvent.target.value)}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="bytedance-seed/seed-tts-3-0"
+                className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={voiceInputId}
+                className="block text-xs text-muted-foreground"
+              >
+                {t("settings.voice.voiceId")}
+              </label>
+              <input
+                id={voiceInputId}
+                name="tts_voice"
+                type="text"
+                value={ttsVoice}
+                onChange={(changeEvent) => setTtsVoice(changeEvent.target.value)}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="multi_female_kailangjiejie_v3_uranus_bigtts"
+                className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              />
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
 
         <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
           <input

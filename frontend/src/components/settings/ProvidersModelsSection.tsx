@@ -1,6 +1,5 @@
 import {
   CheckCircle2,
-  ChevronDown,
   Eye,
   EyeOff,
   Info,
@@ -41,11 +40,6 @@ import type {
 } from "../../types/events";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "../ui/collapsible";
 import { ModelPickerCombobox } from "./ModelPickerCombobox";
 
 interface ProviderCardSpec {
@@ -215,15 +209,12 @@ export function ProvidersModelsSection({
     Partial<Record<ApiKeyProvider, { kind: "success" | "error"; text: string }>>
   >({});
 
-  // Bottom zone state (Role model assignment)
+  // Bottom zone state (3-role model assignment + entrance router toggle)
   const [strongSpec, setStrongSpec] = useState<string>(
     settings.values.strong_model_spec ?? settings.resolved_models?.strong.spec ?? "",
   );
   const [mediumSpec, setMediumSpec] = useState<string>(
     settings.values.medium_model_spec ?? settings.resolved_models?.medium.spec ?? "",
-  );
-  const [fastSpec, setFastSpec] = useState<string>(
-    settings.values.fast_model_spec ?? settings.resolved_models?.fast.spec ?? "",
   );
   const [decisionSpec, setDecisionSpec] = useState<string>(
     settings.values.decision_model_spec ??
@@ -231,18 +222,11 @@ export function ProvidersModelsSection({
         ? "disabled"
         : (settings.resolved_models?.decision.spec ?? "disabled")),
   );
-  const [utilitySpec, setUtilitySpec] = useState<string>(
-    settings.values.utility_model_spec ?? "",
-  );
-  const [agentModel, setAgentModel] = useState<string>(
-    settings.values.agent_model ?? "",
-  );
   const [agentAutoRouting, setAgentAutoRouting] = useState<boolean>(
     settings.values.agent_auto_routing ?? true,
   );
   const [openrouterReasoningEnabled, setOpenrouterReasoningEnabled] =
     useState<boolean>(settings.values.openrouter_reasoning_enabled);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [roleStatusMessage, setRoleStatusMessage] = useState<{
     kind: "success" | "error";
     text: string;
@@ -260,19 +244,12 @@ export function ProvidersModelsSection({
         settings.resolved_models?.medium.spec ??
         "",
     );
-    setFastSpec(
-      settings.values.fast_model_spec ??
-        settings.resolved_models?.fast.spec ??
-        "",
-    );
     setDecisionSpec(
       settings.values.decision_model_spec ??
         (settings.resolved_models?.decision.disabled
           ? "disabled"
           : (settings.resolved_models?.decision.spec ?? "disabled")),
     );
-    setUtilitySpec(settings.values.utility_model_spec ?? "");
-    setAgentModel(settings.values.agent_model ?? "");
     setAgentAutoRouting(settings.values.agent_auto_routing ?? true);
     setOpenrouterReasoningEnabled(settings.values.openrouter_reasoning_enabled);
   }, [settings]);
@@ -431,13 +408,11 @@ export function ProvidersModelsSection({
             field:
               | "strong_model_spec"
               | "medium_model_spec"
-              | "fast_model_spec"
               | "decision_model_spec";
-            role: "strong" | "medium" | "fast" | "decision";
+            role: "strong" | "medium" | "decision";
           }> = [
             { field: "strong_model_spec", role: "strong" },
             { field: "medium_model_spec", role: "medium" },
-            { field: "fast_model_spec", role: "fast" },
             { field: "decision_model_spec", role: "decision" },
           ];
 
@@ -458,6 +433,12 @@ export function ProvidersModelsSection({
             ) {
               autoPatch[entry.field] = recommendedSpec;
             }
+          }
+
+          if (autoPatch.medium_model_spec) {
+            autoPatch.fast_model_spec = autoPatch.medium_model_spec;
+            autoPatch.utility_model_spec = null;
+            autoPatch.agent_model = null;
           }
 
           if (Object.keys(autoPatch).length > 0) {
@@ -596,7 +577,9 @@ export function ProvidersModelsSection({
     const patch: SettingsUpdateRequestPayload = {
       strong_model_spec: recommendations.strong,
       medium_model_spec: recommendations.medium,
-      fast_model_spec: recommendations.fast,
+      fast_model_spec: recommendations.medium,
+      utility_model_spec: null,
+      agent_model: null,
       decision_model_spec: recommendations.decision ?? "disabled",
     };
     if (recommendations.strong) {
@@ -604,9 +587,6 @@ export function ProvidersModelsSection({
     }
     if (recommendations.medium) {
       setMediumSpec(recommendations.medium);
-    }
-    if (recommendations.fast) {
-      setFastSpec(recommendations.fast);
     }
     setDecisionSpec(recommendations.decision ?? "disabled");
 
@@ -631,15 +611,16 @@ export function ProvidersModelsSection({
     event.preventDefault();
     setRoleStatusMessage(null);
 
+    const normalizedMediumSpec = mediumSpec.trim() ? mediumSpec.trim() : null;
     const patch: SettingsUpdateRequestPayload = {
       strong_model_spec: strongSpec.trim() ? strongSpec.trim() : null,
-      medium_model_spec: mediumSpec.trim() ? mediumSpec.trim() : null,
-      fast_model_spec: fastSpec.trim() ? fastSpec.trim() : null,
+      medium_model_spec: normalizedMediumSpec,
+      fast_model_spec: normalizedMediumSpec,
       decision_model_spec: decisionSpec.trim()
         ? decisionSpec.trim()
         : "disabled",
-      utility_model_spec: utilitySpec.trim() ? utilitySpec.trim() : null,
-      agent_model: agentModel.trim() ? agentModel.trim() : null,
+      utility_model_spec: null,
+      agent_model: null,
       agent_auto_routing: agentAutoRouting,
       openrouter_reasoning_enabled: openrouterReasoningEnabled,
     };
@@ -687,8 +668,7 @@ export function ProvidersModelsSection({
   const showOpenRouterReasoningToggle =
     settings.api_keys.openrouter_api_key.configured ||
     strongSpec.startsWith("openrouter:") ||
-    mediumSpec.startsWith("openrouter:") ||
-    fastSpec.startsWith("openrouter:");
+    mediumSpec.startsWith("openrouter:");
 
   return (
     <div className="space-y-6">
@@ -1143,14 +1123,14 @@ export function ProvidersModelsSection({
         <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
           <div className="space-y-1.5">
             <label
-              htmlFor={`${idPrefix}-high`}
+              htmlFor={`${idPrefix}-deep`}
               className="block text-xs font-medium text-foreground"
             >
-              {t("settings.providers.highLabel")}
+              {t("settings.providers.deepLabel")}
             </label>
             <ModelPickerCombobox
-              id={`${idPrefix}-high`}
-              ariaLabel={t("settings.providers.highLabel")}
+              id={`${idPrefix}-deep`}
+              ariaLabel={t("settings.providers.deepLabel")}
               value={strongSpec}
               onChange={setStrongSpec}
               models={chatGenerationModels}
@@ -1162,14 +1142,14 @@ export function ProvidersModelsSection({
 
           <div className="space-y-1.5">
             <label
-              htmlFor={`${idPrefix}-mid`}
+              htmlFor={`${idPrefix}-light`}
               className="block text-xs font-medium text-foreground"
             >
-              {t("settings.providers.midLabel")}
+              {t("settings.providers.lightLabel")}
             </label>
             <ModelPickerCombobox
-              id={`${idPrefix}-mid`}
-              ariaLabel={t("settings.providers.midLabel")}
+              id={`${idPrefix}-light`}
+              ariaLabel={t("settings.providers.lightLabel")}
               value={mediumSpec}
               onChange={setMediumSpec}
               models={chatGenerationModels}
@@ -1181,33 +1161,14 @@ export function ProvidersModelsSection({
 
           <div className="space-y-1.5">
             <label
-              htmlFor={`${idPrefix}-low`}
+              htmlFor={`${idPrefix}-router`}
               className="block text-xs font-medium text-foreground"
             >
-              {t("settings.providers.lowLabel")}
+              {t("settings.providers.routerLabel")}
             </label>
             <ModelPickerCombobox
-              id={`${idPrefix}-low`}
-              ariaLabel={t("settings.providers.lowLabel")}
-              value={fastSpec}
-              onChange={setFastSpec}
-              models={chatGenerationModels}
-              providerLabels={providerLabels}
-              recommendedSpec={recommendedModels.fast}
-              defaultVisionOnly={true}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor={`${idPrefix}-decision`}
-              className="block text-xs font-medium text-foreground"
-            >
-              {t("settings.providers.decisionLabel")}
-            </label>
-            <ModelPickerCombobox
-              id={`${idPrefix}-decision`}
-              ariaLabel={t("settings.providers.decisionLabel")}
+              id={`${idPrefix}-router`}
+              ariaLabel={t("settings.providers.routerLabel")}
               value={decisionSpec}
               onChange={setDecisionSpec}
               models={decisionSpecialistModels}
@@ -1245,89 +1206,19 @@ export function ProvidersModelsSection({
             </label>
           </div>
 
-          <Collapsible
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
-            className="rounded-md border border-border/80 bg-background/50"
-          >
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className="flex w-full select-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary cursor-pointer"
-              >
-                <span>{t("settings.models.advancedToggle")}</span>
-                <ChevronDown
-                  className={cn(
-                    "h-3.5 w-3.5 transition-transform duration-150",
-                    advancedOpen && "rotate-180",
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            </CollapsibleTrigger>
-
-            <CollapsibleContent className="space-y-3 border-t border-border/70 px-3 py-3">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={`${idPrefix}-utility`}
-                  className="block text-xs text-muted-foreground"
-                >
-                  {t("settings.providers.utilityLabel")}
-                </label>
-                <ModelPickerCombobox
-                  id={`${idPrefix}-utility`}
-                  ariaLabel={t("settings.providers.utilityLabel")}
-                  value={utilitySpec}
-                  onChange={setUtilitySpec}
-                  models={chatGenerationModels}
-                  providerLabels={providerLabels}
-                  defaultVisionOnly={true}
-                  specialOption={{
-                    value: "",
-                    label: t("settings.providers.followMidLabel"),
-                    hint: t("settings.providers.followMidHint"),
-                  }}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={`${idPrefix}-agent`}
-                  className="block text-xs text-muted-foreground"
-                >
-                  {t("settings.providers.agentLabel")}
-                </label>
-                <ModelPickerCombobox
-                  id={`${idPrefix}-agent`}
-                  ariaLabel={t("settings.providers.agentLabel")}
-                  value={agentModel}
-                  onChange={setAgentModel}
-                  models={chatGenerationModels}
-                  providerLabels={providerLabels}
-                  defaultVisionOnly={false}
-                  specialOption={{
-                    value: "",
-                    label: t("settings.providers.followMidLabel"),
-                    hint: t("settings.providers.followMidHint"),
-                  }}
-                />
-              </div>
-
-              {showOpenRouterReasoningToggle ? (
-                <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={openrouterReasoningEnabled}
-                    onChange={(changeEvent) =>
-                      setOpenrouterReasoningEnabled(changeEvent.target.checked)
-                    }
-                    className="h-3.5 w-3.5 rounded border-border"
-                  />
-                  {t("settings.models.openrouterReasoning")}
-                </label>
-              ) : null}
-            </CollapsibleContent>
-          </Collapsible>
+          {showOpenRouterReasoningToggle ? (
+            <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={openrouterReasoningEnabled}
+                onChange={(changeEvent) =>
+                  setOpenrouterReasoningEnabled(changeEvent.target.checked)
+                }
+                className="h-3.5 w-3.5 rounded border-border"
+              />
+              {t("settings.models.openrouterReasoning")}
+            </label>
+          ) : null}
         </div>
 
         {roleStatusMessage ? (

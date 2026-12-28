@@ -1618,6 +1618,11 @@ class SessionController:
             pacing_mode = resolve_pacing_mode(request_body.pacing, profile)
 
             config_overrides: dict[str, Any] = dict(profile.tuning_overrides_dict)
+            proactive_reply_enabled = (not request_body.dry_run) and (
+                settings.proactive_commentary_enabled
+                if request_body.enable_proactive_commentary is None
+                else request_body.enable_proactive_commentary
+            )
             config_overrides.update(
                 {
                     "game_name": game_slug,
@@ -1625,7 +1630,7 @@ class SessionController:
                     "reply_language": settings.app_language,
                     "video_escalation_mode": request_body.video_mode,
                     "enable_motion_gate": request_body.enable_motion_gate,
-                    "enable_reply": not request_body.dry_run,
+                    "enable_reply": proactive_reply_enabled,
                     "enable_state_updates": not request_body.dry_run,
                     "enable_match_bootstrap": not request_body.dry_run,
                 }
@@ -2961,6 +2966,10 @@ class SessionController:
                 new_settings.assistant_persona_prompt
                 != previous_settings.assistant_persona_prompt
             )
+            proactive_changed = (
+                new_settings.proactive_commentary_enabled
+                != previous_settings.proactive_commentary_enabled
+            )
             tts_config_changed = any(
                 getattr(new_settings, field_name) != getattr(previous_settings, field_name)
                 for field_name in (
@@ -2981,6 +2990,7 @@ class SessionController:
             tts_config_applied = False
             language_applied_live = False
             persona_applied_live = False
+            proactive_applied_live = False
             models_applied_live = False
             requires_session_restart_for_models = False
             updated_tts_config = create_tts_config(new_settings)
@@ -2998,6 +3008,17 @@ class SessionController:
                 if callable(set_persona):
                     set_persona(new_settings.assistant_persona_prompt)
                     persona_applied_live = True
+            if run is not None and self.is_active and proactive_changed and not run.dry_run:
+                set_proactive = getattr(
+                    run.session, "set_proactive_reply_enabled", None
+                )
+                if callable(set_proactive):
+                    set_proactive(new_settings.proactive_commentary_enabled)
+                    proactive_applied_live = True
+                    if not new_settings.proactive_commentary_enabled:
+                        cancel_reply = getattr(run.session, "cancel_reply", None)
+                        if callable(cancel_reply):
+                            await cancel_reply()
             if run is not None and self.is_active and model_settings_changed:
                 replace_engine = getattr(run.session, "replace_model_engine", None)
                 if callable(replace_engine):
@@ -3120,6 +3141,7 @@ class SessionController:
                     "tts_config_applied": tts_config_applied,
                     "language_applied_live": language_applied_live or language_changed,
                     "persona_applied_live": persona_applied_live or persona_changed,
+                    "proactive_commentary_applied_live": proactive_applied_live,
                     "models_applied_live": models_applied_live,
                     "requires_session_restart_for_models": requires_session_restart_for_models,
                 },
@@ -3299,7 +3321,7 @@ class SessionController:
             elif mode_override is not None:
                 resolved_mode = mode_override
             else:
-                resolved_mode = settings.voice_in_game_mode
+                resolved_mode = "agent"
 
             await self.chat(
                 ChatRequest(

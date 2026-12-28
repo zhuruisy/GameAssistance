@@ -272,8 +272,9 @@ async def route_outer_agent_request(
     )
 
     if not settings.agent_auto_routing:
+        pinned_slot = pinned_agent_slot if settings.agent_model else deep_slot
         return _slot_to_decision(
-            pinned_agent_slot,
+            pinned_slot,
             complexity=heuristic_complexity,
             needs_fine_grounding=heuristic_fine_grounding,
             route_reason="auto_routing_disabled",

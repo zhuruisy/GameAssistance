@@ -2,7 +2,9 @@
 
 # GameAssistance
 
-**A lightweight Windows desktop AI companion that watches your game beside you and chats by text or voice.**
+**An on-demand in-game AI helper and tactical agent for Windows PC games.**
+
+GameAssistance runs quietly beside your game. Whenever you want to plan a farming route on the minimap, decide which item or affix to pick, look up current patch builds, event items, or guides, or translate foreign chat on screen, press **`F8`** to ask by voice (or type in the panel) without alt-tabbing. It reads your live game window, consults local game Wikis and live OpenData / web sources, draws visual cards, routes, and highlights onto a click-through **Smart Overlay**, and speaks a concise answer aloud — with optional light companionship available in Settings.
 
 [![Latest Release](https://img.shields.io/github/v/release/zhuruisy/GameAssistance?display_name=tag&sort=semver&style=flat-square)](https://github.com/zhuruisy/GameAssistance/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](https://github.com/zhuruisy/GameAssistance/releases/latest)
@@ -17,63 +19,91 @@
 
 > <img src="https://antigravity.google/assets/image/antigravity-logo.png" alt="Google Antigravity" width="18" align="absmiddle" /> Built with [**Google Antigravity**](https://antigravity.google) and [**Gemini**](https://deepmind.google/technologies/gemini/).
 
-## Highlights
+## What It Helps You Do
 
-- **Low overhead, no overlay:** Runs in a standalone dark window using an isolated **Windows Graphics Capture** process with shared memory.
-- **Knows when to stay quiet:** Local motion gating plus native Decisions API routing (Google Gemini or OpenRouter) — or zero-extra-cost Plan B fallback (`[SKIP]`) when no decision model is selected.
-- **Mix providers freely (`v0.2.0`):** Connect **Google Gemini**, **OpenRouter**, or any **OpenAI-compatible `/v1` endpoint** (SiliconFlow, DashScope, DeepSeek, Ollama, vLLM). Auto-fetches live model lists and hot-reloads model changes mid-match without reconnecting.
-- **Real-time voice & custom tone:** Streaming WASAPI Shared TTS (`Seed-TTS 3.0`, ~20 ms interrupt, live 0%–150% volume), hold-`F8` push-to-talk with 3-provider STT fallback, and customizable AI personality/tone that hot-reloads immediately.
-- **Visual window picker & match tools:** Local RAM-only thumbnail window picker, always-on chat with Google Search, auto-generated game `wiki.md`, start-of-match roster lock, optional CPU `RapidOCR`, and post-match review.
-- **Instant EN / 中文 switch:** Click **`中文 / EN`** in the header to switch UI, AI replies, and voice preview live.
+- **Minimap Route & Situation Planning:** Ask where to farm safely or whether to take a fight — draws animated routes and danger zones directly over the game screen alongside win-condition and threat cards.
+- **Item Builds, Affixes & Guide Lookup:** Ask what to buy next, how much gold is missing for a recipe, or whether to keep or reroll an affix — combines live screen reading with web search and OpenData stats to pop up visual item and affix cards.
+- **Instant Screen Translation & Timers:** Translate foreign in-game chat right beside the chat box or start objective and cooldown timers through fast, low-latency routing.
+- **Per-Game Knowledge Wiki & Quiet Background Awareness:** Builds and edits a local `wiki.md` (rules, HUD layout, OpenData endpoints) per game, locks match rosters and HUD numbers silently in the background, and stays **100% quiet by default** until you ask (optional proactive companion chatter toggle in Settings).
 
 ---
 
-## Quick Start (Portable Windows `.zip`)
+## Quick Start
+
+> [!NOTE]
+> The latest packaged Windows release is **`v0.2.0`**. The new **Smart Overlay**, **Entrance Decision Router**, **Game Wiki Dialog**, and **pull-first quiet UI** are currently on `master` heading toward **`v0.3.0`** — run from source below if you want the latest changes before `v0.3.0` is tagged.
+
+### Option 1: Portable Windows `.zip` (`v0.2.0` Release)
 
 No Python, Node.js, or installer needed:
 
 1. Download and unzip `GameAssistance-<version>-win64.zip` from [**Releases**](https://github.com/zhuruisy/GameAssistance/releases/latest) (keep `GameAssistance.exe` next to `runtime/`).
 2. Launch **`GameAssistance.exe`** — it starts the bundled backend silently (auto-relocating if port `8000` is busy) and cleans up on exit.
-3. Open **Settings → Providers & Models**, paste an API key for any supported provider, then click **Choose Game Window** to start.
+3. Open **Settings → Providers & Models**, paste an API key for any supported provider, click **Choose Game Window**, and press **`F8`** in-game whenever you need help.
 
-> [!NOTE]
-> User settings, keys (DPAPI-encrypted), game wikis, and logs live in `%LOCALAPPDATA%\GameAssistance\`, so replacing the app folder to upgrade preserves your data. Use **Borderless Windowed** or **Windowed** mode for best capture reliability. (Releases are unsigned; click *More info → Run anyway* if SmartScreen prompts.)
+### Option 2: Run Latest `master` from Source
+
+See [Development](#development) to run `npm --prefix frontend run tauri dev` with the latest Smart Overlay and quiet on-demand agent workflow.
+
+> [!TIP]
+> User settings, encrypted keys (DPAPI), game wikis, and logs live in `%LOCALAPPDATA%\GameAssistance\`, so upgrading the app folder keeps your data. Use **Borderless Windowed** or **Windowed** mode for capture and Smart Overlay alignment. (Releases are unsigned; click *More info → Run anyway* if SmartScreen prompts.)
 
 ---
 
 ## Providers & API Keys
 
-Any single provider is enough to get started; combine them for the best cost/voice setup:
+Any single provider is enough to get started; combine them for the best cost and voice setup:
 
 | Provider | What It Powers | Notes |
 | --- | --- | --- |
-| **Google Gemini** ([AI Studio](https://aistudio.google.com/apikey)) | Vision tiers, `gemini-decision-2`, Google Search, `gemini-3.5-transcribe` STT | Best all-in-one text + STT option |
-| **OpenRouter** ([Keys](https://openrouter.ai/keys)) | Streaming TTS (`Seed-TTS 3.0`), multi-vendor VLMs, native Decisions (`Jev`, `Gemini Decision 2`) | Required for built-in voice output |
+| **Google Gemini** ([AI Studio](https://aistudio.google.com/apikey)) | Vision & planning (`gemini-4-neon`, `gemini-4-helium`), entrance router (`gemini-decision-2`), Google Search, `gemini-3.5-transcribe` STT | Best all-in-one text, vision, search & STT option |
+| **OpenRouter** ([Keys](https://openrouter.ai/keys)) | Streaming voice output (`Seed-TTS 3.0`), multi-vendor VLMs, native Decisions (`Jev`, `Gemini Decision 2`) | Required for built-in voice output |
 | **OpenAI / Compatible** | Official OpenAI or any `/v1` gateway (SiliconFlow, DashScope, DeepSeek, Ollama, vLLM) | Custom Base URL supported |
 
 ---
 
-## Global Shortcuts
+## In-Game Shortcuts
 
 Rebind or disable any shortcut in **Settings → Shortcuts & Voice**:
 
 | Shortcut | Action |
 | --- | --- |
-| `F8` | **Push-to-Talk** (hold or toggle; interrupts current speech) |
-| `Alt+Shift+X` | **Stop / Cancel** current reply, recording, and voice (~20 ms) |
+| `F8` | **Push-to-Talk** voice question (hold or toggle; interrupts current speech) |
+| `Alt+Shift+X` | **Stop / Cancel** active reply, recording, voice output (~20 ms), and dismiss Smart Overlay card |
 | `Alt+Shift+M` | **Mute / Unmute** voice output (skips TTS calls while muted) |
-| `Alt+Shift+P` | **Pause / Resume** proactive comments (Q&A stays active) |
-| `Esc` *(in-app)* | Close Settings/dialogs or stop active speech |
+| `Alt+Shift+O` | **Pin / Unlock Smart Overlay HUD** to drag and save card position per game |
+| `Esc` *(in-app)* | Close dialogs / Settings or stop active speech |
+
+*(An optional `Alt+Shift+P` Pause / Resume shortcut appears when **Allow occasional proactive companion remarks** is enabled in **Settings → General**.)*
 
 *(Windows blocks non-elevated global hotkeys while an Administrator-elevated game window is focused.)*
 
 ---
 
-## Privacy & Anti-Cheat
+## Privacy & Anti-Cheat Safety
 
-- **User-mode APIs only:** Uses standard **Windows Graphics Capture**, **`RegisterHotKey`**, and **WASAPI Shared Mode** — no injection, no hooks, no overlay.
-- **Local-only window picker:** Thumbnails are captured in Rust RAM on click, never written to disk, and never sent to the backend or AI.
-- **Stateless & encrypted:** Chat history stays local (`store=False` on official OpenAI, LangSmith off); API keys are encrypted with Windows **DPAPI**.
+- **Zero-injection, user-mode APIs only:** Uses standard **Windows Graphics Capture**, **`RegisterHotKey`**, **WASAPI Shared Mode**, and an external click-through transparent window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`). Never injects DLLs, hooks DirectX, or reads game memory.
+- **Local-only window picker:** Window thumbnails are captured in Rust RAM on click, never written to disk, and never sent to the backend or AI.
+- **Stateless & encrypted:** Chat history stays local (`store=False` on official OpenAI, LangSmith disabled); API keys are encrypted at rest with Windows **DPAPI**.
+
+---
+
+## Changelog
+
+Full commit-level history and unversioned pushes heading into `v0.3.0` are tracked in [**`CHANGELOG.md`**](CHANGELOG.md).
+
+### Unreleased (`master` — Direction Pivot toward `v0.3.0`)
+
+- **Direction Pivot:** Shifted from a talkative, proactive "AI companion" toward a **pull-first functional in-game AI helper & agent** — focused on planning, item/event/guide lookup, translation, and visual overlay answers when asked. Companionship remains available as an optional toggle (**Settings → General**).
+- **Zero-Injection Smart Overlay HUD:** Added a decoupled click-through overlay window aligned to game bounds with persistent presence badge (`idle` / `recording` / `thinking` + tool status), visual cards (items, affix diffs, recipes, win condition, threats, timers), animated minimap routes, danger zones, live chat translation overlays, and drag-to-reposition locking (`Alt+Shift+O`).
+- **Entrance Decision Router & Two-Stage Fine Grounding:** Routes every `mode="agent"` question automatically between **Fast Execution** (`gemini-4-helium`) and **Deep Planning** (`gemini-4-neon`), with `1920px` two-stage zoom-crop refinement for small hero/item icon highlights and spatial coordinate memory across follow-up turns.
+- **Game Wiki & OpenData Dialog:** Added in-app viewer, Markdown editor, and AI web-grounded builder for per-game `wiki.md` files (rules, HUD layout, and OpenData lookup sources).
+- **Quiet-Default UI & 3-Role Settings Cleanup:** Removed manual 4-tier chat pills, pacing/advanced connection panels, and legacy settings clutter; streamlined role selection to **3 core slots** (Deep Planning, Fast Execution, Entrance Router) while keeping customizable AI speaking tone presets.
+
+### Up to `v0.2.0`
+
+- **`v0.2.0` (2026-12-26):** Live multi-provider model discovery & mid-match hot-reload (Gemini, OpenRouter, OpenAI-compatible `/v1`), bilingual EN / 中文 UI & AI replies, visual Window Picker with local RAM thumbnails, global `F8` Push-to-Talk + 3-provider STT fallback, and customizable AI speaking persona.
+- **`v0.1.0` (2026-12-25):** Standalone Tauri v2 desktop app & zero-install portable Windows `.zip`, isolated Windows Graphics Capture worker, streaming WASAPI Shared TTS (`Seed-TTS 3.0`), LangChain v1 outer agent with Google Search, start-of-match roster lock, and local CPU `RapidOCR`.
 
 ---
 
@@ -81,16 +111,18 @@ Rebind or disable any shortcut in **Settings → Shortcuts & Voice**:
 
 ```mermaid
 flowchart LR
-    UI["Tauri v2 Shell (Rust + WebView2)<br/>React 19 · Window Picker · Global Hotkeys"]
+    UI["Tauri v2 Shell (Rust + WebView2)<br/>Main Window · Window Picker · Global Hotkeys"]
+    HUD["Smart Overlay Window (Click-Through)<br/>Presence Badge · Visual Cards · Routes & Highlights"]
     API["FastAPI Backend (localhost)<br/>SessionController · DPAPI Settings · SSE"]
-    WATCH["Watch Loop (asyncio)<br/>Motion Gate · Native Decisions · Roster Lock · RapidOCR"]
+    AGENT["Outer Agent & Entrance Router<br/>LangChain v1 · Decision 2 · Wiki & OpenData"]
+    WATCH["Quiet Watch Loop (asyncio)<br/>Roster Lock · Local RapidOCR · Optional Chatter"]
     CAP["Capture Worker Process<br/>Windows Graphics Capture · Shared Memory"]
-    AGENT["Outer Agent<br/>LangChain v1 · Web Search · Auto Wiki"]
     AUDIO["Voice I/O (WASAPI Shared)<br/>OpenRouter TTS Out · 3-Provider STT In"]
 
     UI <-->|"REST + SSE"| API
-    API <--> WATCH
+    API -->|"overlay_scene SSE"| HUD
     API <--> AGENT
+    API <--> WATCH
     WATCH <--> CAP
     API <--> AUDIO
 ```
@@ -112,6 +144,7 @@ npm --prefix frontend run tauri dev
 # Tests & build
 uv --directory backend run python -m unittest discover -s tests
 npm --prefix frontend test
+npm --prefix frontend run build
 cargo test --manifest-path frontend/src-tauri/Cargo.toml
 
 # Package portable zip into dist-release/

@@ -1,7 +1,5 @@
 import {
-  Activity,
   BookOpen,
-  Languages,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -36,8 +34,8 @@ export interface SessionHeaderProps {
   dryRun: boolean;
   activityPulse: string;
   tts: TTSStatusPayload;
-  showTelemetry: boolean;
   isControlBusy: boolean;
+  proactiveCommentaryEnabled?: boolean;
   showAlwaysOnTopToggle?: boolean;
   isAlwaysOnTop?: boolean;
   isAlwaysOnTopBusy?: boolean;
@@ -46,10 +44,8 @@ export interface SessionHeaderProps {
   isSettingsOpen?: boolean;
   isWikiOpen?: boolean;
   canClearChat?: boolean;
-  onToggleTelemetry: () => void;
   onToggleAlwaysOnTop?: () => void;
   onToggleDesktopLayoutMode?: () => void;
-  onToggleLanguage?: () => void;
   onOpenWiki?: () => void;
   onToggleSettings?: () => void;
   onClearChat?: () => void;
@@ -142,8 +138,8 @@ export function SessionHeader({
   dryRun,
   activityPulse,
   tts,
-  showTelemetry,
   isControlBusy,
+  proactiveCommentaryEnabled = false,
   showAlwaysOnTopToggle = false,
   isAlwaysOnTop = false,
   isAlwaysOnTopBusy = false,
@@ -152,10 +148,8 @@ export function SessionHeader({
   isSettingsOpen = false,
   isWikiOpen = false,
   canClearChat = false,
-  onToggleTelemetry,
   onToggleAlwaysOnTop,
   onToggleDesktopLayoutMode,
-  onToggleLanguage,
   onOpenWiki,
   onToggleSettings,
   onClearChat,
@@ -163,7 +157,7 @@ export function SessionHeader({
   onPauseOrResume,
   onStop,
 }: SessionHeaderProps) {
-  const { language, t } = useI18n();
+  const { t } = useI18n();
   const displayTitle = gameSlug || targetLabel || "GameAssistance";
   const statusTitle = getStatusTitle(connectionState, status, t);
   const ttsDisabledReason = getTtsDisabledReason(tts.status_reason, t);
@@ -172,8 +166,8 @@ export function SessionHeader({
       ? t("header.mute.unmuteTitle")
       : t("header.mute.muteTitle")
     : ttsDisabledReason;
-
-  const isEnglish = language === "en";
+  const showPauseButton =
+    proactiveCommentaryEnabled || status === "paused";
 
   return (
     <header className="shrink-0 select-none border-b border-border bg-sidebar/95 px-3 py-2.5">
@@ -190,7 +184,7 @@ export function SessionHeader({
           <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
             {displayTitle}
           </h1>
-          {pacingMode ? (
+          {proactiveCommentaryEnabled && pacingMode ? (
             <Badge variant="muted" className="font-mono">
               {getPacingLabel(pacingMode, t)}
             </Badge>
@@ -260,21 +254,6 @@ export function SessionHeader({
             </Button>
           ) : null}
 
-          <Button
-            variant={showTelemetry ? "secondary" : "ghost"}
-            size="sm"
-            aria-label={t("header.telemetry.ariaLabel")}
-            aria-pressed={showTelemetry}
-            title={t("header.telemetry.title")}
-            onClick={onToggleTelemetry}
-            className="h-8 min-w-8 px-2"
-          >
-            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden @[440px]:inline">
-              {t("header.telemetry.label")}
-            </span>
-          </Button>
-
           {canClearChat && onClearChat ? (
             <Button
               variant="ghost"
@@ -318,34 +297,36 @@ export function SessionHeader({
 
           {active ? (
             <>
-              <Button
-                variant="secondary"
-                size="sm"
-                aria-label={
-                  status === "paused"
-                    ? t("header.pause.resumeAria")
-                    : t("header.pause.pauseAria")
-                }
-                title={
-                  status === "paused"
-                    ? t("header.pause.resumeTitle")
-                    : t("header.pause.pauseTitle")
-                }
-                disabled={isControlBusy || status === "stopping"}
-                onClick={onPauseOrResume}
-                className="h-8 min-w-8 px-2"
-              >
-                {status === "paused" ? (
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden @[440px]:inline">
-                  {status === "paused"
-                    ? t("header.pause.resume")
-                    : t("header.pause.pause")}
-                </span>
-              </Button>
+              {showPauseButton ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={
+                    status === "paused"
+                      ? t("header.pause.resumeAria")
+                      : t("header.pause.pauseAria")
+                  }
+                  title={
+                    status === "paused"
+                      ? t("header.pause.resumeTitle")
+                      : t("header.pause.pauseTitle")
+                  }
+                  disabled={isControlBusy || status === "stopping"}
+                  onClick={onPauseOrResume}
+                  className="h-8 min-w-8 px-2"
+                >
+                  {status === "paused" ? (
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden @[440px]:inline">
+                    {status === "paused"
+                      ? t("header.pause.resume")
+                      : t("header.pause.pause")}
+                  </span>
+                </Button>
+              ) : null}
 
               <Button
                 variant="ghost"
@@ -380,30 +361,6 @@ export function SessionHeader({
               />
               <span className="hidden @[440px]:inline">
                 {t("header.wiki.label")}
-              </span>
-            </Button>
-          ) : null}
-
-          {onToggleLanguage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={
-                isEnglish
-                  ? t("header.language.switchToZhAria")
-                  : t("header.language.switchToEnAria")
-              }
-              title={
-                isEnglish
-                  ? t("header.language.switchToZhTitle")
-                  : t("header.language.switchToEnTitle")
-              }
-              onClick={onToggleLanguage}
-              className="h-8 min-w-8 px-2 font-mono text-[11px]"
-            >
-              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
-              <span lang={isEnglish ? "zh-CN" : "en"}>
-                {isEnglish ? "中文" : "EN"}
               </span>
             </Button>
           ) : null}

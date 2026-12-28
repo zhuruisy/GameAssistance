@@ -100,6 +100,8 @@ GENERAL_FIELD_NAMES: tuple[str, ...] = (
     "default_pacing",
     "default_video_mode",
     "enable_session_log_default",
+    "proactive_commentary_enabled",
+    "show_telemetry",
     "overlay_enabled",
     "overlay_opacity",
     "overlay_auto_fade_seconds",

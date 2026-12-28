@@ -999,7 +999,9 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
       expect(patchBodies[1]).toMatchObject({
         strong_model_spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
         medium_model_spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
-        fast_model_spec: "openai:Qwen/Qwen3-VL-30B-A3B-Instruct",
+        fast_model_spec: "openai:Qwen/Qwen3-VL-235B-A22B-Instruct",
+        utility_model_spec: null,
+        agent_model: null,
         decision_model_spec: "disabled",
       });
     });
@@ -1011,33 +1013,43 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     const settingsSection = screen.getByLabelText("App Settings");
     expect(settingsSection.querySelectorAll(".overflow-y-auto")).toHaveLength(1);
 
-    // Open High combobox, press Escape -> closes ONLY dropdown, NOT Settings!
-    const highCombobox = screen.getByRole("combobox", { name: /High \(Strong\)/ });
-    fireEvent.focus(highCombobox);
+    // Open Deep Planning combobox, press Escape -> closes ONLY dropdown, NOT Settings!
+    const deepCombobox = screen.getByRole("combobox", {
+      name: /Deep Planning & Fine Visual Model/,
+    });
+    fireEvent.focus(deepCombobox);
     expect(screen.getByRole("listbox")).toBeInTheDocument();
     expect(
       screen.getByText("OpenAI / Compatible · Qwen"),
     ).toBeInTheDocument();
-    // Decision-only OpenRouter model must NOT appear inside High/Mid/Low chat pickers.
+    // Decision-only OpenRouter model must NOT appear inside chat generation pickers.
     expect(
       screen.queryByRole("option", { name: /typesafe\/jev-1\.16/ }),
     ).not.toBeInTheDocument();
 
-    fireEvent.keyDown(highCombobox, { key: "Escape", bubbles: true });
+    fireEvent.keyDown(deepCombobox, { key: "Escape", bubbles: true });
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.getByLabelText("App Settings")).toBeInTheDocument();
 
-    // Open Low combobox and enter a custom unlisted model ID.
-    const lowCombobox = screen.getByRole("combobox", { name: /Low \(Fast\)/ });
-    fireEvent.focus(lowCombobox);
-    fireEvent.change(lowCombobox, { target: { value: "openai:my-custom-vlm" } });
+    // Open Fast Execution combobox and enter a custom unlisted model ID.
+    const lightCombobox = screen.getByRole("combobox", {
+      name: /Fast Execution & Translation Model/,
+    });
+    fireEvent.focus(lightCombobox);
+    fireEvent.change(lightCombobox, {
+      target: { value: "openai:my-custom-vlm" },
+    });
     fireEvent.click(
-      screen.getByRole("option", { name: /Use custom model: openai:my-custom-vlm/ }),
+      screen.getByRole("option", {
+        name: /Use custom model: openai:my-custom-vlm/,
+      }),
     );
 
-    // Open Decision combobox: regular VLMs are excluded; OpenRouter native Decision
-    // model (typesafe/jev-1.16) and Plan B Fallback are both available.
-    const decisionCombobox = screen.getByRole("combobox", { name: /Decision/ });
+    // Open Entrance Router combobox: regular VLMs are excluded; OpenRouter native Decision
+    // model (typesafe/jev-1.16) and Keyword Fallback are both available.
+    const decisionCombobox = screen.getByRole("combobox", {
+      name: /Entrance Router Model/,
+    });
     fireEvent.focus(decisionCombobox);
     expect(
       screen.queryByRole("option", { name: /Qwen\/Qwen3-VL-30B-A3B-Instruct/ }),
@@ -1046,7 +1058,7 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
       screen.getByRole("option", { name: /typesafe\/jev-1\.16/ }),
     ).toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("option", { name: /None — Use Plan B Fallback/ }),
+      screen.getByRole("option", { name: /None — Use Keyword Fallback/ }),
     );
 
     fireEvent.click(
@@ -1054,21 +1066,36 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     );
     await waitFor(() => {
       expect(patchBodies[patchBodies.length - 1]).toMatchObject({
+        medium_model_spec: "openai:my-custom-vlm",
         fast_model_spec: "openai:my-custom-vlm",
+        utility_model_spec: null,
+        agent_model: null,
         decision_model_spec: "disabled",
       });
     });
 
-    // General tab: switch default pacing to fast and save.
+    // General tab: toggle proactive commentary & telemetry checkboxes and save.
     fireEvent.click(screen.getByRole("button", { name: "General" }));
-    fireEvent.click(screen.getByRole("radio", { name: /^Fast$/ }));
+    expect(
+      screen.queryByRole("group", { name: "Select default game pacing preset" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Allow occasional proactive companion remarks/,
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Show model & latency details on messages/,
+      }),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Save General Settings" }),
     );
     await waitFor(() => {
       expect(patchBodies[patchBodies.length - 1]).toMatchObject({
-        default_pacing: "fast",
-        default_video_mode: "dual_frame",
+        proactive_commentary_enabled: true,
+        show_telemetry: true,
         enable_session_log_default: true,
       });
     });
@@ -1282,8 +1309,17 @@ describe("Task 015 Full-Size Desktop Layout & App Settings Center", () => {
     });
     expect(capturePttButton).toHaveTextContent("F6");
 
-    // Switch in-game mode to Agent & save.
-    fireEvent.click(screen.getByRole("radio", { name: /Agent/ }));
+    // In-game voice reply tier selector is removed; Pause shortcut is hidden when proactive commentary is off.
+    expect(
+      screen.queryByRole("group", { name: "Select in-game voice reply tier" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Record shortcut for Pause / Resume Auto-Watch",
+      }),
+    ).toBeNull();
+
+    // Save shortcuts (always dispatches voice_in_game_mode: "agent").
     fireEvent.click(
       screen.getByRole("button", { name: "Save Shortcuts & Voice" }),
     );

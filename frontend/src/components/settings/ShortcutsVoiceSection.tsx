@@ -23,7 +23,6 @@ import type {
 } from "../../lib/tauriDesktop";
 import type {
   AppSettingsViewPayload,
-  AskMode,
   AudioInputDevicePayload,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
@@ -192,8 +191,12 @@ export function ShortcutsVoiceSection({
   const micSelectId = `${idPrefix}-mic-device`;
   const sttModelInputId = `${idPrefix}-stt-model`;
 
-  const shortcutRows = useMemo<readonly ShortcutRowDefinition[]>(
-    () => [
+  const proactiveCommentaryEnabled = Boolean(
+    settings.values.proactive_commentary_enabled,
+  );
+
+  const shortcutRows = useMemo<readonly ShortcutRowDefinition[]>(() => {
+    const baseRows: ShortcutRowDefinition[] = [
       {
         field: "shortcut_ptt",
         action: "push_to_talk",
@@ -215,23 +218,25 @@ export function ShortcutsVoiceSection({
         description: t("settings.shortcuts.muteDesc"),
         defaultValue: "Alt+Shift+M",
       },
-      {
+    ];
+    if (proactiveCommentaryEnabled) {
+      baseRows.push({
         field: "shortcut_pause",
         action: "toggle_pause",
         label: t("settings.shortcuts.pauseLabel"),
         description: t("settings.shortcuts.pauseDesc"),
         defaultValue: "Alt+Shift+P",
-      },
-      {
-        field: "shortcut_overlay_toggle",
-        action: "toggle_overlay_interactive",
-        label: t("settings.shortcuts.overlayToggleLabel"),
-        description: t("settings.shortcuts.overlayToggleDesc"),
-        defaultValue: "Alt+Shift+O",
-      },
-    ],
-    [t],
-  );
+      });
+    }
+    baseRows.push({
+      field: "shortcut_overlay_toggle",
+      action: "toggle_overlay_interactive",
+      label: t("settings.shortcuts.overlayToggleLabel"),
+      description: t("settings.shortcuts.overlayToggleDesc"),
+      defaultValue: "Alt+Shift+O",
+    });
+    return baseRows;
+  }, [proactiveCommentaryEnabled, t]);
 
   const triggerModeOptions = useMemo<readonly RadioPillOption<VoiceTriggerMode>[]>(
     () => [
@@ -240,24 +245,6 @@ export function ShortcutsVoiceSection({
         value: "toggle",
         label: t("settings.shortcuts.triggerToggle"),
         hint: "Toggle",
-      },
-    ],
-    [t],
-  );
-
-  const inGameModeOptions = useMemo<readonly RadioPillOption<AskMode>[]>(
-    () => [
-      { value: "fast", label: t("composer.mode.fast"), hint: "Fast" },
-      {
-        value: "medium",
-        label: t("composer.mode.medium"),
-        hint: t("settings.shortcuts.inGameMediumHint"),
-      },
-      { value: "strong", label: t("composer.mode.strong"), hint: "Neon" },
-      {
-        value: "agent",
-        label: t("composer.mode.agent"),
-        hint: t("settings.shortcuts.inGameAgentHint"),
       },
     ],
     [t],
@@ -300,9 +287,6 @@ export function ShortcutsVoiceSection({
   const [voiceTriggerMode, setVoiceTriggerMode] = useState<VoiceTriggerMode>(
     settings.values.voice_trigger_mode ?? "hold",
   );
-  const [voiceInGameMode, setVoiceInGameMode] = useState<AskMode>(
-    settings.values.voice_in_game_mode ?? "medium",
-  );
   const [voiceInputDevice, setVoiceInputDevice] = useState<string>(
     settings.values.voice_input_device ?? "",
   );
@@ -331,7 +315,6 @@ export function ShortcutsVoiceSection({
       shortcut_overlay_toggle: settings.values.shortcut_overlay_toggle ?? "",
     });
     setVoiceTriggerMode(settings.values.voice_trigger_mode ?? "hold");
-    setVoiceInGameMode(settings.values.voice_in_game_mode ?? "medium");
     setVoiceInputDevice(settings.values.voice_input_device ?? "");
     setVoiceSttProvider(settings.values.voice_stt_provider ?? "auto");
     setVoiceSttModel(settings.values.voice_stt_model ?? "");
@@ -444,7 +427,7 @@ export function ShortcutsVoiceSection({
         shortcut_overlay_toggle:
           shortcutDrafts.shortcut_overlay_toggle.trim() || null,
         voice_trigger_mode: voiceTriggerMode,
-        voice_in_game_mode: voiceInGameMode,
+        voice_in_game_mode: "agent",
         voice_input_device: voiceInputDevice.trim() || null,
         voice_stt_provider: voiceSttProvider,
         voice_stt_model: voiceSttModel.trim() || null,
@@ -692,22 +675,6 @@ export function ShortcutsVoiceSection({
           />
           <p className="text-[11px] text-muted-foreground">
             {t("settings.shortcuts.triggerModeHint")}
-          </p>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("settings.shortcuts.inGameModeLabel")}
-          </div>
-          <RadioPills
-            name="settings-voice-in-game-mode"
-            legend={t("settings.shortcuts.inGameModeLegend")}
-            value={voiceInGameMode}
-            options={inGameModeOptions}
-            onChange={setVoiceInGameMode}
-          />
-          <p className="text-[11px] text-muted-foreground">
-            {t("settings.shortcuts.inGameModeHint")}
           </p>
         </div>
 

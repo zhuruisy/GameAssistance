@@ -49,6 +49,7 @@ class SessionStartRequest(BaseModel):
     tts_voice: str | None = None
     tts_speed: float | None = Field(default=None, ge=0.25, le=4.0, allow_inf_nan=False)
     enable_session_log: bool = True
+    enable_proactive_commentary: bool | None = None
     dry_run: bool = False
 
     @field_validator(
@@ -219,6 +220,8 @@ class SettingsUpdateRequest(BaseModel):
     default_pacing: PacingOption | None = None
     default_video_mode: VideoModeOption | None = None
     enable_session_log_default: bool | None = None
+    proactive_commentary_enabled: bool | None = None
+    show_telemetry: bool | None = None
     overlay_enabled: bool | None = None
     overlay_opacity: float | None = Field(
         default=None, ge=0.35, le=1.0, allow_inf_nan=False

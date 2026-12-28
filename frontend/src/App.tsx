@@ -78,7 +78,7 @@ function AppContent({
   apiBaseUrl,
   fetchImplementation,
 }: AppContentProps) {
-  const { language, setLanguage, t } = useI18n();
+  const { setLanguage, t } = useI18n();
   const sidebarVolumeId = useId();
   const isWideLayout = useMediaQuery("(min-width: 840px)");
   const [desktopLayoutMode, setDesktopLayoutMode] =
@@ -86,7 +86,6 @@ function AppContent({
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [isAlwaysOnTopBusy, setIsAlwaysOnTopBusy] = useState(false);
   const hasUserToggledAlwaysOnTopReference = useRef(false);
-  const [showTelemetry, setShowTelemetry] = useState(false);
   const [isControlBusy, setIsControlBusy] = useState(false);
   const [activeView, setActiveView] = useState<"chat" | "settings">("chat");
   const [settingsTab, setSettingsTab] =
@@ -158,6 +157,10 @@ function AppContent({
   const shortcutOverlayToggle =
     appSettings.settings?.values.shortcut_overlay_toggle;
   const overlayEnabled = appSettings.settings?.values.overlay_enabled ?? true;
+  const proactiveCommentaryEnabled = Boolean(
+    appSettings.settings?.values.proactive_commentary_enabled,
+  );
+  const showTelemetry = Boolean(appSettings.settings?.values.show_telemetry);
   const voiceTriggerMode =
     appSettings.settings?.values.voice_trigger_mode ?? "hold";
 
@@ -170,7 +173,9 @@ function AppContent({
       shortcut_ptt: shortcutPtt ?? null,
       shortcut_cancel: shortcutCancel ?? null,
       shortcut_mute: shortcutMute ?? null,
-      shortcut_pause: shortcutPause ?? null,
+      shortcut_pause: proactiveCommentaryEnabled
+        ? (shortcutPause ?? null)
+        : null,
       shortcut_overlay_toggle: shortcutOverlayToggle ?? null,
       voice_trigger_mode: voiceTriggerMode,
     })
@@ -193,6 +198,7 @@ function AppContent({
     shortcutMute,
     shortcutPause,
     shortcutOverlayToggle,
+    proactiveCommentaryEnabled,
     voiceTriggerMode,
   ]);
 
@@ -298,11 +304,6 @@ function AppContent({
     [appSettings, setLanguage],
   );
 
-  const handleToggleLanguage = useCallback((): void => {
-    const nextLanguage: AppLanguage = language === "en" ? "zh-CN" : "en";
-    void handleSwitchAppLanguage(nextLanguage);
-  }, [handleSwitchAppLanguage, language]);
-
   const handleOpenSettings = (tab?: SettingsTabId): void => {
     if (tab) {
       setSettingsTab(tab);
@@ -404,8 +405,8 @@ function AppContent({
           dryRun={state.dryRun}
           activityPulse={localizedActivityPulse}
           tts={state.tts}
-          showTelemetry={showTelemetry}
           isControlBusy={isControlBusy}
+          proactiveCommentaryEnabled={proactiveCommentaryEnabled}
           showAlwaysOnTopToggle={isDesktopShell}
           isAlwaysOnTop={isAlwaysOnTop}
           isAlwaysOnTopBusy={isAlwaysOnTopBusy}
@@ -416,10 +417,8 @@ function AppContent({
           canClearChat={
             hasChatMessages && state.connectionState === "connected"
           }
-          onToggleTelemetry={() => setShowTelemetry((previous) => !previous)}
           onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
           onToggleDesktopLayoutMode={handleToggleDesktopLayoutMode}
-          onToggleLanguage={handleToggleLanguage}
           onOpenWiki={() => setIsWikiDialogOpen(true)}
           onToggleSettings={handleToggleSettings}
           onClearChat={() => void handleClearChat()}
@@ -592,10 +591,6 @@ function AppContent({
                     connectionState={state.connectionState}
                     isDesktopShell={isDesktopShell}
                     onWindowPickerOpenChange={setIsWindowPickerOpen}
-                    defaultPacing={savedValues?.default_pacing ?? "auto"}
-                    defaultVideoMode={
-                      savedValues?.default_video_mode ?? "dual_frame"
-                    }
                     defaultEnableTts={savedValues?.tts_enabled_default ?? true}
                     defaultEnableSessionLog={
                       savedValues?.enable_session_log_default ?? true
@@ -626,30 +621,43 @@ function AppContent({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={isControlBusy || state.status === "stopping"}
-                        onClick={() => void handlePauseOrResume()}
-                        className="flex-1 h-8"
-                      >
-                        {state.status === "paused" ? (
-                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        {state.status === "paused"
-                          ? t("app.resumeWatch")
-                          : t("app.pauseAutoTalk")}
-                      </Button>
+                      {proactiveCommentaryEnabled ||
+                      state.status === "paused" ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={
+                            isControlBusy || state.status === "stopping"
+                          }
+                          onClick={() => void handlePauseOrResume()}
+                          className="flex-1 h-8"
+                        >
+                          {state.status === "paused" ? (
+                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Pause
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          )}
+                          {state.status === "paused"
+                            ? t("app.resumeWatch")
+                            : t("app.pauseAutoTalk")}
+                        </Button>
+                      ) : null}
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         disabled={isControlBusy || state.status === "stopping"}
                         onClick={() => void handleStop()}
-                        className="h-8 text-muted-foreground hover:text-destructive"
+                        className={
+                          proactiveCommentaryEnabled ||
+                          state.status === "paused"
+                            ? "h-8 text-muted-foreground hover:text-destructive"
+                            : "flex-1 h-8 text-muted-foreground hover:text-destructive"
+                        }
                       >
                         <Square className="h-3.5 w-3.5" aria-hidden="true" />
                         {t("app.stop")}
@@ -757,10 +765,6 @@ function AppContent({
                   onOpenChange={setIsConnectCardOpen}
                   isDesktopShell={isDesktopShell}
                   onWindowPickerOpenChange={setIsWindowPickerOpen}
-                  defaultPacing={savedValues?.default_pacing ?? "auto"}
-                  defaultVideoMode={
-                    savedValues?.default_video_mode ?? "dual_frame"
-                  }
                   defaultEnableTts={savedValues?.tts_enabled_default ?? true}
                   defaultEnableSessionLog={
                     savedValues?.enable_session_log_default ?? true

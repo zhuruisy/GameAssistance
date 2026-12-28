@@ -256,21 +256,21 @@ export const enMessages = {
   "composer.placeholderAgent":
     "Ask Agent to search patches, lock rosters, calibrate OCR, or control watch...",
   "composer.placeholderInGame":
-    "Ask about the current screen (Enter interrupts & sends, Shift+Enter newline)",
+    "Ask about the current screen, routes, items, or translations (Enter sends, Shift+Enter newline)",
   "composer.micToggleStopAria": "Stop recording and send",
   "composer.micToggleStartAria": "Click to start voice question",
   "composer.micHoldAria": "Hold to speak voice question",
   "composer.micToggleStopTitle": "Click to stop recording and send",
   "composer.micToggleStartTitle":
-    "Click to start voice question (uses active reply tier)",
+    "Click to start voice question (auto-routed by Smart Agent)",
   "composer.micHoldTitle":
-    "Hold to speak, release to send (uses active reply tier)",
+    "Hold to speak, release to send (auto-routed by Smart Agent)",
   "composer.sendAria": "Send message",
   "composer.pttHintToggle": " · Press {key} to talk",
   "composer.pttHintHold": " · Hold {key} to talk",
   "composer.helperConnecting": "Connecting to local backend (:8000)...",
-  "composer.helperInGame": "Enter interrupts & sends · Esc silences{pttHint}",
-  "composer.helperIdle": "Always-on Agent · Enter sends · Esc silences{pttHint}",
+  "composer.helperInGame": "Auto-routed Agent · Enter sends · Esc silences{pttHint}",
+  "composer.helperIdle": "Auto-routed Agent · Enter sends · Esc silences{pttHint}",
   "composer.errorSendFailed": "Failed to send message. Please try again.",
   "composer.errorMicStart": "Failed to start microphone recording.",
   "composer.errorMicStop": "Failed to stop recording.",
@@ -323,7 +323,7 @@ export const enMessages = {
     "Connect one or more providers below. Valid keys automatically verify and load available model lists for the selector section below.",
   "settings.providers.rolesHeading": "2. Role Model Assignment",
   "settings.providers.rolesDesc":
-    "Pick models from any connected provider for each role. Search by name, filter by vision capability, or type a custom model ID if a gateway hides /models.",
+    "Configure the 3 models used by the Smart Overlay Agent: deep planning & fine visuals, fast execution & translation, and the lightweight entrance router.",
   "settings.providers.autoMatch": "Auto-match Recommended",
   "settings.providers.autoMatchApplied":
     "Matched recommended models from connected providers.",
@@ -331,12 +331,18 @@ export const enMessages = {
     "Connect at least one provider API key first to auto-match models.",
   "settings.providers.autoMatchedAfterSave":
     "Connected and auto-matched empty roles from your live model list.",
+  "settings.providers.deepLabel":
+    "Deep Planning & Fine Visual Model (High) · Route Planning, Wiki & Icon Highlights",
+  "settings.providers.lightLabel":
+    "Fast Execution & Translation Model (Mid) · Chat Translation, Timers & Quick Checks",
+  "settings.providers.routerLabel":
+    "Entrance Router Model (Decision) · Automatic Fast ↔ Deep Dispatch",
   "settings.providers.highLabel": "High (Strong) · Macro Coach, Match Bootstrap & OCR Calibration",
   "settings.providers.midLabel": "Mid (Medium) · 1–2 min Tactical Tips & Live Q&A",
   "settings.providers.lowLabel": "Low (Fast) · Pure Emotional Companion & Fast Reactions",
   "settings.providers.decisionLabel": "Decision · Frame Gate & 4-Tier Router",
-  "settings.providers.decisionDisabledLabel": "None — Use Plan B Fallback",
-  "settings.providers.decisionDisabledHint": "L0 motion + [SKIP] self-silence",
+  "settings.providers.decisionDisabledLabel": "None — Use Keyword Fallback",
+  "settings.providers.decisionDisabledHint": "Local bilingual keyword routing",
   "settings.providers.decisionEmptyHint":
     "Only dedicated Decisions API models (Google Gemini Decision 2 or OpenRouter Decisions like Jev / Gemini Decision 2) appear here; otherwise Plan B Fallback runs automatically.",
   "settings.providers.utilityLabel": "Utility · Background Match Notes",
@@ -403,6 +409,7 @@ export const enMessages = {
   "settings.voice.speedFast": "2.00× Fast",
   "settings.voice.model": "TTS Voice Model (OpenRouter)",
   "settings.voice.voiceId": "Voice ID",
+  "settings.voice.customIdToggle": "Custom Model / Voice ID",
   "settings.voice.personaTitle":
     "AI Personality & Speaking Tone (Chat & Watch · Live Hot-Reload)",
   "settings.voice.personaDesc":
@@ -582,6 +589,14 @@ export const enMessages = {
   "settings.general.videoOffHint": "Single",
   "settings.general.enableSessionLog":
     "Auto-save incremental match JSON logs by default (for post-match review & latency metrics)",
+  "settings.general.proactiveCommentaryLabel":
+    "Allow occasional proactive companion remarks",
+  "settings.general.proactiveCommentaryHint":
+    "Off by default (quiet on-demand mode: captures screen, locks roster & runs local HUD OCR silently until you ask). Turning on allows occasional background chatter and exposes Pause Auto-Watch controls.",
+  "settings.general.showTelemetryLabel":
+    "Show model & latency details on messages",
+  "settings.general.showTelemetryHint":
+    "Displays frame numbers, resolved model IDs, TTFT, total latency, and raw tool names under chat messages.",
   "settings.general.desktopLayoutTitle": "Desktop Window Layout",
   "settings.general.desktopLayoutDesc":
     "Resizes immediately and remembers your choice. You can also toggle from the header or drag window edges.",
@@ -703,9 +718,9 @@ export const enMessages = {
 
   // Agent smart routing setting
   "settings.models.agentAutoRoutingLabel":
-    "Smart Agent Entrance Routing (Mid ↔ High)",
+    "Smart Agent Entrance Routing (Fast ↔ Deep)",
   "settings.models.agentAutoRoutingDesc":
-    "Uses the fast decision model at agent entry to send chat translation, timers, and quick checks to Mid (Helium), while routing route planning, Wiki builds, and fine icon highlights to High (Neon).",
+    "Uses the entrance router to send chat translation, timers, and quick checks to the Fast Execution model, while routing route planning, Wiki builds, and fine icon highlights to the Deep Planning model. When off, all requests use the Deep Planning model.",
 
   // Game Wiki Dialog
   "wiki.title": "Game Knowledge Wiki",

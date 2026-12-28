@@ -349,12 +349,14 @@ def _make_test_settings(
     *,
     gemini_key: str | None = "gem-secret-key-999",
     openrouter_key: str | None = "sk-or-secret-key-888",
+    proactive_commentary_enabled: bool = True,
 ) -> Settings:
     return Settings(
         _env_file=None,
         engine="gemini",
         gemini_api_key=SecretStr(gemini_key) if gemini_key else None,
         openrouter_api_key=SecretStr(openrouter_key) if openrouter_key else None,
+        proactive_commentary_enabled=proactive_commentary_enabled,
     )
 
 
@@ -2449,7 +2451,7 @@ class TestVoicePushToTalkAndHotkeys(unittest.IsolatedAsyncioTestCase):
                     if item["kind"] == "user" and item.get("input_source") == "voice"
                 ]
                 self.assertEqual(len(voice_user_items), 2)
-                self.assertEqual(voice_user_items[1]["tier"], "medium")
+                self.assertEqual(voice_user_items[1]["tier"], "agent")
 
                 # 7. Diagnostic /api/voice/test returns transcript without polluting chat_history.
                 history_count_before = len(controller._chat_history)
@@ -2796,6 +2798,78 @@ class TestVoicePushToTalkAndHotkeys(unittest.IsolatedAsyncioTestCase):
             )
             serialized_log = json.dumps(log_payload, ensure_ascii=False)
             self.assertNotIn("data:image/jpeg;base64,", serialized_log)
+
+    async def test_quiet_on_demand_default_suppresses_proactive_chatter_and_hot_reloads(
+        self,
+    ) -> None:
+        from app.settings_store import UserSettingsStore
+
+        default_settings = Settings(_env_file=None)
+        self.assertFalse(default_settings.proactive_commentary_enabled)
+        self.assertEqual(default_settings.voice_in_game_mode, "agent")
+        self.assertFalse(default_settings.show_telemetry)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            settings_store = UserSettingsStore(
+                settings_path=temp_root / "settings.json",
+                base_settings_factory=lambda: Settings(
+                    _env_file=None,
+                    engine="gemini",
+                    gemini_api_key=SecretStr("gem-secret-key-999"),
+                ),
+            )
+            controller = SessionController(
+                settings_store=settings_store,
+                capture_factory=lambda config: FakeCaptureSource(config),
+                engine_factory=lambda _settings: FakeDecisionAndStreamEngine(),
+                games_directory=temp_root / "games",
+                sessions_log_directory=temp_root / "sessions",
+            )
+            application = create_app(controller=controller)
+            transport = httpx2.ASGITransport(app=application)
+
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                start_response = await client.post(
+                    "/api/session/start",
+                    json={
+                        "window_name": "Dota 2",
+                        "interval_seconds": 60.0,
+                        "enable_tts": False,
+                        "enable_session_log": False,
+                    },
+                )
+                self.assertEqual(start_response.status_code, 200)
+                active_run = controller._active_run
+                assert active_run is not None
+                self.assertFalse(active_run.session.config.enable_reply)
+                self.assertTrue(active_run.session.config.enable_match_bootstrap)
+                self.assertTrue(active_run.session.config.enable_state_updates)
+
+                # Hot-enable proactive commentary via PATCH /api/settings.
+                enable_response = await client.patch(
+                    "/api/settings",
+                    json={"proactive_commentary_enabled": True},
+                )
+                self.assertEqual(enable_response.status_code, 200)
+                self.assertTrue(
+                    enable_response.json()["hot_reload"][
+                        "proactive_commentary_applied_live"
+                    ]
+                )
+                self.assertTrue(active_run.session.config.enable_reply)
+
+                # Hot-disable proactive commentary again.
+                disable_response = await client.patch(
+                    "/api/settings",
+                    json={"proactive_commentary_enabled": False},
+                )
+                self.assertEqual(disable_response.status_code, 200)
+                self.assertFalse(active_run.session.config.enable_reply)
+
+                await controller.shutdown()
 
 
 if __name__ == "__main__":

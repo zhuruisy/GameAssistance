@@ -6,7 +6,6 @@ import { cn } from "../lib/cn";
 import type { ChatMessageItem } from "../lib/sessionReducer";
 import type {
   DecisionEventPayload,
-  EngineTier,
   ToolActivityItem,
 } from "../types/events";
 import { Badge } from "./ui/badge";
@@ -16,21 +15,6 @@ export interface ChatMessageRowProps {
   item: ChatMessageItem;
   showTelemetry: boolean;
   matchingDecision?: DecisionEventPayload | null;
-}
-
-function getTierShortLabel(tier: EngineTier, t: TranslateFn): string {
-  switch (tier) {
-    case "fast":
-      return t("chat.tier.fast");
-    case "medium":
-      return t("chat.tier.medium");
-    case "strong":
-      return t("chat.tier.strong");
-    case "utility":
-      return t("chat.tier.utility");
-    default:
-      return t("chat.tier.agent");
-  }
 }
 
 function getToolDisplayLabel(
@@ -179,9 +163,6 @@ export function ChatMessageRow({
                   {t("chat.voiceBadge")}
                 </Badge>
               ) : null}
-              <Badge variant="muted" className="font-mono text-[10px]">
-                {getTierShortLabel(item.tier, t)}
-              </Badge>
               {item.frameSequence !== null && item.frameSequence > 0 ? (
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                   #{item.frameSequence}
@@ -242,11 +223,6 @@ export function ChatMessageRow({
         <div className="flex select-none flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant={roleVariant}>{roleLabel}</Badge>
-            {item.origin === "user_ask" || item.origin === "agent_chat" ? (
-              <Badge variant="muted" className="font-mono text-[10px]">
-                {getTierShortLabel(item.tier, t)}
-              </Badge>
-            ) : null}
             {isStreaming ? (
               <span className="font-mono text-[11px] text-primary">
                 {t("chat.streaming")}

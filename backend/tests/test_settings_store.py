@@ -259,7 +259,9 @@ class TestUserSettingsStorePrecedenceAndPersistence(unittest.TestCase):
             self.assertAlmostEqual(defaults.overlay_opacity, 0.92)
             self.assertEqual(defaults.overlay_auto_fade_seconds, 15)
             self.assertEqual(defaults.voice_trigger_mode, "hold")
-            self.assertEqual(defaults.voice_in_game_mode, "medium")
+            self.assertEqual(defaults.voice_in_game_mode, "agent")
+            self.assertFalse(defaults.proactive_commentary_enabled)
+            self.assertFalse(defaults.show_telemetry)
             self.assertEqual(defaults.voice_stt_provider, "auto")
             self.assertTrue(defaults.voice_cue_enabled)
 

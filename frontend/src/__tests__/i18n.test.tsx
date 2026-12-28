@@ -268,11 +268,15 @@ describe("Bilingual i18n support (Task 018 Step 18b)", () => {
     expect(screen.getByText("No game window connected")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start Watching" })).toBeInTheDocument();
 
-    // One-click Header toggle switches to Simplified Chinese immediately & patches backend.
-    const toZhButton = screen.getByRole("button", {
-      name: "Switch interface and AI replies to 中文",
-    });
-    fireEvent.click(toZhButton);
+    // Header quick language toggle was removed; switch via Settings -> General.
+    expect(
+      screen.queryByRole("button", {
+        name: "Switch interface and AI replies to 中文",
+      }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "General" }));
+    fireEvent.click(screen.getByRole("radio", { name: /简体中文/ }));
 
     await waitFor(() => {
       expect(document.documentElement.lang).toBe("zh-CN");
@@ -280,11 +284,8 @@ describe("Bilingual i18n support (Task 018 Step 18b)", () => {
     });
     expect(window.localStorage.getItem(APP_LANGUAGE_STORAGE_KEY)).toBe("zh-CN");
     expect(screen.getByText("尚未连接游戏窗口")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "开始观战" })).toBeInTheDocument();
 
-    // Open Settings -> General -> switch back to English via RadioPills.
-    fireEvent.click(screen.getByRole("button", { name: "应用设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "常规默认" }));
+    // Switch back to English via the same RadioPills in Settings -> General.
     fireEvent.click(screen.getByRole("radio", { name: /English/ }));
 
     await waitFor(() => {

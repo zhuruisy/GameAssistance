@@ -4,10 +4,8 @@ import { useI18n, type AppLanguage } from "../../i18n";
 import type { DesktopWindowLayoutMode } from "../../lib/tauriDesktop";
 import type {
   AppSettingsViewPayload,
-  PacingRequestOption,
   SettingsUpdateRequestPayload,
   SettingsUpdateResponsePayload,
-  VideoEscalationMode,
 } from "../../types/events";
 import { Button } from "../ui/button";
 import { RadioPills, type RadioPillOption } from "../ui/radio-pills";
@@ -18,9 +16,9 @@ const LANGUAGE_OPTIONS: readonly RadioPillOption<AppLanguage>[] = [
 ];
 
 const GENERAL_RESET_FIELDS = [
-  "default_pacing",
-  "default_video_mode",
   "enable_session_log_default",
+  "proactive_commentary_enabled",
+  "show_telemetry",
   "overlay_enabled",
   "overlay_opacity",
   "overlay_auto_fade_seconds",
@@ -57,33 +55,6 @@ export function GeneralSection({
   const { language, setLanguage, t } = useI18n();
   const idPrefix = useId();
 
-  const pacingOptions = useMemo<readonly RadioPillOption<PacingRequestOption>[]>(
-    () => [
-      { value: "auto", label: t("connect.pacing.auto"), hint: "auto" },
-      { value: "fast", label: t("connect.pacing.fast"), hint: "fast" },
-      { value: "balanced", label: t("connect.pacing.balanced"), hint: "balanced" },
-      { value: "strategy", label: t("connect.pacing.strategy"), hint: "strategy" },
-    ],
-    [t],
-  );
-
-  const videoModeOptions = useMemo<readonly RadioPillOption<VideoEscalationMode>[]>(
-    () => [
-      {
-        value: "dual_frame",
-        label: t("settings.general.videoDual"),
-        hint: t("settings.general.videoDualHint"),
-      },
-      { value: "mp4", label: t("settings.general.videoMp4"), hint: "mp4" },
-      {
-        value: "off",
-        label: t("settings.general.videoOff"),
-        hint: t("settings.general.videoOffHint"),
-      },
-    ],
-    [t],
-  );
-
   const desktopLayoutOptions = useMemo<
     readonly RadioPillOption<DesktopWindowLayoutMode>[]
   >(
@@ -102,11 +73,10 @@ export function GeneralSection({
     [t],
   );
 
-  const [defaultPacing, setDefaultPacing] = useState<PacingRequestOption>(
-    settings.values.default_pacing,
-  );
-  const [defaultVideoMode, setDefaultVideoMode] = useState<VideoEscalationMode>(
-    settings.values.default_video_mode,
+  const [proactiveCommentaryEnabled, setProactiveCommentaryEnabled] =
+    useState<boolean>(Boolean(settings.values.proactive_commentary_enabled));
+  const [showTelemetry, setShowTelemetry] = useState<boolean>(
+    Boolean(settings.values.show_telemetry),
   );
   const [enableSessionLogDefault, setEnableSessionLogDefault] =
     useState<boolean>(settings.values.enable_session_log_default);
@@ -125,8 +95,10 @@ export function GeneralSection({
   } | null>(null);
 
   useEffect(() => {
-    setDefaultPacing(settings.values.default_pacing);
-    setDefaultVideoMode(settings.values.default_video_mode);
+    setProactiveCommentaryEnabled(
+      Boolean(settings.values.proactive_commentary_enabled),
+    );
+    setShowTelemetry(Boolean(settings.values.show_telemetry));
     setEnableSessionLogDefault(settings.values.enable_session_log_default);
     setOverlayEnabled(settings.values.overlay_enabled ?? true);
     setOverlayOpacity(settings.values.overlay_opacity ?? 0.92);
@@ -148,8 +120,8 @@ export function GeneralSection({
     setStatusMessage(null);
     try {
       await onSaveSettings({
-        default_pacing: defaultPacing,
-        default_video_mode: defaultVideoMode,
+        proactive_commentary_enabled: proactiveCommentaryEnabled,
+        show_telemetry: showTelemetry,
         enable_session_log_default: enableSessionLogDefault,
         overlay_enabled: overlayEnabled,
         overlay_opacity: overlayOpacity,
@@ -225,34 +197,46 @@ export function GeneralSection({
         />
       </div>
 
-      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("settings.general.defaultPacing")}
-          </div>
-          <RadioPills
-            name="settings-default-pacing"
-            legend={t("settings.general.defaultPacingLegend")}
-            value={defaultPacing}
-            options={pacingOptions}
-            onChange={setDefaultPacing}
+      <div className="rounded-lg border border-border bg-card/65 p-4 space-y-3.5">
+        <label className="inline-flex select-none items-start gap-2.5 text-xs text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            checked={proactiveCommentaryEnabled}
+            onChange={(changeEvent) =>
+              setProactiveCommentaryEnabled(changeEvent.target.checked)
+            }
+            className="mt-0.5 h-3.5 w-3.5 rounded border-border"
           />
-        </div>
+          <span className="space-y-0.5">
+            <span className="block font-medium">
+              {t("settings.general.proactiveCommentaryLabel")}
+            </span>
+            <span className="block text-[11px] leading-relaxed text-muted-foreground">
+              {t("settings.general.proactiveCommentaryHint")}
+            </span>
+          </span>
+        </label>
 
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">
-            {t("settings.general.defaultVideoMode")}
-          </div>
-          <RadioPills
-            name="settings-default-video-mode"
-            legend={t("settings.general.defaultVideoModeLegend")}
-            value={defaultVideoMode}
-            options={videoModeOptions}
-            onChange={setDefaultVideoMode}
+        <label className="inline-flex select-none items-start gap-2.5 text-xs text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showTelemetry}
+            onChange={(changeEvent) =>
+              setShowTelemetry(changeEvent.target.checked)
+            }
+            className="mt-0.5 h-3.5 w-3.5 rounded border-border"
           />
-        </div>
+          <span className="space-y-0.5">
+            <span className="block font-medium">
+              {t("settings.general.showTelemetryLabel")}
+            </span>
+            <span className="block text-[11px] leading-relaxed text-muted-foreground">
+              {t("settings.general.showTelemetryHint")}
+            </span>
+          </span>
+        </label>
 
-        <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
+        <label className="inline-flex select-none items-center gap-2.5 text-xs text-foreground cursor-pointer">
           <input
             type="checkbox"
             checked={enableSessionLogDefault}

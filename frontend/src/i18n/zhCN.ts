@@ -250,19 +250,21 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "composer.placeholderAgent":
     "结合当前画面让 Agent 查资料、锁阵容、校准 OCR 或调整观战...",
   "composer.placeholderInGame":
-    "输入问题看图提问（Enter 打断并发送，Shift+Enter 换行）",
+    "询问当前画面、打钱路线、出装或聊天翻译（Enter 发送，Shift+Enter 换行）",
   "composer.micToggleStopAria": "停止录音并发送",
   "composer.micToggleStartAria": "点击开始语音提问",
   "composer.micHoldAria": "按住说话语音提问",
   "composer.micToggleStopTitle": "点击停止录音并发送",
-  "composer.micToggleStartTitle": "点击开始语音提问（跟随当前回答档位）",
-  "composer.micHoldTitle": "按住说话，松手发送（跟随当前回答档位）",
+  "composer.micToggleStartTitle":
+    "点击开始语音提问（自动通过智能入口分流）",
+  "composer.micHoldTitle":
+    "按住说话，松手发送（自动通过智能入口分流）",
   "composer.sendAria": "发送消息",
   "composer.pttHintToggle": " · 轻按 {key} 语音提问",
   "composer.pttHintHold": " · 按住 {key} 说话",
   "composer.helperConnecting": "正在连接本地后端服务 (:8000)...",
-  "composer.helperInGame": "Enter 立即打断并发送 · Esc 闭嘴{pttHint}",
-  "composer.helperIdle": "全时段 Agent 模式 · Enter 发送 · Esc 闭嘴{pttHint}",
+  "composer.helperInGame": "自动分流 Agent · Enter 发送 · Esc 闭嘴{pttHint}",
+  "composer.helperIdle": "自动分流 Agent · Enter 发送 · Esc 闭嘴{pttHint}",
   "composer.errorSendFailed": "消息发送失败，请稍后重试。",
   "composer.errorMicStart": "启动麦克风录音失败。",
   "composer.errorMicStop": "停止录音失败。",
@@ -314,7 +316,7 @@ export const zhCNMessages: Record<TranslationKey, string> = {
     "在上方配置一家或多家服务商。验证通过后会自动拉取可用模型列表，供下方角色模型选择器使用。",
   "settings.providers.rolesHeading": "2. 角色模型选择",
   "settings.providers.rolesDesc":
-    "从已连接的服务商中按角色挑选模型，支持搜索、按厂商分组与视觉筛选；若第三方网关不提供 /models，也可直接输入自定义模型 ID。",
+    "仅需配置智能助手核心的 3 个模型角色：深度规划与精细定位、快速执行与翻译、以及轻量入口分流决策模型。",
   "settings.providers.autoMatch": "自动匹配推荐模型",
   "settings.providers.autoMatchApplied":
     "已根据当前已连接服务商自动匹配推荐模型。",
@@ -322,12 +324,18 @@ export const zhCNMessages: Record<TranslationKey, string> = {
     "请先在上方配置并连接至少一家服务商 API Key。",
   "settings.providers.autoMatchedAfterSave":
     "已连接成功，并已为未配置槽位自动匹配推荐模型。",
+  "settings.providers.deepLabel":
+    "深度规划与精细视觉模型（高档）· 打钱路线、建 Wiki 与密集图标高亮",
+  "settings.providers.lightLabel":
+    "快速执行与翻译模型（中档）· 聊天翻译、倒计时与简单查询",
+  "settings.providers.routerLabel":
+    "入口分流决策模型（Decision）· 自动判断快/深模型",
   "settings.providers.highLabel": "高档 High (Strong) · 宏观教练、开局建档与 OCR 校准",
   "settings.providers.midLabel": "中档 Mid (Medium) · 1–2 分钟战术提醒与实时问答",
   "settings.providers.lowLabel": "低档 Low (Fast) · 纯情绪陪伴与极速反应",
   "settings.providers.decisionLabel": "决策档 Decision · 画面门控与 4 档路由",
-  "settings.providers.decisionDisabledLabel": "不使用决策模型 · 启用 Plan B 回退",
-  "settings.providers.decisionDisabledHint": "L0 静止过滤 + [SKIP] 自沉默",
+  "settings.providers.decisionDisabledLabel": "不使用决策模型 · 启用关键词回退",
+  "settings.providers.decisionDisabledHint": "本地中英关键词分流",
   "settings.providers.decisionEmptyHint":
     "此处仅列出专用 Decisions API 模型（如 Google Gemini Decision 2 或 OpenRouter 上的 Jev / Gemini Decision 2）；未配置时自动使用 Plan B 零额外费用回退。",
   "settings.providers.utilityLabel": "后台局势笔记（Utility）",
@@ -392,6 +400,7 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "settings.voice.speedFast": "2.00× 极速",
   "settings.voice.model": "TTS 语音模型（OpenRouter）",
   "settings.voice.voiceId": "音色 ID（Voice）",
+  "settings.voice.customIdToggle": "自定义模型 / 音色 ID",
   "settings.voice.personaTitle":
     "AI 性格与说话语气（对话内容 · 实时热生效）",
   "settings.voice.personaDesc":
@@ -557,6 +566,14 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "settings.general.videoOffHint": "单帧",
   "settings.general.enableSessionLog":
     "默认自动保存增量对局 JSON 日志（用于赛后复盘与延迟分析）",
+  "settings.general.proactiveCommentaryLabel":
+    "允许 AI 偶尔主动搭话陪聊（默认关闭）",
+  "settings.general.proactiveCommentaryHint":
+    "默认安静待命：后台持续抓屏、锁死阵容并运行本地 HUD OCR，仅在你主动按键或发消息时回答。开启后允许偶尔主动发言，并显示「暂停自动发言」按钮与快捷键。",
+  "settings.general.showTelemetryLabel":
+    "在消息底部显示模型与耗时详情",
+  "settings.general.showTelemetryHint":
+    "在对话卡片底部展示帧号、实际模型 ID、首字/总耗时及原始工具名称。",
   "settings.general.desktopLayoutTitle": "桌面窗口形态偏好",
   "settings.general.desktopLayoutDesc":
     "切换后立即调整桌面窗口尺寸并记住偏好，也可以随时点击顶栏按钮或直接拖拽窗口边框。",
@@ -676,9 +693,9 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "errors.testVoiceFallback": "麦克风与转写测试失败。",
 
   // Agent 智能分流设置
-  "settings.models.agentAutoRoutingLabel": "Agent 入口智能分流（中档 ↔ 高档）",
+  "settings.models.agentAutoRoutingLabel": "Agent 入口智能分流（快执行 ↔ 深规划）",
   "settings.models.agentAutoRoutingDesc":
-    "在进入外层 Agent 前用决策模型快速分流：聊天翻译、倒计时、简单状态查询交给中档（Helium），打钱路线规划、建 Wiki 与密集图标高亮交给高档（Neon）。",
+    "在进入外层 Agent 前用决策模型快速分流：聊天翻译、倒计时、简单状态查询交给快速执行模型，打钱路线规划、建 Wiki 与密集图标高亮交给深度规划模型。关闭时统一使用深度规划模型。",
 
   // 游戏知识库 Wiki 弹窗
   "wiki.title": "游戏知识库（Wiki）",

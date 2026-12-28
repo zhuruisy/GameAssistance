@@ -1362,7 +1362,7 @@ class TestAgentRouterAndHighResModel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback_light.resolved_model, "gemini-4-helium")
         self.assertEqual(classify_agent_query_heuristic("highlight Phantom Lancer"), ("deep_planning", True))
 
-        # 5. Disabling agent_auto_routing respects pinned agent_model.
+        # 5. Disabling agent_auto_routing respects pinned agent_model, or falls back to deep_slot (Neon).
         pinned_settings = settings.model_copy(update={"agent_auto_routing": False})
         pinned_decision = await route_outer_agent_request(
             user_text="翻译一下",
@@ -1371,6 +1371,17 @@ class TestAgentRouterAndHighResModel(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(pinned_decision.route_reason, "auto_routing_disabled")
         self.assertEqual(pinned_decision.resolved_model, "gemini-4-neon")
+
+        unpinned_deep_settings = settings.model_copy(
+            update={"agent_auto_routing": False, "agent_model": None}
+        )
+        unpinned_deep_decision = await route_outer_agent_request(
+            user_text="翻译一下",
+            settings=unpinned_deep_settings,
+            decision_callable=_fake_light_decide,
+        )
+        self.assertEqual(unpinned_deep_decision.route_reason, "auto_routing_disabled")
+        self.assertEqual(unpinned_deep_decision.resolved_model, "gemini-4-neon")
 
     def test_gemini_langchain_model_enables_high_media_resolution(self) -> None:
         from google.genai import types as genai_types

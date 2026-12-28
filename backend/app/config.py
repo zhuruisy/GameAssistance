@@ -145,6 +145,8 @@ class Settings(BaseSettings):
     default_pacing: PacingOption = "auto"
     default_video_mode: VideoModeOption = "dual_frame"
     enable_session_log_default: bool = True
+    proactive_commentary_enabled: bool = False
+    show_telemetry: bool = False
 
     shortcut_ptt: str | None = "F8"
     shortcut_cancel: str | None = "Alt+Shift+X"
@@ -155,7 +157,7 @@ class Settings(BaseSettings):
     overlay_opacity: float = Field(default=0.92, ge=0.35, le=1.0, allow_inf_nan=False)
     overlay_auto_fade_seconds: int = Field(default=15, ge=5, le=60)
     voice_trigger_mode: VoiceTriggerModeOption = "hold"
-    voice_in_game_mode: VoiceInGameModeOption = "medium"
+    voice_in_game_mode: VoiceInGameModeOption = "agent"
     voice_input_device: str | None = None
     voice_stt_provider: VoiceSttProviderOption = "auto"
     voice_stt_model: str | None = None

@@ -14,6 +14,7 @@ import contextlib
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -264,6 +265,10 @@ class WatchSession:
             if isinstance(persona_prompt, str) and persona_prompt.strip()
             else None
         )
+
+    def set_proactive_reply_enabled(self, enabled: bool) -> None:
+        """Hot-toggle proactive background commentary without restarting capture."""
+        self._config = replace(self._config, enable_reply=bool(enabled))
 
     @contextlib.asynccontextmanager
     async def _borrow_engine(self) -> AsyncIterator[Engine]:
