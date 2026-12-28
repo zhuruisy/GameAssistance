@@ -21,25 +21,23 @@ GameAssistance runs quietly beside your game. Whenever you want to plan a farmin
 
 ## In Action
 
-> Captured from real local recordings (`Dota 2` & `The Bazaar`) running through the live `SessionController`, `gemini-decision-2` router, `gemini-4-neon` / `gemini-4-helium`, and compiled React Smart Overlay UI.
+### 1. Minimap Farming Route & Danger Zone
 
-### 1. Minimap Farming Route + Danger Zone (`2.6×` Smooth Zoom)
+![Minimap farming route and danger zone demo](docs/media/demo-minimap-route-zoom.gif)
 
-![Dota 2 minimap farming route and danger zone demo](docs/media/demo-minimap-route-zoom.gif)
+*Draws a safe farming path and marks unwarded danger zones directly on your minimap alongside a quick tactical summary.*
 
-*`F8` voice ask → live event-driven SVG phase icons (`routing` → `reasoning` → `hydrating_overlay`) → tactical advice card + animated curved route (`1 → 2 → 3 → 4`) and pulsing `No Vision` danger zone directly on the bottom-left minimap, zoomed in smoothly to `2.6×`.*
+### 2. Item Recommendation & On-Screen Highlight
 
-### 2. Item Recommendation + `1920px` Two-Stage Fine Grounding (`1.5×` Zoom)
+![Item recommendation and on-screen highlight demo](docs/media/demo-item-zoom-grounding.gif)
 
-![The Bazaar item recommendation and two-stage zoom highlight demo](docs/media/demo-item-zoom-grounding.gif)
+*Picks out the best shop item for your current board, points to it right on screen, and pops up a concise comparison card.*
 
-*Runs `locating_targets` → `zoom_refining` → `hydrating_overlay` on a `1920px` shop frame, placing a pixel-accurate `Blue Burn Totem` highlight beside the Smart Overlay `Buy Now` item card.*
+### 3. Color Themes & Draggable Overlay
 
-### 3. 6 OKLCH Color Palettes & Free-Drag Overlay (`Alt+Shift+O`)
+![Color themes and draggable overlay demo](docs/media/demo-palettes-and-drag.gif)
 
-![6 OKLCH color palettes and Alt+Shift+O overlay drag demo](docs/media/demo-palettes-and-drag.gif)
-
-*Instant zero-reload switching across all 6 themes (**Nebula Indigo**, **Aurora Cyan**, **Emerald Jade**, **Amethyst Dusk**, **Crimson Rose**, **Warm Amber**), followed by unlocking and dragging the Smart Overlay to snap flush top-right with inward edge alignment.*
+*Switch live between 6 dark color palettes and drag the overlay to any corner so it never blocks your game HUD.*
 
 ---
 
