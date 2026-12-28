@@ -29,6 +29,30 @@ GameAssistance 平时安静地运行在你的游戏旁。当你需要在小地�
 
 ---
 
+## 实机效果演示
+
+> 以下 GIF 均基于真实本地游戏录屏（`Dota 2` 与 `The Bazaar`），经真实后端 `SessionController`、`gemini-decision-2` 路由、`gemini-4-neon` / `gemini-4-helium` 实测输出，并叠加真实编译后的 React Smart Overlay 界面录制。
+
+### 1. 小地图打钱路线与危险区域（`2.6×` 平滑放大）
+
+![Dota 2 小地图打钱路线与危险区演示](docs/media/demo-minimap-route-zoom.gif)
+
+*按下 `F8` 语音提问 → 实时事件驱动 SVG 阶段微动效（`routing` → `reasoning` → `hydrating_overlay`）→ 在左下角小地图直接画出流动曲线路线（`1 → 2 → 3 → 4`）与红色 `No Vision` 危险区，并平滑放大至 `2.6×` 展示细节。*
+
+### 2. 商店选装建议与 `1920px` 二阶段精细高亮（`1.5×` 放大）
+
+![The Bazaar 选装建议与二阶段放大精定位演示](docs/media/demo-item-zoom-grounding.gif)
+
+*实时上报 `locating_targets` → `zoom_refining` → `hydrating_overlay` 子步骤，在 `1920px` 高清画面上精准框出推荐物品 `Blue Burn Totem`，并同步弹出 `Buy Now` 装备推荐卡片。*
+
+### 3. 6 套 OKLCH 配色主题与 `Alt+Shift+O` 自由拖拽
+
+![6 套 OKLCH 配色主题与悬浮窗自由拖拽演示](docs/media/demo-palettes-and-drag.gif)
+
+*主界面零闪烁实时切换全部 6 套主题（**星云靛蓝** / **极光冰青** / **翡翠幽林** / **暮光紫晶** / **绯红霓虹** / **暖曜琥珀**），并在游戏中解锁悬浮窗拖动至右上角自动向内对齐。*
+
+---
+
 ## 快速上手
 
 ### 方式一：下载 Windows 便携版（`v0.3.0` 正式包 · 推荐）
