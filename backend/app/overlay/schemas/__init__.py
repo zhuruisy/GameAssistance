@@ -1,0 +1,112 @@
+"""Validated Pydantic v2 wire schemas for Smart Overlay visual scenes.
+
+This module intentionally uses only stdlib and Pydantic v2 (zero FastAPI,
+OpenCV, or network imports) so ``app.events`` and ``SessionController`` can
+validate and serialize structured visual cards and ``[0..1000]`` screen-space
+annotations, routes, translated text masks/bubbles, and zones without adding
+cold-import overhead.
+"""
+
+from __future__ import annotations
+
+from app.overlay.schemas.cards import (
+    AffixDiffCardPayload,
+    AffixDiffRow,
+    ComboSequenceCardPayload,
+    ComboSequenceStep,
+    CountdownTimerEntry,
+    CountdownTimersCardPayload,
+    CraftingRecipeCardPayload,
+    ItemRecommendationCardPayload,
+    RecipeComponentEntry,
+    RecommendedItemEntry,
+    SmartVisualCardPayload,
+    TacticalQuickBullet,
+    TacticalQuickCardPayload,
+    ThreatTargetCardPayload,
+    ThreatTargetEntry,
+    WinConditionCardPayload,
+)
+from app.overlay.schemas.common import (
+    MAX_INLINE_IMAGE_DATA_URL_CHARS,
+    MIN_BOX_SPAN_UNITS,
+    AffixDiffAction,
+    AssetResolutionSource,
+    ItemRecommendationStatus,
+    OverlayPersistencePolicy,
+    PathInterpolation,
+    PathLineStyle,
+    SemanticAssetCategory,
+    SpatialAnnotationStyle,
+    SpatialAnnotationTone,
+    TextOverlayPlacement,
+    ThreatPriority,
+    TranslatedTextTone,
+    WinConditionVerdict,
+    ZoneOverlayShape,
+    normalize_box_2d,
+    normalize_point_2d,
+    validate_inline_image_data_url,
+)
+from app.overlay.schemas.playbook import (
+    GuidedOverlayPlaybook,
+    GuidedPlaybookStepSpec,
+    OverlayPlaybookStepProgress,
+    OverlayScenePayload,
+    infer_overlay_persistence_policy,
+)
+from app.overlay.schemas.spatial import (
+    SpatialAnnotation,
+    SpatialPathAnnotation,
+    SpatialTextOverlay,
+    SpatialZoneOverlay,
+    TranslatedTextLine,
+)
+
+__all__ = [
+    "AffixDiffAction",
+    "AffixDiffCardPayload",
+    "AffixDiffRow",
+    "AssetResolutionSource",
+    "ComboSequenceCardPayload",
+    "ComboSequenceStep",
+    "CountdownTimerEntry",
+    "CountdownTimersCardPayload",
+    "CraftingRecipeCardPayload",
+    "GuidedOverlayPlaybook",
+    "GuidedPlaybookStepSpec",
+    "ItemRecommendationCardPayload",
+    "ItemRecommendationStatus",
+    "MAX_INLINE_IMAGE_DATA_URL_CHARS",
+    "MIN_BOX_SPAN_UNITS",
+    "OverlayPersistencePolicy",
+    "OverlayPlaybookStepProgress",
+    "OverlayScenePayload",
+    "PathInterpolation",
+    "PathLineStyle",
+    "RecipeComponentEntry",
+    "RecommendedItemEntry",
+    "SemanticAssetCategory",
+    "SmartVisualCardPayload",
+    "SpatialAnnotation",
+    "SpatialAnnotationStyle",
+    "SpatialAnnotationTone",
+    "SpatialPathAnnotation",
+    "SpatialTextOverlay",
+    "SpatialZoneOverlay",
+    "TacticalQuickBullet",
+    "TacticalQuickCardPayload",
+    "TextOverlayPlacement",
+    "ThreatPriority",
+    "ThreatTargetCardPayload",
+    "ThreatTargetEntry",
+    "TranslatedTextLine",
+    "TranslatedTextTone",
+    "WinConditionCardPayload",
+    "WinConditionVerdict",
+    "ZoneOverlayShape",
+    "infer_overlay_persistence_policy",
+    "normalize_box_2d",
+    "normalize_point_2d",
+    "validate_inline_image_data_url",
+]

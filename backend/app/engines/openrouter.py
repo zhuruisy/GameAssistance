@@ -234,7 +234,13 @@ class OpenRouterEngine:
             if request.max_output_tokens is not None:
                 payload["max_tokens"] = request.max_output_tokens
             if include_reasoning_field:
-                payload["reasoning"] = {"enabled": self.reasoning_enabled}
+                payload["reasoning"] = {
+                    "enabled": (
+                        False
+                        if request.prefer_minimal_thinking
+                        else self.reasoning_enabled
+                    )
+                }
             if include_response_format and response_format is not None:
                 payload["response_format"] = dict(response_format)
 

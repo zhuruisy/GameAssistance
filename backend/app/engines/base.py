@@ -57,6 +57,7 @@ class EngineRequest:
     mime_type: str = "image/jpeg"
     tier: Tier = "fast"
     max_output_tokens: int | None = None
+    prefer_minimal_thinking: bool = False
 
 
 @dataclass

@@ -66,6 +66,7 @@ class SpeechConsumer:
         owns_provider: bool = True,
         owns_player: bool = True,
         on_error: Callable[[str], None] | None = None,
+        on_speaking_changed: Callable[[bool], None] | None = None,
         chunker: SentenceChunker | None = None,
     ) -> None:
         self._speech_provider = speech_provider
@@ -74,6 +75,8 @@ class SpeechConsumer:
         self._owns_provider = owns_provider
         self._owns_player = owns_player
         self._on_error = on_error
+        self._on_speaking_changed = on_speaking_changed
+        self._last_reported_speaking: bool = False
         self._chunker = chunker if chunker is not None else SentenceChunker()
 
         self._sentence_queue: asyncio.Queue[_SentenceJob | None] = asyncio.Queue(
@@ -151,7 +154,18 @@ class SpeechConsumer:
             self._active_synthesis_task is not None
             and not self._active_synthesis_task.done()
         )
-        is_speaking = self._audio_player.is_playing() or active_synthesis
+        has_queued_clauses = (
+            not self._closed
+            and not self._is_muted
+            and not self._sentence_queue.empty()
+            and self._synthesis_loop_task is not None
+            and not self._synthesis_loop_task.done()
+        )
+        is_speaking = (
+            self._audio_player.is_playing()
+            or active_synthesis
+            or has_queued_clauses
+        )
         return TTSStats(
             sentences_enqueued=self._sentences_enqueued,
             sentences_synthesized=self._sentences_synthesized,
@@ -163,6 +177,19 @@ class SpeechConsumer:
             is_speaking=is_speaking,
             is_muted=self._is_muted,
         )
+
+    def _notify_speaking_state(self, *, force_false: bool = False) -> None:
+        current_speaking = (
+            False if (force_false or self._closed) else self.stats().is_speaking
+        )
+        if current_speaking == self._last_reported_speaking:
+            return
+        self._last_reported_speaking = current_speaking
+        if self._on_speaking_changed is not None:
+            try:
+                self._on_speaking_changed(current_speaking)
+            except Exception:
+                pass
 
     def _record_error(self, message: str) -> None:
         self._errors_count += 1
@@ -250,6 +277,7 @@ class SpeechConsumer:
             active_task.cancel()
             await asyncio.gather(active_task, return_exceptions=True)
 
+        self._notify_speaking_state(force_false=True)
         return True
 
     async def set_muted(self, muted: bool) -> None:
@@ -354,14 +382,26 @@ class SpeechConsumer:
     async def _synthesis_loop(self) -> None:
         """Task B: sequentially synthesize queued clauses and feed ``AudioPlayer``."""
         while True:
-            job = await self._sentence_queue.get()
+            while self._last_reported_speaking and self._sentence_queue.empty():
+                try:
+                    job = await asyncio.wait_for(
+                        self._sentence_queue.get(),
+                        timeout=0.06,
+                    )
+                    break
+                except TimeoutError:
+                    self._notify_speaking_state()
+            else:
+                job = await self._sentence_queue.get()
             if job is None:
+                self._notify_speaking_state(force_false=True)
                 return
             if (
                 self._closed
                 or self._is_muted
                 or job.generation_id != self._generation_id
             ):
+                self._notify_speaking_state()
                 continue
 
             # Gentle backpressure so we do not pre-buffer unbounded PCM in RAM.
@@ -379,6 +419,7 @@ class SpeechConsumer:
                     break
                 await asyncio.sleep(_BACKPRESSURE_SLEEP_SECONDS)
             if aborted:
+                self._notify_speaking_state()
                 continue
 
             synthesis_task = asyncio.create_task(
@@ -386,6 +427,7 @@ class SpeechConsumer:
                 name=f"tts-synth-r{job.reply_id}-g{job.generation_id}",
             )
             self._active_synthesis_task = synthesis_task
+            self._notify_speaking_state()
             try:
                 await synthesis_task
             except asyncio.CancelledError:
@@ -402,6 +444,7 @@ class SpeechConsumer:
             finally:
                 if self._active_synthesis_task is synthesis_task:
                     self._active_synthesis_task = None
+                self._notify_speaking_state()
 
     async def _synthesize_and_enqueue_job(self, job: _SentenceJob) -> None:
         """Stream one clause from ``SpeechProvider`` into ``AudioPlayer``."""
@@ -493,3 +536,4 @@ class SpeechConsumer:
             self._audio_player.close()
         if self._owns_provider:
             await self._speech_provider.aclose()
+        self._notify_speaking_state(force_false=True)

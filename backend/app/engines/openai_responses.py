@@ -185,6 +185,8 @@ class OpenAIResponsesEngine:
     async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
         """Stream one stateless Responses request (``store=False``)."""
         model, effort = self._config_for_tier(request.tier)
+        if request.prefer_minimal_thinking:
+            effort = "low"
         payload = build_input(
             request.instructions,
             request.text,

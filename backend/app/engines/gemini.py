@@ -289,6 +289,8 @@ class GeminiEngine:
     async def stream(self, request: EngineRequest) -> AsyncIterator[EngineEvent]:
         """Stream one stateless request and finish with a ``ReplyDone`` event."""
         model, resolution, thinking = self._config_for_tier(request.tier)
+        if request.prefer_minimal_thinking:
+            thinking = minimal_thinking_for(model)
         # Gemma 4 models reject per-part media_resolution with HTTP 400.
         effective_resolution = (
             None
@@ -382,6 +384,8 @@ class GeminiEngine:
     ) -> ReplyResult:
         """Execute one non-streaming structured JSON call via ``generate_content``."""
         model, resolution, thinking = self._config_for_tier(request.tier)
+        if request.prefer_minimal_thinking:
+            thinking = minimal_thinking_for(model)
         effective_resolution = (
             None
             if not request.images or model.startswith("gemma-")
@@ -401,8 +405,11 @@ class GeminiEngine:
         }
         if response_json_schema is not None:
             config_kwargs["response_json_schema"] = dict(response_json_schema)
-        if request.max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = request.max_output_tokens
+        effective_max_output_tokens = _resolve_effective_max_output_tokens(
+            model, thinking, request.max_output_tokens
+        )
+        if effective_max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = effective_max_output_tokens
         config = types.GenerateContentConfig(**config_kwargs)
 
         started = time.perf_counter()

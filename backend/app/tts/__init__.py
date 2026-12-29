@@ -121,6 +121,7 @@ def create_tts_consumer(
     output_device: str | None = None,
     instructions: str | None = None,
     on_error: Callable[[str], None] | None = None,
+    on_speaking_changed: Callable[[bool], None] | None = None,
 ) -> SpeechConsumer:
     """Lazily build a ``SpeechConsumer`` wired with OpenRouter + Windows WASAPI."""
     from app.tts.consumer import SpeechConsumer
@@ -146,6 +147,7 @@ def create_tts_consumer(
         owns_provider=True,
         owns_player=True,
         on_error=on_error,
+        on_speaking_changed=on_speaking_changed,
     )
 
 

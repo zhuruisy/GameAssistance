@@ -20,8 +20,12 @@ from app.overlay.schemas import (
     CountdownTimerEntry,
     CountdownTimersCardPayload,
     CraftingRecipeCardPayload,
+    GuidedOverlayPlaybook,
+    GuidedPlaybookStepSpec,
     ItemRecommendationCardPayload,
     ItemRecommendationStatus,
+    OverlayPersistencePolicy,
+    OverlayPlaybookStepProgress,
     OverlayScenePayload,
     PathInterpolation,
     PathLineStyle,
@@ -46,6 +50,7 @@ from app.overlay.schemas import (
     WinConditionCardPayload,
     WinConditionVerdict,
     ZoneOverlayShape,
+    infer_overlay_persistence_policy,
     normalize_box_2d,
     normalize_point_2d,
     validate_inline_image_data_url,
@@ -53,6 +58,19 @@ from app.overlay.schemas import (
 
 if TYPE_CHECKING:
     from app.overlay.assets import IconAssetResolver, ResolvedAsset
+    from app.overlay.cursor_tracker import (
+        CursorDwellTarget,
+        CursorGestureKind,
+        CursorGestureSummary,
+        CursorProviderCallable,
+        CursorSample,
+        PttCursorSampler,
+        SmartCursorCaptureBundle,
+        analyze_cursor_trajectory,
+        build_smart_cursor_bundle,
+        query_game_window_cursor_normalized,
+    )
+    from app.overlay.director import OverlayDirector
     from app.overlay.scene_builder import (
         build_deterministic_overlay_scene_for_direct_ask,
         compute_expanded_roi_box_2d,
@@ -60,17 +78,34 @@ if TYPE_CHECKING:
         is_small_spatial_box,
         refine_small_annotations_with_zoom,
         remap_crop_box_to_fullscreen,
+        remap_crop_point_to_fullscreen,
+        resolve_and_refine_paths_with_zoom,
     )
     from app.overlay.vision import (
         crop_bgr_box_2d,
         crop_cursor_roi_jpeg,
         encode_annotated_preview_data_url,
         encode_crop_data_url,
+        render_overlay_reference_jpeg,
     )
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "IconAssetResolver": ("app.overlay.assets", "IconAssetResolver"),
     "ResolvedAsset": ("app.overlay.assets", "ResolvedAsset"),
+    "CursorDwellTarget": ("app.overlay.cursor_tracker", "CursorDwellTarget"),
+    "CursorGestureKind": ("app.overlay.cursor_tracker", "CursorGestureKind"),
+    "CursorGestureSummary": ("app.overlay.cursor_tracker", "CursorGestureSummary"),
+    "CursorProviderCallable": ("app.overlay.cursor_tracker", "CursorProviderCallable"),
+    "CursorSample": ("app.overlay.cursor_tracker", "CursorSample"),
+    "PttCursorSampler": ("app.overlay.cursor_tracker", "PttCursorSampler"),
+    "SmartCursorCaptureBundle": ("app.overlay.cursor_tracker", "SmartCursorCaptureBundle"),
+    "analyze_cursor_trajectory": ("app.overlay.cursor_tracker", "analyze_cursor_trajectory"),
+    "build_smart_cursor_bundle": ("app.overlay.cursor_tracker", "build_smart_cursor_bundle"),
+    "query_game_window_cursor_normalized": (
+        "app.overlay.cursor_tracker",
+        "query_game_window_cursor_normalized",
+    ),
+    "OverlayDirector": ("app.overlay.director", "OverlayDirector"),
     "build_deterministic_overlay_scene_for_direct_ask": (
         "app.overlay.scene_builder",
         "build_deterministic_overlay_scene_for_direct_ask",
@@ -95,6 +130,14 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "app.overlay.scene_builder",
         "remap_crop_box_to_fullscreen",
     ),
+    "remap_crop_point_to_fullscreen": (
+        "app.overlay.scene_builder",
+        "remap_crop_point_to_fullscreen",
+    ),
+    "resolve_and_refine_paths_with_zoom": (
+        "app.overlay.scene_builder",
+        "resolve_and_refine_paths_with_zoom",
+    ),
     "crop_bgr_box_2d": ("app.overlay.vision", "crop_bgr_box_2d"),
     "crop_cursor_roi_jpeg": ("app.overlay.vision", "crop_cursor_roi_jpeg"),
     "encode_annotated_preview_data_url": (
@@ -102,6 +145,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "encode_annotated_preview_data_url",
     ),
     "encode_crop_data_url": ("app.overlay.vision", "encode_crop_data_url"),
+    "render_overlay_reference_jpeg": (
+        "app.overlay.vision",
+        "render_overlay_reference_jpeg",
+    ),
 }
 
 
@@ -126,16 +173,28 @@ __all__ = [
     "CountdownTimerEntry",
     "CountdownTimersCardPayload",
     "CraftingRecipeCardPayload",
+    "CursorDwellTarget",
+    "CursorGestureKind",
+    "CursorGestureSummary",
+    "CursorProviderCallable",
+    "CursorSample",
+    "GuidedOverlayPlaybook",
+    "GuidedPlaybookStepSpec",
     "IconAssetResolver",
     "ItemRecommendationCardPayload",
     "ItemRecommendationStatus",
     "MAX_INLINE_IMAGE_DATA_URL_CHARS",
+    "OverlayDirector",
+    "OverlayPersistencePolicy",
+    "OverlayPlaybookStepProgress",
     "OverlayScenePayload",
     "PathInterpolation",
     "PathLineStyle",
+    "PttCursorSampler",
     "RecipeComponentEntry",
     "RecommendedItemEntry",
     "SemanticAssetCategory",
+    "SmartCursorCaptureBundle",
     "SmartVisualCardPayload",
     "SpatialAnnotation",
     "SpatialAnnotationStyle",
@@ -154,13 +213,20 @@ __all__ = [
     "WinConditionCardPayload",
     "WinConditionVerdict",
     "ZoneOverlayShape",
+    "analyze_cursor_trajectory",
     "build_deterministic_overlay_scene_for_direct_ask",
+    "build_smart_cursor_bundle",
     "crop_bgr_box_2d",
     "crop_cursor_roi_jpeg",
     "encode_annotated_preview_data_url",
     "encode_crop_data_url",
     "extract_grounded_boxes_with_engine",
+    "infer_overlay_persistence_policy",
     "normalize_box_2d",
     "normalize_point_2d",
+    "query_game_window_cursor_normalized",
+    "remap_crop_point_to_fullscreen",
+    "render_overlay_reference_jpeg",
+    "resolve_and_refine_paths_with_zoom",
     "validate_inline_image_data_url",
 ]
