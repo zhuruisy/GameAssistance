@@ -43,14 +43,15 @@ AGENT_ENTRANCE_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
         ),
         "criteria": {
             "light_execution": (
-                "简单直接的单步任务：实时翻译屏幕聊天框/界面外语文字、开启或记录倒计时、"
-                "读取当前面板数值/已锁定阵容/合成差价、控制观战会话（启动/暂停/恢复/静音/停止），"
-                "或简短闲聊/确认。"
+                "常规单步问答与即时执行：当前英雄下一件装备/加点快问快答、单个技能/物品/英雄机制说明、"
+                "实时翻译屏幕聊天框/界面外语、开启或记录倒计时、读取当前面板数值/已锁定阵容/合成差价、"
+                "控制观战会话（启动/暂停/恢复/静音/停止），或简短闲聊/确认。"
             ),
             "deep_planning": (
-                "需要深度推理、规划、联网检索或精细视觉定位的任务：规划小地图打钱/刷野/绕后路线、"
-                "评估团战能否接战与宏观局势、复杂出装克制与词条洗练对比、实时联网查新版本补丁、"
-                "构建/更新游戏 Wiki、赛后复盘，或在密集英雄/装备图标网格中精准高亮目标。"
+                "需要深度多步推理、规划、联网检索或精细空间定位/纠偏的任务：规划小地图打钱/刷野/绕后路线、"
+                "跨多页分步 UI 引导、评估团战能否接战与宏观胜算推演、复杂词条洗练与多套体系克制对比、"
+                "实时联网查新版本补丁/英雄强度排行梯队、构建/更新游戏 Wiki、赛后复盘，"
+                "或在密集图标网格中精准高亮目标及纠偏上一轮画错的 Overlay。"
             ),
         },
     },
@@ -62,8 +63,8 @@ AGENT_ENTRANCE_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
         ),
         "criteria": {
             "true_description": (
-                "玩家在问某个具体英雄/装备/卡牌/按钮在屏幕哪儿、哪个是某某、帮我高亮/圈出/指出来，"
-                "或纠正说上一次高亮标错了/不是这个。"
+                "玩家在问某个具体英雄/装备/卡牌/按钮在屏幕哪儿、哪个是某某、帮我高亮/圈出/指出来、"
+                "问鼠标正指着/悬停的物品是什么、要求一步步分步教点击菜单，或纠正说上一次高亮标错了/不是这个。"
             ),
             "false_description": (
                 "常规出装/策略问答、整块聊天框翻译、小地图路线规划、倒计时、联网查资料、"
@@ -75,7 +76,9 @@ AGENT_ENTRANCE_DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
 
 _FINE_GROUNDING_PATTERN = re.compile(
     r"(高亮|在哪|哪儿|哪个是|标出|圈出|指一下|指出|标错|画错|圈错|不是这个|找一下"
-    r"|highlight|where\s+is|locate|which\s+one\s+is|point\s+to|circle\s+the|wrong\s+hero|wrong\s+item)",
+    r"|鼠标指|我指的|指着的|悬停|一步步|分步|教我怎么点|怎么打开|带我找"
+    r"|highlight|where\s+is|locate|which\s+one\s+is|point\s+to|circle\s+the|wrong\s+hero|wrong\s+item"
+    r"|cursor|pointing\s+at|hovering|step\s+by\s+step|walk\s+me\s+through|guide\s+me\s+to)",
     re.IGNORECASE,
 )
 
@@ -87,12 +90,47 @@ _LIGHT_EXECUTION_PATTERN = re.compile(
 )
 
 _DEEP_PLANNING_PATTERN = re.compile(
-    r"(路线|刷野|打钱路线|绕后|规划|团战|能打吗|能不能打|胜算|复盘|攻略|补丁|新版本"
-    r"|wiki|建档|出装|词条|洗练|对比|克制|连招|recipe|build|route|farm|gank|win\s+rate|patch|review)",
+    r"(路线|刷野|打钱路线|绕后|规划|团战|能打吗|能不能打|胜算|复盘|攻略|补丁|新版本|强度排行|梯队|排行"
+    r"|一步步|分步|教我怎么点|怎么打开|带我找"
+    r"|wiki|建档|词条|洗练|出装体系|克制体系|连招"
+    r"|recipe|route|farm|gank|win\s+rate|patch|tier\s+list|meta|review"
+    r"|step\s+by\s+step|walk\s+me\s+through|guide\s+me\s+to)",
+    re.IGNORECASE,
+)
+
+_NON_DEICTIC_TIME_PHRASE_PATTERN = re.compile(
+    r"(这(?:个)?时候|这段时间|这局|这把游戏|这盘|这波)",
+    re.IGNORECASE,
+)
+
+_DEICTIC_CURSOR_PATTERN = re.compile(
+    r"(这个|这件|这张|这把|这个技能|这个物品|这俩|这两个|这里|这儿|那件|那个|我指|鼠标|悬停|圈出|圈住|准星|十字准星"
+    r"|\b(?:this|that|these|those|here)\b|hover(?:ed|ing)?|point(?:ed|ing)?|cursor|circled|crosshair|reticle)",
+    re.IGNORECASE,
+)
+
+_CROSSHAIR_INTENT_PATTERN = re.compile(
+    r"(准星|十字准星|瞄准的|正前方对着|crosshair|reticle|aiming\s+at)",
     re.IGNORECASE,
 )
 
 DecisionCallable = Callable[..., Awaitable[Any]]
+
+
+def has_deictic_cursor_intent(user_text: str) -> bool:
+    """Return ``True`` when ``user_text`` refers to something pointed/hovered on screen."""
+    cleaned = _NON_DEICTIC_TIME_PHRASE_PATTERN.sub("", user_text.strip())
+    if not cleaned:
+        return False
+    return bool(_DEICTIC_CURSOR_PATTERN.search(cleaned))
+
+
+def has_crosshair_intent(user_text: str) -> bool:
+    """Return ``True`` when the player explicitly asks about their FPS/3D center crosshair."""
+    cleaned = user_text.strip()
+    if not cleaned:
+        return False
+    return bool(_CROSSHAIR_INTENT_PATTERN.search(cleaned))
 
 
 @dataclass(frozen=True)
@@ -108,6 +146,7 @@ class AgentRouteDecision:
     confidence: float
     decision_latency_seconds: float
     used_decision_api: bool
+    uses_cursor_pointing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize into a compact JSON-safe dictionary for API responses and logs."""
@@ -121,6 +160,7 @@ class AgentRouteDecision:
             "confidence": round(self.confidence, 4),
             "decision_latency_seconds": round(self.decision_latency_seconds, 3),
             "used_decision_api": self.used_decision_api,
+            "uses_cursor_pointing": self.uses_cursor_pointing,
         }
 
 
@@ -132,11 +172,11 @@ def classify_agent_query_heuristic(
     if not cleaned:
         return "light_execution", False
 
-    if _FINE_GROUNDING_PATTERN.search(cleaned):
+    if has_overlay_correction_intent(cleaned) or _FINE_GROUNDING_PATTERN.search(cleaned):
         return "deep_planning", True
-    if _LIGHT_EXECUTION_PATTERN.search(cleaned) and not _DEEP_PLANNING_PATTERN.search(cleaned):
-        return "light_execution", False
-    return "deep_planning", False
+    if _DEEP_PLANNING_PATTERN.search(cleaned) and not _LIGHT_EXECUTION_PATTERN.search(cleaned):
+        return "deep_planning", False
+    return "light_execution", False
 
 
 def _read_attr_or_key(container: Any, key: str, default: Any = None) -> Any:
@@ -236,6 +276,7 @@ def _slot_to_decision(
     decision_latency_seconds: float,
     used_decision_api: bool,
     fallback_provider: EngineName,
+    uses_cursor_pointing: bool = False,
 ) -> AgentRouteDecision:
     provider: EngineName = slot.provider or fallback_provider
     model = slot.model or ""
@@ -250,6 +291,7 @@ def _slot_to_decision(
         confidence=confidence,
         decision_latency_seconds=decision_latency_seconds,
         used_decision_api=used_decision_api,
+        uses_cursor_pointing=uses_cursor_pointing,
     )
 
 
@@ -270,6 +312,8 @@ async def route_outer_agent_request(
     heuristic_complexity, heuristic_fine_grounding = classify_agent_query_heuristic(
         user_text
     )
+    is_overlay_correction = has_overlay_correction_intent(user_text)
+    uses_cursor_pointing = has_deictic_cursor_intent(user_text)
 
     if not settings.agent_auto_routing:
         pinned_slot = pinned_agent_slot if settings.agent_model else deep_slot
@@ -282,6 +326,7 @@ async def route_outer_agent_request(
             decision_latency_seconds=0.0,
             used_decision_api=False,
             fallback_provider=settings.engine,
+            uses_cursor_pointing=uses_cursor_pointing,
         )
 
     if decision_callable is not None and decision_enabled:
@@ -311,7 +356,11 @@ async def route_outer_agent_request(
                 if reported_latency > 0.0
                 else max(0.0, time.perf_counter() - started_monotonic)
             )
-            needs_fine_grounding = decision_fine_grounding or heuristic_fine_grounding
+            needs_fine_grounding = (
+                decision_fine_grounding
+                or heuristic_fine_grounding
+                or is_overlay_correction
+            )
             if needs_fine_grounding:
                 complexity = "deep_planning"
                 route_reason = (
@@ -335,6 +384,7 @@ async def route_outer_agent_request(
                 decision_latency_seconds=latency_seconds,
                 used_decision_api=True,
                 fallback_provider=settings.engine,
+                uses_cursor_pointing=uses_cursor_pointing,
             )
         except asyncio.CancelledError:
             raise
@@ -359,7 +409,25 @@ async def route_outer_agent_request(
         decision_latency_seconds=0.0,
         used_decision_api=False,
         fallback_provider=settings.engine,
+        uses_cursor_pointing=uses_cursor_pointing,
     )
+
+
+_OVERLAY_CORRECTION_PATTERN = re.compile(
+    r"(没画到|画短|画偏|画错|没(?:有)?到|差一点|偏上|偏下|偏左|偏右|往左|往右|往上|往下"
+    r"|标错|圈错|框错|指错|不是这个|位置不对|没指到|仔细看"
+    r"|didn't\s+reach|too\s+short|off\s+by|wrong\s+(?:spot|box|line|route|hero|item)"
+    r"|missed\s+the|shift\s+(?:left|right|up|down))",
+    re.IGNORECASE,
+)
+
+
+def has_overlay_correction_intent(user_text: str) -> bool:
+    """Return ``True`` when the player is correcting a prior overlay mark or route."""
+    cleaned = user_text.strip()
+    if not cleaned:
+        return False
+    return bool(_OVERLAY_CORRECTION_PATTERN.search(cleaned))
 
 
 __all__ = [
@@ -368,5 +436,8 @@ __all__ = [
     "AgentRouteDecision",
     "DEFAULT_AGENT_ROUTER_TIMEOUT_SECONDS",
     "classify_agent_query_heuristic",
+    "has_crosshair_intent",
+    "has_deictic_cursor_intent",
+    "has_overlay_correction_intent",
     "route_outer_agent_request",
 ]

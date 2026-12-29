@@ -179,6 +179,19 @@ def build_langchain_messages(
         else:
             messages.append(HumanMessage(content=turn.text))
 
+    cleaned_dynamic = request.dynamic_context.strip()
+    if cleaned_dynamic:
+        question_heading = (
+            "## Player Request"
+            if request.reply_language == "en"
+            else "## 玩家本轮提问"
+        )
+        effective_user_text = (
+            f"{cleaned_dynamic}\n\n{question_heading}\n{request.user_text}"
+        )
+    else:
+        effective_user_text = request.user_text
+
     if request.images:
         content_blocks: list[dict[str, Any]] = []
         for image_bytes in request.images:
@@ -190,10 +203,10 @@ def build_langchain_messages(
                     "mime_type": request.mime_type,
                 }
             )
-        content_blocks.append({"type": "text", "text": request.user_text})
+        content_blocks.append({"type": "text", "text": effective_user_text})
         messages.append(HumanMessage(content=content_blocks))
     else:
-        messages.append(HumanMessage(content=request.user_text))
+        messages.append(HumanMessage(content=effective_user_text))
     return messages
 
 

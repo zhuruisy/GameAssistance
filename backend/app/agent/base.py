@@ -69,6 +69,7 @@ class AgentRunRequest:
     tools: tuple[Any, ...] = ()
     max_iterations: int = 6
     reply_language: AppLanguage = "en"
+    dynamic_context: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.max_iterations, bool) or self.max_iterations < 1:
@@ -178,6 +179,13 @@ class AgentRuntimePort(Protocol):
         scene_input: Mapping[str, Any],
     ) -> dict[str, Any]:
         """Hydrate and broadcast a structured visual scene to Overlay HUD & chat."""
+        ...
+
+    async def present_overlay_playbook(
+        self,
+        playbook_input: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Start a multi-step silent guided overlay playbook executed by OverlayDirector."""
         ...
 
     def report_tool_sub_step(

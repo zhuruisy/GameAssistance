@@ -394,6 +394,18 @@ class FakeAgentRuntimePort:
             "annotations_count": len(scene_input.get("annotations") or ()),
         }
 
+    async def present_overlay_playbook(
+        self,
+        playbook_input: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self.actions.append(("present_overlay_playbook", dict(playbook_input)))
+        return {
+            "ok": True,
+            "title": playbook_input.get("title"),
+            "current_step": 1,
+            "total_steps": len(playbook_input.get("steps") or ()),
+        }
+
 
 class TestAgentLazyAndIsolation(unittest.TestCase):
     """Verify PEP 562 lazy loading and strict zero-FastAPI boundary."""
@@ -1073,7 +1085,7 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
                 engine_factory=_make_temp_engine,
                 ocr_callable=_fake_ocr,
             )
-            self.assertEqual(len(tools), 9)
+            self.assertEqual(len(tools), 10)
             tool_by_name = {tool_item.name: tool_item for tool_item in tools}
 
             # 1. web_search_game_info
@@ -1275,6 +1287,48 @@ class TestAgentTools(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(route_output["ok"])
             self.assertEqual(route_output["card_type"], "win_condition")
+
+            # 10. present_guided_overlay_playbook
+            playbook_output = json.loads(
+                await tool_by_name["present_guided_overlay_playbook"].ainvoke(
+                    {
+                        "title": "开启快捷施法",
+                        "steps": [
+                            {
+                                "instruction": "点击左上角齿轮图标",
+                                "advance_when": "打开了设置菜单",
+                                "auto_locate_targets": ["设置齿轮图标"],
+                            },
+                            {
+                                "instruction": "点击热键标签页",
+                                "advance_when": "进入热键设置页",
+                                "auto_locate_targets": ["热键标签"],
+                            },
+                        ],
+                        "abort_when": "玩家关闭设置回到对局",
+                        "spoken_summary": "先点左上角齿轮，我一步步指给你。",
+                    }
+                )
+            )
+            self.assertTrue(playbook_output["ok"])
+            self.assertEqual(playbook_output["current_step"], 1)
+            self.assertEqual(playbook_output["total_steps"], 2)
+            self.assertIn(
+                ("present_guided_overlay_playbook", "locating_targets", "开启快捷施法"),
+                runtime.reported_sub_steps,
+            )
+
+            from app.agent.router import classify_agent_query_heuristic
+
+            complexity, needs_grounding = classify_agent_query_heuristic(
+                "一步步教我怎么打开快捷施法"
+            )
+            self.assertEqual(complexity, "deep_planning")
+            self.assertTrue(needs_grounding)
+            _, cursor_grounding = classify_agent_query_heuristic(
+                "我鼠标指的这个装备怎么合？"
+            )
+            self.assertTrue(cursor_grounding)
             self.assertIn(
                 ("web_search_game_info", "searching_web", "Dota 2 7.38 BKB"),
                 runtime.reported_sub_steps,

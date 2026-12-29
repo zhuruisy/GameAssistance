@@ -69,7 +69,7 @@ GAME_WIKI_SYSTEM_PROMPT = (
     "`\"balanced\"`（中节奏 RPG/生存/混合动作）、`\"strategy\"`（慢节奏卡牌/肉鸽/回合策略，如 The Bazaar、杀戮尖塔）中选一项。\n"
     "2. `wiki_markdown`：一份高信息密度、可直接指导 AI Agent 查资料和看画面的中文游戏知识档案（1000–2800 字，Markdown 格式），按以下 5 节组织：\n"
     "   - **核心规则与当前版本机制要点**：明确标注最新补丁号/赛季与近期重大改动；\n"
-    "   - **画面与 HUD 空间布局速查**：清楚说明顶部状态栏、小地图、聊天框、底部技能/物品栏、商店/选人网格在屏幕的相对方位特征，以及敌我颜色区分方法；\n"
+    "   - **画面与 HUD 空间布局速查**：清楚说明顶部状态栏、小地图/雷达方位（及关键 Boss/资源点图标、训练场/试玩模式与标准对战的布局差异）、聊天框、底部技能/物品栏、商店/选人网格在屏幕的相对方位特征，以及敌我颜色区分方法；\n"
     "   - **权威数据源、OpenData API 与联网检索导航（Agent 查资料专用）**：明确列出查高分出装/胜率统计、英雄/流派克制、物品/卡牌数据库、补丁日志最权威的网站域名、公开 OpenData REST API 入口（如 `api.opendota.com/api/...` 等真实已知端点）以及公开静态图标 CDN 规律，指导 Agent 后续调用 `web_search_game_info` 时优先针对这些站点检索（不确定具体 URL 时只写确认存在的域名，绝不编造虚假链接）；\n"
     "   - **高频实战决策框架**：核心构筑/出装演进思路与局势克制判断框架；\n"
     "   - **当前版本实战常见误区**：3–5 条最容易犯的版本或操作误区。\n"
@@ -86,7 +86,7 @@ GAME_WIKI_SYSTEM_PROMPT_EN = (
     "`\"balanced\"` (mid-tempo RPG/survival/hybrid action), or `\"strategy\"` (slower card/roguelike/turn-based like The Bazaar, Slay the Spire).\n"
     "2. `wiki_markdown`: a high-signal English reference guide (roughly 500–1400 words, Markdown) structured into 5 sections:\n"
     "   - **Core rules & current patch highlights**: note the latest patch/season and major mechanics changes;\n"
-    "   - **Screen & HUD spatial layout guide**: top bar, minimap, chat box, bottom ability/item bar, shop/draft grid positions, and ally-vs-enemy color cues;\n"
+    "   - **Screen & HUD spatial layout guide**: top bar, minimap/radar orientation (including major boss/objective icons and any practice/demo-mode layout differences), chat box, bottom ability/item bar, shop/draft grid positions, and ally-vs-enemy color cues;\n"
     "   - **Authoritative data sources, OpenData APIs & web lookup guide (for Agent retrieval)**: list verified authoritative websites, stats/build databases, wikis, patch note portals, known public OpenData REST API endpoints (e.g. `api.opendota.com/api/...`), and static icon CDN patterns so the agent knows where to search via `web_search_game_info` (only list real verified domains; never fabricate fake URLs);\n"
     "   - **High-frequency decision framework**: item/build progression and matchup adaptation logic;\n"
     "   - **Common current-patch mistakes**: 3–5 concise pitfalls.\n"
@@ -222,14 +222,21 @@ class GroundedWebSearcher:
 
         from google.genai import types
 
-        config = types.GenerateContentConfig(
-            system_instruction=(
+        from app.engines.gemini import minimal_thinking_for
+
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": (
                 GROUNDED_SEARCH_SYSTEM_PROMPT_EN
                 if is_english
                 else GROUNDED_SEARCH_SYSTEM_PROMPT
             ),
-            tools=[types.Tool(google_search=types.GoogleSearch())],
-        )
+            "tools": [types.Tool(google_search=types.GoogleSearch())],
+        }
+        if not self._model.lower().startswith("gemma-"):
+            config_kwargs["thinking_config"] = types.ThinkingConfig(
+                thinking_level=minimal_thinking_for(self._model)
+            )
+        config = types.GenerateContentConfig(**config_kwargs)
         try:
             response = await client.aio.models.generate_content(
                 model=self._model,
