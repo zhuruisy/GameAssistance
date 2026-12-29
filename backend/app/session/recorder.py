@@ -14,11 +14,12 @@ never lose recorded session telemetry.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import statistics
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,46 @@ from app.state import atomic_write_text
 
 SESSIONS_LOG_DIR = CAPTURES_DIR / "sessions"
 _PERIODIC_DECISION_FLUSH_INTERVAL = 6
+DEFAULT_MIN_RECORDER_FLUSH_INTERVAL_SECONDS = 60.0
+DEFAULT_MAX_SAVED_SESSION_LOGS = 30
+
+
+def prune_old_session_logs(
+    sessions_directory: Path,
+    *,
+    max_saved_logs: int = DEFAULT_MAX_SAVED_SESSION_LOGS,
+    exclude_path: Path | None = None,
+) -> int:
+    """Delete oldest ``session-*.json`` files beyond ``max_saved_logs``."""
+    if max_saved_logs <= 0 or not sessions_directory.is_dir():
+        return 0
+    resolved_exclude = (
+        exclude_path.resolve() if exclude_path is not None else None
+    )
+    candidates: list[tuple[float, str, Path]] = []
+    for entry in sessions_directory.glob("session-*.json"):
+        if not entry.is_file():
+            continue
+        if resolved_exclude is not None:
+            try:
+                if entry.resolve() == resolved_exclude:
+                    continue
+            except OSError:
+                continue
+        try:
+            modified_epoch = entry.stat().st_mtime
+        except OSError:
+            continue
+        candidates.append((modified_epoch, entry.name, entry))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    removed_count = 0
+    for _, _, stale_path in candidates[max_saved_logs:]:
+        try:
+            stale_path.unlink(missing_ok=True)
+            removed_count += 1
+        except OSError:
+            continue
+    return removed_count
 
 
 def _iso_from_epoch(epoch_seconds: float | None = None) -> str:
@@ -186,6 +227,9 @@ class SessionRecorder:
         models_metadata: Mapping[str, Any],
         session_config: SessionConfig,
         periodic_decision_flush: int = _PERIODIC_DECISION_FLUSH_INTERVAL,
+        min_flush_interval_seconds: float = DEFAULT_MIN_RECORDER_FLUSH_INTERVAL_SECONDS,
+        max_saved_logs: int = DEFAULT_MAX_SAVED_SESSION_LOGS,
+        monotonic_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._output_path = output_path
         self._target_label = target_label
@@ -194,6 +238,13 @@ class SessionRecorder:
         self._models_metadata = dict(models_metadata)
         self._serialized_config = _serialize_session_config(session_config)
         self._periodic_decision_flush = max(1, periodic_decision_flush)
+        self._min_flush_interval_seconds = max(0.0, float(min_flush_interval_seconds))
+        self._max_saved_logs = int(max_saved_logs)
+        self._monotonic_clock = monotonic_clock
+        self._last_flush_monotonic: float | None = None
+        self._last_logged_decision_notes: str | None = None
+        self._pruned_old_logs = False
+        self._flush_count = 0
 
         self._created_at_epoch = time.time()
         self._started_at_epoch: float | None = None
@@ -269,13 +320,61 @@ class SessionRecorder:
             ):
                 timeline_entry["overlay_scene"] = sanitized_scene
                 updated = True
+        playbook_step = sanitized_scene.get("playbook_step")
+        if isinstance(playbook_step, dict):
+            now_epoch = time.time()
+            self._timeline.append(
+                {
+                    "type": "overlay_playbook_step",
+                    "timestamp_epoch": now_epoch,
+                    "t_session_s": self._elapsed_session_seconds(now_epoch),
+                    "reply_id": reply_id,
+                    "playbook_step": dict(playbook_step),
+                    "annotations_count": len(sanitized_scene.get("annotations") or []),
+                }
+            )
+            updated = True
         if updated:
-            self.flush()
+            self._flush_if_interval_elapsed()
+
+    def record_overlay_dismiss(
+        self,
+        reason: str,
+        *,
+        timestamp_epoch: float | None = None,
+    ) -> None:
+        """Append one ``overlay_dismiss`` timeline record and flush when interval elapsed."""
+        effective_epoch = time.time() if timestamp_epoch is None else float(timestamp_epoch)
+        self._timeline.append(
+            {
+                "type": "overlay_dismiss",
+                "timestamp_epoch": effective_epoch,
+                "t_session_s": self._elapsed_session_seconds(effective_epoch),
+                "reason": str(reason),
+            }
+        )
+        self._flush_if_interval_elapsed()
 
     @property
     def output_path(self) -> Path:
         """Target JSON file written atomically on checkpoints and shutdown."""
         return self._output_path
+
+    @property
+    def flush_count(self) -> int:
+        """Number of full JSON disk flushes completed by this recorder."""
+        return self._flush_count
+
+    def _flush_if_interval_elapsed(self) -> None:
+        """Coalesce frequent telemetry updates to avoid SSD write amplification."""
+        now_monotonic = self._monotonic_clock()
+        if (
+            self._last_flush_monotonic is not None
+            and (now_monotonic - self._last_flush_monotonic)
+            < self._min_flush_interval_seconds
+        ):
+            return
+        self.flush()
 
     def _elapsed_session_seconds(self, timestamp_epoch: float) -> float:
         anchor = (
@@ -299,7 +398,8 @@ class SessionRecorder:
         if match_state_snapshot is not None:
             self._latest_match_state = dict(match_state_snapshot)
 
-        should_flush = False
+        should_flush_immediate = False
+        should_flush_debounced = False
 
         if isinstance(event, SessionStatusEvent):
             self._status = event.status.value
@@ -319,7 +419,7 @@ class SessionRecorder:
                     "reason": event.reason,
                 }
             )
-            should_flush = event.status.value in ("running", "paused", "stopped")
+            should_flush_immediate = event.status.value in ("running", "paused", "stopped")
 
         elif isinstance(event, TickSkippedEvent):
             self._skip_reasons[event.reason] += 1
@@ -357,13 +457,15 @@ class SessionRecorder:
                 "effective_route": effective_route.value,
                 "route_reason": event.route_reason,
                 "outcome": _serialize_decision_outcome(outcome),
-                "notes_seen_by_decision": event.context_notes_markdown,
             }
+            if event.context_notes_markdown != self._last_logged_decision_notes:
+                decision_entry["notes_seen_by_decision"] = event.context_notes_markdown
+                self._last_logged_decision_notes = event.context_notes_markdown
             self._decisions_by_frame[event.frame_sequence] = decision_entry
             self._timeline.append(decision_entry)
             self._decisions_since_flush += 1
             if self._decisions_since_flush >= self._periodic_decision_flush:
-                should_flush = True
+                should_flush_debounced = True
 
         elif isinstance(event, UserQuestionEvent):
             question_entry: dict[str, Any] = {
@@ -379,7 +481,7 @@ class SessionRecorder:
             }
             self._questions.append(question_entry)
             self._timeline.append(question_entry)
-            should_flush = True
+            should_flush_debounced = True
 
         elif isinstance(event, ReplyStartedEvent):
             self._active_reply_starts[event.reply_id] = {
@@ -490,7 +592,7 @@ class SessionRecorder:
                 reply_entry["overlay_scene"] = overlay_scene
             self._replies.append(reply_entry)
             self._timeline.append({"type": "reply_completed", **reply_entry})
-            should_flush = True
+            should_flush_immediate = True
 
         elif isinstance(event, ReplyCancelledEvent):
             start_info = self._active_reply_starts.pop(event.reply_id, {})
@@ -520,26 +622,31 @@ class SessionRecorder:
                 cancelled_entry["overlay_scene"] = overlay_scene
             self._cancelled_replies.append(cancelled_entry)
             self._timeline.append(cancelled_entry)
-            should_flush = True
+            should_flush_immediate = True
 
         elif isinstance(event, StateUpdatedEvent):
-            self._latest_notes_markdown = event.notes_markdown
-            state_entry = {
-                "type": "state_updated",
-                "timestamp_iso": _iso_from_epoch(event.timestamp_epoch),
-                "elapsed_seconds": self._elapsed_session_seconds(
-                    event.timestamp_epoch
-                ),
-                "frame_sequence": event.frame_sequence,
-                "latency_seconds": round(event.latency_seconds, 3),
-                "input_tokens": event.input_tokens,
-                "output_tokens": event.output_tokens,
-                "char_count": len(event.notes_markdown),
-                "notes_markdown": event.notes_markdown,
-            }
-            self._state_updates.append(state_entry)
-            self._timeline.append(state_entry)
-            should_flush = True
+            is_llm_notes_update = (
+                event.input_tokens > 0 or event.output_tokens > 0
+            )
+            notes_changed = event.notes_markdown != self._latest_notes_markdown
+            if is_llm_notes_update or notes_changed:
+                self._latest_notes_markdown = event.notes_markdown
+                state_entry = {
+                    "type": "state_updated",
+                    "timestamp_iso": _iso_from_epoch(event.timestamp_epoch),
+                    "elapsed_seconds": self._elapsed_session_seconds(
+                        event.timestamp_epoch
+                    ),
+                    "frame_sequence": event.frame_sequence,
+                    "latency_seconds": round(event.latency_seconds, 3),
+                    "input_tokens": event.input_tokens,
+                    "output_tokens": event.output_tokens,
+                    "char_count": len(event.notes_markdown),
+                    "notes_markdown": event.notes_markdown,
+                }
+                self._state_updates.append(state_entry)
+                self._timeline.append(state_entry)
+            should_flush_debounced = True
 
         elif isinstance(event, SessionErrorEvent):
             error_entry = {
@@ -554,10 +661,12 @@ class SessionRecorder:
             }
             self._errors.append(error_entry)
             self._timeline.append(error_entry)
-            should_flush = True
+            should_flush_immediate = True
 
-        if should_flush:
+        if should_flush_immediate:
             self.flush()
+        elif should_flush_debounced:
+            self._flush_if_interval_elapsed()
 
     def finalize(
         self,
@@ -708,10 +817,20 @@ class SessionRecorder:
     def flush(self, *, snapshot: SessionSnapshot | None = None) -> None:
         """Atomically persist the current JSON document to ``output_path``."""
         self._decisions_since_flush = 0
+        self._last_flush_monotonic = self._monotonic_clock()
+        self._flush_count += 1
         payload = self.build_payload(snapshot=snapshot)
         serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         try:
             atomic_write_text(self._output_path, serialized)
         except OSError:
             # Telemetry persistence must never crash an active game session.
-            pass
+            return
+        if not self._pruned_old_logs and self._max_saved_logs > 0:
+            self._pruned_old_logs = True
+            with contextlib.suppress(OSError):
+                prune_old_session_logs(
+                    self._output_path.parent,
+                    max_saved_logs=max(0, self._max_saved_logs - 1),
+                    exclude_path=self._output_path,
+                )

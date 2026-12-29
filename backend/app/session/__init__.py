@@ -50,9 +50,12 @@ from app.session.prompts import (
     parse_decision_outcome,
 )
 from app.session.recorder import (
+    DEFAULT_MAX_SAVED_SESSION_LOGS,
+    DEFAULT_MIN_RECORDER_FLUSH_INTERVAL_SECONDS,
     SESSIONS_LOG_DIR,
     SessionRecorder,
     default_session_log_path,
+    prune_old_session_logs,
 )
 from app.session.runner import WatchSession
 from app.session.types import (
@@ -91,6 +94,8 @@ __all__ = [
     "BootstrapAnchorField",
     "COMPANION_SYSTEM_PROMPT",
     "COMPANION_SYSTEM_PROMPT_EN",
+    "DEFAULT_MAX_SAVED_SESSION_LOGS",
+    "DEFAULT_MIN_RECORDER_FLUSH_INTERVAL_SECONDS",
     "DecisionCapable",
     "DecisionEvent",
     "DecisionOutcome",
@@ -147,6 +152,7 @@ __all__ = [
     "parse_bootstrap_payload",
     "parse_bootstrap_phase",
     "parse_decision_outcome",
+    "prune_old_session_logs",
     "resolve_effective_route",
     "run_match_bootstrap",
     "should_update_match_notes",
