@@ -11,6 +11,8 @@ import type { ReplyPhaseKind, ToolActivityItem } from "../types/events";
  * to be revisited and refined in later overlay interaction iterations.
  */
 export const DEFAULT_OVERLAY_AUTO_FADE_SECONDS = 15;
+export const COMPACT_TIMER_COLLAPSE_SECONDS = 8;
+export const TIMER_READY_HOLD_SECONDS = 5;
 
 export type OverlayHudMode =
   | "hidden"
@@ -25,6 +27,7 @@ export interface DerivedOverlayHudState {
   readonly isMuted: boolean;
   readonly isSpeaking: boolean;
   readonly isStreaming: boolean;
+  readonly isCompactTimer: boolean;
   readonly recordingElapsedSeconds: number;
   readonly questionText: string | null;
   readonly activeTool: ToolActivityItem | null;
@@ -128,6 +131,7 @@ export function deriveOverlayHudState(
     isMuted,
     isSpeaking,
     isStreaming: false,
+    isCompactTimer: false,
     recordingElapsedSeconds: 0,
     questionText: null,
     activeTool: null,
@@ -189,6 +193,7 @@ export function deriveOverlayHudState(
   if (
     latestReply !== null &&
     latestReply.status === "streaming" &&
+    !latestReply.overlayDismissed &&
     !isDismissedAfter(
       resolveReplyReferenceEpoch(latestReply),
       state.lastOverlayDismissEpoch,
@@ -201,6 +206,7 @@ export function deriveOverlayHudState(
         ...emptyBase,
         mode: "thinking",
         isStreaming: true,
+        isSpeaking,
         questionText:
           latestUser && latestReply.questionId === latestUser.questionId
             ? latestUser.text
@@ -214,6 +220,7 @@ export function deriveOverlayHudState(
       ...emptyBase,
       mode: "card",
       isStreaming: true,
+      isSpeaking,
       questionText:
         latestUser && latestReply.questionId === latestUser.questionId
           ? latestUser.text
@@ -226,34 +233,97 @@ export function deriveOverlayHudState(
     };
   }
 
-  // 5. Completed reply lingers while TTS speaks, then auto-fades after 15 seconds (temporary placeholder UX).
+  // 5. Completed reply lingers with policy-aware lifetime (pinned timers, ephemeral, reference_card, scene_bound, or standard 15s).
   if (
     latestReply !== null &&
     latestReply.status === "completed" &&
+    !latestReply.overlayDismissed &&
     (latestReply.text.trim().length > 0 || latestReply.overlayScene !== null)
   ) {
-    const replyReferenceEpoch = resolveReplyReferenceEpoch(latestReply);
+    const replyReferenceEpoch = Math.max(
+      resolveReplyReferenceEpoch(latestReply),
+      typeof latestReply.overlayUpdatedAtEpoch === "number" &&
+        Number.isFinite(latestReply.overlayUpdatedAtEpoch)
+        ? latestReply.overlayUpdatedAtEpoch
+        : 0,
+    );
+    const speechEndAnchorEpoch =
+      typeof state.lastSpeakingEndedAtEpoch === "number" &&
+      Number.isFinite(state.lastSpeakingEndedAtEpoch) &&
+      state.lastSpeakingEndedAtEpoch >= latestReply.timestampEpoch
+        ? state.lastSpeakingEndedAtEpoch
+        : 0;
+    const fadeAnchorEpoch = Math.max(replyReferenceEpoch, speechEndAnchorEpoch);
+
     if (!isDismissedAfter(replyReferenceEpoch, state.lastOverlayDismissEpoch)) {
-      if (isSpeaking) {
-        return {
-          ...emptyBase,
-          mode: "card",
-          isSpeaking: true,
-          reply: latestReply,
-          remainingFadeSeconds: autoFadeSeconds,
-          fadeProgress: 1,
-        };
-      }
-      const elapsedSinceReply = Math.max(0, nowEpochSeconds - replyReferenceEpoch);
-      if (elapsedSinceReply < autoFadeSeconds) {
-        const remainingSeconds = Math.max(0, autoFadeSeconds - elapsedSinceReply);
-        return {
-          ...emptyBase,
-          mode: "card",
-          reply: latestReply,
-          remainingFadeSeconds: remainingSeconds,
-          fadeProgress: Math.max(0, Math.min(1, remainingSeconds / autoFadeSeconds)),
-        };
+      const overlayScene = latestReply.overlayScene;
+      const isPinnedCountdown =
+        overlayScene?.persistence_policy === "pinned_countdown" ||
+        overlayScene?.card?.card_type === "countdown_timers";
+      const effectiveSceneFadeSeconds = Math.max(
+        1,
+        overlayScene?.auto_fade_seconds ?? autoFadeSeconds,
+      );
+
+      if (
+        isPinnedCountdown &&
+        overlayScene?.card?.card_type === "countdown_timers" &&
+        overlayScene.card.timers.length > 0
+      ) {
+        const latestTimerExpiryEpoch = overlayScene.card.timers.reduce(
+          (maxExpiry, timer) =>
+            Math.max(maxExpiry, timer.started_at_epoch + timer.duration_seconds),
+          0,
+        );
+        const holdUntilEpoch = latestTimerExpiryEpoch + TIMER_READY_HOLD_SECONDS;
+        if (nowEpochSeconds < holdUntilEpoch) {
+          const elapsedSinceFadeAnchor = Math.max(
+            0,
+            nowEpochSeconds - fadeAnchorEpoch,
+          );
+          const shouldCollapseCompact =
+            !isSpeaking && elapsedSinceFadeAnchor >= COMPACT_TIMER_COLLAPSE_SECONDS;
+          return {
+            ...emptyBase,
+            mode: "card",
+            isSpeaking,
+            isCompactTimer: shouldCollapseCompact,
+            reply: latestReply,
+            remainingFadeSeconds: Math.max(0, holdUntilEpoch - nowEpochSeconds),
+            fadeProgress: null,
+          };
+        }
+      } else {
+        if (isSpeaking) {
+          return {
+            ...emptyBase,
+            mode: "card",
+            isSpeaking: true,
+            reply: latestReply,
+            remainingFadeSeconds: effectiveSceneFadeSeconds,
+            fadeProgress: 1,
+          };
+        }
+        const elapsedSinceFadeAnchor = Math.max(
+          0,
+          nowEpochSeconds - fadeAnchorEpoch,
+        );
+        if (elapsedSinceFadeAnchor < effectiveSceneFadeSeconds) {
+          const remainingSeconds = Math.max(
+            0,
+            effectiveSceneFadeSeconds - elapsedSinceFadeAnchor,
+          );
+          return {
+            ...emptyBase,
+            mode: "card",
+            reply: latestReply,
+            remainingFadeSeconds: remainingSeconds,
+            fadeProgress: Math.max(
+              0,
+              Math.min(1, remainingSeconds / effectiveSceneFadeSeconds),
+            ),
+          };
+        }
       }
     }
   }

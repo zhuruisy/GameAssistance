@@ -210,6 +210,7 @@ export const enMessages = {
   "chat.tool.calibrate_game_hud_ocr": "Calibrate Local HUD OCR",
   "chat.tool.control_watch_session": "Control Watch Session",
   "chat.tool.present_smart_overlay": "Display Smart Overlay Card",
+  "chat.tool.present_guided_overlay_playbook": "Start Guided Steps",
   "chat.toolStep.searching_web": "Searching web",
   "chat.toolStep.verifying_sources": "Checking sources",
   "chat.toolStep.drafting_wiki": "Drafting wiki",
@@ -745,6 +746,7 @@ export const enMessages = {
   "overlay.preset.bottom_left": "Bottom Left",
   "overlay.preset.bottom_right": "Bottom Right",
   "overlay.preset.custom": "Custom",
+  "overlay.cursorLocked": "Target locked",
 
   // Smart Visual Components
   "smart.itemStatus.buy_now": "Buy Now",
@@ -770,6 +772,8 @@ export const enMessages = {
   "smart.recipeOwned": "Owned",
   "smart.recipeMissing": "Missing",
   "smart.timerReady": "READY",
+  "smart.playbookStepBadge": "Step {current}/{total}",
+  "smart.playbookNextStep": "Next: {next}",
 
   // Hook-level generic fallbacks
   "errors.saveSettingsFallback": "Failed to save settings. Please try again.",

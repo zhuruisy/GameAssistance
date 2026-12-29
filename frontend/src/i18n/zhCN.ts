@@ -207,6 +207,7 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "chat.tool.calibrate_game_hud_ocr": "校准 HUD 本地 OCR",
   "chat.tool.control_watch_session": "控制观战会话",
   "chat.tool.present_smart_overlay": "展示智能可视化卡片",
+  "chat.tool.present_guided_overlay_playbook": "启动分步操作引导",
   "chat.toolStep.searching_web": "联网搜索中",
   "chat.toolStep.verifying_sources": "核对来源",
   "chat.toolStep.drafting_wiki": "撰写档案",
@@ -721,6 +722,7 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "overlay.preset.bottom_left": "左下",
   "overlay.preset.bottom_right": "右下",
   "overlay.preset.custom": "自定义",
+  "overlay.cursorLocked": "已锁定目标",
 
   // 智能可视化组件
   "smart.itemStatus.buy_now": "立刻买",
@@ -746,6 +748,8 @@ export const zhCNMessages: Record<TranslationKey, string> = {
   "smart.recipeOwned": "已拥有",
   "smart.recipeMissing": "待购买",
   "smart.timerReady": "就绪",
+  "smart.playbookStepBadge": "第 {current}/{total} 步",
+  "smart.playbookNextStep": "下一步：{next}",
 
   // Hook-level generic fallbacks
   "errors.saveSettingsFallback": "保存设置失败，请稍后重试。",

@@ -1,19 +1,4 @@
 import {
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Info,
-  KeyRound,
-  Loader2,
-  PlugZap,
-  RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  XCircle,
-} from "lucide-react";
-import {
   useCallback,
   useEffect,
   useId,
@@ -22,7 +7,6 @@ import {
   type FormEvent,
 } from "react";
 import { useI18n } from "../../i18n";
-import { cn } from "../../lib/cn";
 import type {
   ApiKeyProvider,
   AppSettingsViewPayload,
@@ -38,66 +22,15 @@ import type {
   TestApiKeyRequestPayload,
   TestApiKeyResponsePayload,
 } from "../../types/events";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { ModelPickerCombobox } from "./ModelPickerCombobox";
-
-interface ProviderCardSpec {
-  readonly provider: ApiKeyProvider;
-  readonly fieldName: SecretFieldName;
-  readonly title: string;
-  readonly description: string;
-  readonly placeholder: string;
-  readonly keyPortalHint: string;
-}
-
-const PROVIDER_ORDER: readonly ApiKeyProvider[] = [
-  "gemini",
-  "openrouter",
-  "openai",
-];
-
-const MODEL_RESET_FIELDS = [
-  "engine",
-  "strong_model_spec",
-  "medium_model_spec",
-  "fast_model_spec",
-  "decision_model_spec",
-  "utility_model_spec",
-  "gemini_model",
-  "gemini_utility_model",
-  "gemini_medium_model",
-  "gemini_strong_model",
-  "gemini_decision_model",
-  "openrouter_model",
-  "openrouter_utility_model",
-  "openrouter_medium_model",
-  "openrouter_strong_model",
-  "openrouter_reasoning_enabled",
-  "openai_model",
-  "openai_medium_model",
-  "openai_strong_model",
-  "agent_model",
-  "agent_auto_routing",
-];
-
-const EMPTY_RECOMMENDED: RecommendedRoleModelsPayload = {
-  strong: null,
-  medium: null,
-  fast: null,
-  decision: null,
-};
-
-function isProviderConfigured(
-  settings: AppSettingsViewPayload,
-  provider: ApiKeyProvider | null,
-): boolean {
-  if (!provider) {
-    return false;
-  }
-  const secretField = `${provider}_api_key` as SecretFieldName;
-  return Boolean(settings.api_keys[secretField]?.configured);
-}
+import {
+  EMPTY_RECOMMENDED,
+  isProviderConfigured,
+  MODEL_RESET_FIELDS,
+  PROVIDER_ORDER,
+  type ProviderCardSpec,
+} from "./providers-models/constants";
+import { ProviderConnectionCard } from "./providers-models/ProviderConnectionCard";
+import { RoleModelsAssignmentForm } from "./providers-models/RoleModelsAssignmentForm";
 
 export interface ProvidersModelsSectionProps {
   settings: AppSettingsViewPayload;
@@ -692,377 +625,68 @@ export function ProvidersModelsSection({
 
         <div className="space-y-3">
           {providerCards.map((card) => {
-            const status = settings.api_keys[card.fieldName];
-            const inputId = `${idPrefix}-${card.fieldName}`;
-            const baseUrlId = `${idPrefix}-openai-base-url`;
-            const helpId = `${inputId}-help`;
-            const isDraftVisible = visibleDraftKeys[card.fieldName];
-            const isPreviewRevealed = revealedPreviews[card.fieldName];
-            const draftValue = draftKeys[card.fieldName];
-            const isOpenAICard = card.provider === "openai";
-            const baseUrlChanged =
-              isOpenAICard &&
-              draftOpenAIBaseUrl.trim() !==
-                (settings.values.openai_base_url ?? "");
-            const isCardBusy = isSaving || busyProvider === card.provider;
-            const isCardTesting = testingProvider === card.provider;
-            const isCardLoadingCatalog = Boolean(
-              loadingCatalogProviders[card.provider],
-            );
-            const catalog = catalogs[card.provider];
-            const testResult = testResults[card.provider];
             const feedback = feedbackByProvider[card.provider];
-
-            let statusBadge = (
-              <Badge variant="warning" className="font-mono">
-                {t("settings.apiKeys.badgeMissing")}
-              </Badge>
-            );
-            if (status.source === "user_settings") {
-              statusBadge = (
-                <Badge variant="success" className="gap-1 font-mono">
-                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                  {status.storage_protection === "dpapi"
-                    ? t("settings.apiKeys.badgeDpapi")
-                    : t("settings.apiKeys.badgeSaved")}
-                </Badge>
-              );
-            } else if (status.source === "env") {
-              statusBadge = (
-                <Badge variant="muted" className="font-mono">
-                  {t("settings.apiKeys.badgeEnv")}
-                </Badge>
-              );
-            }
-
             return (
-              <form
+              <ProviderConnectionCard
                 key={card.provider}
-                aria-labelledby={`${inputId}-title`}
+                card={card}
+                idPrefix={idPrefix}
+                status={settings.api_keys[card.fieldName]}
+                draftValue={draftKeys[card.fieldName]}
+                draftOpenAIBaseUrl={draftOpenAIBaseUrl}
+                existingOpenAIBaseUrl={settings.values.openai_base_url ?? ""}
+                openAIBaseUrlPresets={settings.presets.openai_base_urls}
+                isDraftVisible={visibleDraftKeys[card.fieldName]}
+                isPreviewRevealed={revealedPreviews[card.fieldName]}
+                isCardBusy={isSaving || busyProvider === card.provider}
+                isCardTesting={testingProvider === card.provider}
+                isCardLoadingCatalog={Boolean(
+                  loadingCatalogProviders[card.provider],
+                )}
+                isBusyOnThisProvider={busyProvider === card.provider}
+                catalog={catalogs[card.provider]}
+                testResult={testResults[card.provider]}
+                feedback={feedback}
+                onDraftValueChange={(nextValue) => {
+                  setDraftKeys((previous) => ({
+                    ...previous,
+                    [card.fieldName]: nextValue,
+                  }));
+                  if (feedback) {
+                    setFeedbackByProvider((previous) => ({
+                      ...previous,
+                      [card.provider]: undefined,
+                    }));
+                  }
+                }}
+                onDraftOpenAIBaseUrlChange={(nextValue) => {
+                  setDraftOpenAIBaseUrl(nextValue);
+                  if (feedback) {
+                    setFeedbackByProvider((previous) => ({
+                      ...previous,
+                      [card.provider]: undefined,
+                    }));
+                  }
+                }}
+                onToggleDraftVisible={() =>
+                  setVisibleDraftKeys((previous) => ({
+                    ...previous,
+                    [card.fieldName]: !previous[card.fieldName],
+                  }))
+                }
+                onTogglePreviewRevealed={() =>
+                  setRevealedPreviews((previous) => ({
+                    ...previous,
+                    [card.fieldName]: !previous[card.fieldName],
+                  }))
+                }
                 onSubmit={(event) =>
                   void handleSaveProviderConnection(event, card)
                 }
-                className="rounded-lg border border-border bg-card/65 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <KeyRound
-                        className="h-4 w-4 text-primary shrink-0"
-                        aria-hidden="true"
-                      />
-                      <h3
-                        id={`${inputId}-title`}
-                        className="text-sm font-semibold text-foreground"
-                      >
-                        {card.title}
-                      </h3>
-                      {statusBadge}
-                      {status.masked_preview ? (
-                        <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                          <span>
-                            {isPreviewRevealed
-                              ? status.masked_preview
-                              : t("settings.apiKeys.maskedHidden")}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={
-                              isPreviewRevealed
-                                ? t("settings.apiKeys.hidePreviewAria", {
-                                    provider: card.title,
-                                  })
-                                : t("settings.apiKeys.revealPreviewAria", {
-                                    provider: card.title,
-                                  })
-                            }
-                            aria-pressed={isPreviewRevealed}
-                            onClick={() =>
-                              setRevealedPreviews((previous) => ({
-                                ...previous,
-                                [card.fieldName]: !previous[card.fieldName],
-                              }))
-                            }
-                            className="inline-flex h-4 w-4 items-center justify-center rounded hover:text-foreground cursor-pointer"
-                          >
-                            {isPreviewRevealed ? (
-                              <EyeOff className="h-3 w-3" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </button>
-                        </span>
-                      ) : null}
-                      {isCardLoadingCatalog ? (
-                        <Badge variant="muted" className="gap-1 font-mono">
-                          <Loader2
-                            className="h-2.5 w-2.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                          {t("settings.apiKeys.loadingModels")}
-                        </Badge>
-                      ) : catalog?.ok ? (
-                        <Badge variant="success" className="font-mono">
-                          {t("settings.apiKeys.connectedModels", {
-                            count: catalog.models_count,
-                          })}
-                        </Badge>
-                      ) : catalog && status.configured ? (
-                        <Badge variant="warning" className="font-mono">
-                          {t("settings.apiKeys.catalogFailed")}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <p id={helpId} className="text-xs text-muted-foreground">
-                      {card.description}
-                    </p>
-                  </div>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {card.keyPortalHint}
-                  </span>
-                </div>
-
-                {isOpenAICard ? (
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor={baseUrlId}
-                      className="block text-xs font-medium text-foreground"
-                    >
-                      {t("settings.apiKeys.baseUrlLabel")}
-                    </label>
-                    <input
-                      id={baseUrlId}
-                      name="openai_base_url"
-                      type="text"
-                      value={draftOpenAIBaseUrl}
-                      onChange={(changeEvent) => {
-                        setDraftOpenAIBaseUrl(changeEvent.target.value);
-                        if (feedback) {
-                          setFeedbackByProvider((previous) => ({
-                            ...previous,
-                            [card.provider]: undefined,
-                          }));
-                        }
-                      }}
-                      autoComplete="off"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      placeholder={t("settings.apiKeys.baseUrlPlaceholder")}
-                      className="w-full rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-                    />
-                    {settings.presets.openai_base_urls &&
-                    settings.presets.openai_base_urls.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {settings.presets.openai_base_urls.map((preset) => {
-                          const isActive =
-                            draftOpenAIBaseUrl.trim().replace(/\/+$/, "") ===
-                            preset.url;
-                          return (
-                            <button
-                              key={preset.url}
-                              type="button"
-                              onClick={() => setDraftOpenAIBaseUrl(preset.url)}
-                              className={cn(
-                                "rounded border px-2 py-0.5 text-[11px] cursor-pointer",
-                                isActive
-                                  ? "border-primary/70 bg-primary/15 text-primary"
-                                  : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
-                              )}
-                            >
-                              {preset.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor={inputId}
-                    className="block text-xs font-medium text-foreground"
-                  >
-                    {status.configured
-                      ? t("settings.apiKeys.updateLabel")
-                      : t("settings.apiKeys.enterLabel")}
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      id={inputId}
-                      name={card.fieldName}
-                      type={isDraftVisible ? "text" : "password"}
-                      value={draftValue}
-                      onChange={(changeEvent) => {
-                        const nextValue = changeEvent.target.value;
-                        setDraftKeys((previous) => ({
-                          ...previous,
-                          [card.fieldName]: nextValue,
-                        }));
-                        if (feedback) {
-                          setFeedbackByProvider((previous) => ({
-                            ...previous,
-                            [card.provider]: undefined,
-                          }));
-                        }
-                      }}
-                      autoComplete="off"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      aria-describedby={helpId}
-                      placeholder={card.placeholder}
-                      className="flex-1 min-w-0 rounded-md border border-border bg-input px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={
-                        isDraftVisible
-                          ? t("settings.apiKeys.hideKeyAria", {
-                              provider: card.title,
-                            })
-                          : t("settings.apiKeys.showKeyAria", {
-                              provider: card.title,
-                            })
-                      }
-                      aria-pressed={isDraftVisible}
-                      onClick={() =>
-                        setVisibleDraftKeys((previous) => ({
-                          ...previous,
-                          [card.fieldName]: !previous[card.fieldName],
-                        }))
-                      }
-                      className="h-9 w-9 shrink-0"
-                    >
-                      {isDraftVisible ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={
-                      isCardBusy || (!draftValue.trim() && !baseUrlChanged)
-                    }
-                  >
-                    {busyProvider === card.provider ? (
-                      <Loader2
-                        className="h-3.5 w-3.5 animate-spin"
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                    {isOpenAICard
-                      ? t("settings.apiKeys.saveEndpoint")
-                      : t("settings.apiKeys.save")}
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={
-                      isCardTesting ||
-                      (!draftValue.trim() && !status.configured)
-                    }
-                    onClick={() => void handleTestProviderKey(card)}
-                  >
-                    {isCardTesting ? (
-                      <Loader2
-                        className="h-3.5 w-3.5 animate-spin"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    {t("settings.apiKeys.test")}
-                  </Button>
-
-                  {status.configured ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={isCardLoadingCatalog}
-                      onClick={() => void handleRefreshSingleCatalog(card)}
-                    >
-                      <RefreshCw
-                        className={cn(
-                          "h-3.5 w-3.5",
-                          isCardLoadingCatalog && "animate-spin",
-                        )}
-                        aria-hidden="true"
-                      />
-                      {t("settings.apiKeys.refreshModels")}
-                    </Button>
-                  ) : null}
-
-                  {status.source === "user_settings" ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={isCardBusy}
-                      onClick={() => void handleClearProviderKey(card)}
-                      className="text-muted-foreground hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      {t("settings.apiKeys.clearSaved")}
-                    </Button>
-                  ) : null}
-                </div>
-
-                {feedback ? (
-                  <div
-                    role={feedback.kind === "error" ? "alert" : "status"}
-                    className={
-                      feedback.kind === "error"
-                        ? "rounded-md border border-destructive/40 bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive"
-                        : "rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-xs text-success"
-                    }
-                  >
-                    {feedback.text}
-                  </div>
-                ) : null}
-
-                {testResult ? (
-                  <div
-                    role={testResult.ok ? "status" : "alert"}
-                    className={
-                      testResult.ok
-                        ? "flex items-center gap-2 rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-xs text-success"
-                        : "flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive"
-                    }
-                  >
-                    {testResult.ok ? (
-                      <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <XCircle
-                        className="h-3.5 w-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 break-words">
-                      {testResult.detail}
-                      {testResult.latency_seconds > 0
-                        ? ` (${Math.round(testResult.latency_seconds * 1000)} ms)`
-                        : ""}
-                    </span>
-                  </div>
-                ) : null}
-              </form>
+                onTest={() => void handleTestProviderKey(card)}
+                onRefreshCatalog={() => void handleRefreshSingleCatalog(card)}
+                onClearSaved={() => void handleClearProviderKey(card)}
+              />
             );
           })}
         </div>
@@ -1078,185 +702,31 @@ export function ProvidersModelsSection({
       <div className="border-t border-border" />
 
       {/* Zone 2: Role Model Assignment (clearly separated below API Connections) */}
-      <form
-        aria-labelledby={`${idPrefix}-roles-heading`}
+      <RoleModelsAssignmentForm
+        idPrefix={idPrefix}
+        hasAnyLlmKey={settings.has_any_llm_key}
+        activeSessionRunning={activeSessionRunning}
+        isSaving={isSaving}
+        strongSpec={strongSpec}
+        mediumSpec={mediumSpec}
+        decisionSpec={decisionSpec}
+        agentAutoRouting={agentAutoRouting}
+        openrouterReasoningEnabled={openrouterReasoningEnabled}
+        showOpenRouterReasoningToggle={showOpenRouterReasoningToggle}
+        chatGenerationModels={chatGenerationModels}
+        decisionSpecialistModels={decisionSpecialistModels}
+        providerLabels={providerLabels}
+        recommendedModels={recommendedModels}
+        roleStatusMessage={roleStatusMessage}
+        onStrongSpecChange={setStrongSpec}
+        onMediumSpecChange={setMediumSpec}
+        onDecisionSpecChange={setDecisionSpec}
+        onAgentAutoRoutingChange={setAgentAutoRouting}
+        onOpenrouterReasoningEnabledChange={setOpenrouterReasoningEnabled}
+        onAutoMatch={() => void handleAutoMatchRoles()}
         onSubmit={(event) => void handleSaveRoleModels(event)}
-        className="space-y-4"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2
-              id={`${idPrefix}-roles-heading`}
-              className="text-base font-semibold text-foreground"
-            >
-              {t("settings.providers.rolesHeading")}
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {t("settings.providers.rolesDesc")}
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={isSaving || !settings.has_any_llm_key}
-            onClick={() => void handleAutoMatchRoles()}
-          >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("settings.providers.autoMatch")}
-          </Button>
-        </div>
-
-        {activeSessionRunning ? (
-          <div
-            role="status"
-            className="flex items-start gap-2 rounded-md border border-primary/35 bg-primary/10 px-3 py-2 text-xs text-foreground"
-          >
-            <Info
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-            <span>{t("settings.models.activeSessionNotice")}</span>
-          </div>
-        ) : null}
-
-        <div className="rounded-lg border border-border bg-card/65 p-4 space-y-4">
-          <div className="space-y-1.5">
-            <label
-              htmlFor={`${idPrefix}-deep`}
-              className="block text-xs font-medium text-foreground"
-            >
-              {t("settings.providers.deepLabel")}
-            </label>
-            <ModelPickerCombobox
-              id={`${idPrefix}-deep`}
-              ariaLabel={t("settings.providers.deepLabel")}
-              value={strongSpec}
-              onChange={setStrongSpec}
-              models={chatGenerationModels}
-              providerLabels={providerLabels}
-              recommendedSpec={recommendedModels.strong}
-              defaultVisionOnly={true}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor={`${idPrefix}-light`}
-              className="block text-xs font-medium text-foreground"
-            >
-              {t("settings.providers.lightLabel")}
-            </label>
-            <ModelPickerCombobox
-              id={`${idPrefix}-light`}
-              ariaLabel={t("settings.providers.lightLabel")}
-              value={mediumSpec}
-              onChange={setMediumSpec}
-              models={chatGenerationModels}
-              providerLabels={providerLabels}
-              recommendedSpec={recommendedModels.medium}
-              defaultVisionOnly={true}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor={`${idPrefix}-router`}
-              className="block text-xs font-medium text-foreground"
-            >
-              {t("settings.providers.routerLabel")}
-            </label>
-            <ModelPickerCombobox
-              id={`${idPrefix}-router`}
-              ariaLabel={t("settings.providers.routerLabel")}
-              value={decisionSpec}
-              onChange={setDecisionSpec}
-              models={decisionSpecialistModels}
-              providerLabels={providerLabels}
-              recommendedSpec={recommendedModels.decision}
-              defaultVisionOnly={false}
-              allowCustomInput={false}
-              emptyHint={t("settings.providers.decisionEmptyHint")}
-              specialOption={{
-                value: "disabled",
-                label: t("settings.providers.decisionDisabledLabel"),
-                hint: t("settings.providers.decisionDisabledHint"),
-              }}
-            />
-          </div>
-
-          <div className="rounded-md border border-border/80 bg-background/50 px-3 py-2.5">
-            <label className="inline-flex select-none items-start gap-2.5 text-xs text-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={agentAutoRouting}
-                onChange={(changeEvent) =>
-                  setAgentAutoRouting(changeEvent.target.checked)
-                }
-                className="mt-0.5 h-3.5 w-3.5 rounded border-border"
-              />
-              <span className="space-y-0.5">
-                <span className="block font-medium">
-                  {t("settings.models.agentAutoRoutingLabel")}
-                </span>
-                <span className="block text-[11px] leading-relaxed text-muted-foreground">
-                  {t("settings.models.agentAutoRoutingDesc")}
-                </span>
-              </span>
-            </label>
-          </div>
-
-          {showOpenRouterReasoningToggle ? (
-            <label className="inline-flex select-none items-center gap-2 text-xs text-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={openrouterReasoningEnabled}
-                onChange={(changeEvent) =>
-                  setOpenrouterReasoningEnabled(changeEvent.target.checked)
-                }
-                className="h-3.5 w-3.5 rounded border-border"
-              />
-              {t("settings.models.openrouterReasoning")}
-            </label>
-          ) : null}
-        </div>
-
-        {roleStatusMessage ? (
-          <div
-            role={roleStatusMessage.kind === "error" ? "alert" : "status"}
-            className={
-              roleStatusMessage.kind === "error"
-                ? "rounded-md border border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
-                : "rounded-md border border-success/40 bg-success/10 px-3 py-2 text-xs text-success"
-            }
-          >
-            {roleStatusMessage.text}
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" variant="primary" size="md" disabled={isSaving}>
-            {isSaving ? (
-              <Loader2
-                className="h-3.5 w-3.5 animate-spin"
-                aria-hidden="true"
-              />
-            ) : null}
-            {t("settings.models.save")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            disabled={isSaving}
-            onClick={() => void handleResetModels()}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("settings.models.reset")}
-          </Button>
-        </div>
-      </form>
+        onReset={() => void handleResetModels()}
+      />
     </div>
   );
 }

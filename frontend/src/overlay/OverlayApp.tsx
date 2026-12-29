@@ -1,39 +1,22 @@
+import { AnimatePresence, LazyMotion, domAnimation } from "motion/react";
 import {
-  GripHorizontal,
-  Lock,
-  Pin,
-  RotateCcw,
-  VolumeX,
-} from "lucide-react";
-import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Streamdown } from "streamdown/core";
-import { AnimatedEventIcon } from "../components/ui/AnimatedEventIcon";
-import { useAppSettings } from "../hooks/useAppSettings";
-import {
-  useWatchSession,
-  type UseWatchSessionOptions,
-} from "../hooks/useWatchSession";
-import { I18nProvider, useI18n, type TranslateFn } from "../i18n";
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { SpatialAnnotationCanvas } from "../components/smart/SpatialAnnotationCanvas";
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
-import {
-  applyColorPalette,
-  COLOR_PALETTE_STORAGE_KEY,
-  loadSavedColorPalette,
-  normalizeColorPalette,
-} from "../lib/colorPalettes";
 import { resolveOverlayThinkingPresentation } from "../lib/eventIconMap";
-import type {
-  AssistantChatMessageItem,
-  WatchSessionState,
-} from "../lib/sessionReducer";
+import type { WatchSessionState } from "../lib/sessionReducer";
+import { OverlayAnswerCard } from "./components/OverlayAnswerCard";
+import { OverlayInteractiveToolbar } from "./components/OverlayInteractiveToolbar";
 import {
-  fetchDesktopBackendStatus,
-  fetchDesktopOverlayStatus,
-  isTauriDesktopRuntime,
-  setDesktopOverlayInteractive,
-  subscribeDesktopOverlayInteractive,
-} from "../lib/tauriDesktop";
+  OverlayIdleBadge,
+  OverlayRecordingPill,
+  OverlayThinkingPill,
+} from "./components/OverlayStatusPills";
 import {
   applyOverlayAnchorPreset,
   clearCustomOverlayAnchor,
@@ -49,43 +32,6 @@ import {
   DEFAULT_OVERLAY_AUTO_FADE_SECONDS,
   deriveOverlayHudState,
 } from "./overlayState";
-import { SmartVisualCardView } from "../components/smart/SmartVisualCardView";
-import { SpatialAnnotationCanvas } from "../components/smart/SpatialAnnotationCanvas";
-
-function getReplyRoleTitle(
-  reply: AssistantChatMessageItem,
-  t: TranslateFn,
-): string {
-  if (reply.origin === "agent_chat") {
-    return t("overlay.replyTitleAgent");
-  }
-  if (reply.origin === "user_ask") {
-    return t("overlay.replyTitleAsk");
-  }
-  if (reply.route === "strong_advice") {
-    return t("overlay.replyTitleCoach");
-  }
-  if (reply.route === "tactical_advice") {
-    return t("overlay.replyTitleTactical");
-  }
-  return t("overlay.replyTitleCompanion");
-}
-
-function getReplyAccentClass(reply: AssistantChatMessageItem): string {
-  if (reply.origin === "agent_chat") {
-    return "border-emerald-400/50";
-  }
-  if (reply.origin === "user_ask") {
-    return "border-primary/55";
-  }
-  if (reply.route === "strong_advice") {
-    return "border-violet-400/50";
-  }
-  if (reply.route === "tactical_advice") {
-    return "border-sky-400/50";
-  }
-  return "border-amber-400/50";
-}
 
 export interface OverlayAppProps {
   state: WatchSessionState;
@@ -97,22 +43,6 @@ export interface OverlayAppProps {
   toggleShortcutLabel?: string | null;
   onLockInteractive?: () => void;
 }
-
-const OVERLAY_TOOLBAR_PRESETS: readonly {
-  readonly id: OverlayAnchorPresetId;
-  readonly labelKey:
-    | "overlay.preset.top_left"
-    | "overlay.preset.top_center"
-    | "overlay.preset.top_right"
-    | "overlay.preset.bottom_left"
-    | "overlay.preset.bottom_right";
-}[] = [
-  { id: "top_left", labelKey: "overlay.preset.top_left" },
-  { id: "top_center", labelKey: "overlay.preset.top_center" },
-  { id: "top_right", labelKey: "overlay.preset.top_right" },
-  { id: "bottom_left", labelKey: "overlay.preset.bottom_left" },
-  { id: "bottom_right", labelKey: "overlay.preset.bottom_right" },
-];
 
 function resolveInitialAnchor(gameSlug: string | null): CustomOverlayAnchor | null {
   const perGame = loadCustomOverlayAnchor(gameSlug);
@@ -195,14 +125,11 @@ export function OverlayApp({
   const effectiveNowEpochSeconds =
     controlledNowEpochSeconds ?? internalNowEpochSeconds;
 
-  // When unlocked/pinned interactively, freeze auto-fade by using an arbitrarily large window.
-  const effectiveAutoFadeSeconds = interactive
-    ? Math.max(autoFadeSeconds, 86400)
-    : autoFadeSeconds;
-
   const hud = deriveOverlayHudState(state, {
     nowEpochSeconds: effectiveNowEpochSeconds,
-    autoFadeSeconds: effectiveAutoFadeSeconds,
+    autoFadeSeconds: interactive
+      ? Math.max(autoFadeSeconds, 86400)
+      : autoFadeSeconds,
   });
 
   // Only tick a lightweight timer while recording or counting down the auto-fade bar.
@@ -243,7 +170,7 @@ export function OverlayApp({
   );
 
   const handleDragPointerDown = (
-    pointerEvent: React.PointerEvent<HTMLDivElement>,
+    pointerEvent: ReactPointerEvent<HTMLDivElement>,
   ) => {
     if (!interactive) {
       return;
@@ -339,7 +266,8 @@ export function OverlayApp({
 
   const activeScene = hud.mode === "card" ? hud.reply?.overlayScene ?? null : null;
   const hasSpatialLayers = Boolean(
-    activeScene &&
+    !hud.isCompactTimer &&
+      activeScene &&
       (activeScene.annotations.length > 0 ||
         (activeScene.paths?.length ?? 0) > 0 ||
         (activeScene.text_overlays?.length ?? 0) > 0 ||
@@ -350,8 +278,12 @@ export function OverlayApp({
       hud.reply &&
       (hud.reply.text.trim().length > 0 ||
         hud.reply.overlayScene?.card ||
+        hud.reply.overlayScene?.playbook_step ||
         hud.isSpeaking ||
         interactive),
+  );
+  const hideStaleProseForPlaybookStep = Boolean(
+    activeScene?.playbook_step && activeScene.playbook_step.step_index > 1,
   );
   const thinkingPresentation =
     hud.mode === "thinking"
@@ -389,235 +321,53 @@ export function OverlayApp({
           )}
         >
           {interactive && hud.mode !== "hidden" ? (
-            <div
-              data-testid="overlay-interactive-toolbar"
-              className="flex flex-wrap items-center gap-1 rounded-xl border border-primary/60 bg-black/88 px-2 py-1 text-[11px] text-white shadow-xl backdrop-blur-md"
-            >
-              <span
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-primary"
-                title={t("overlay.dragHint")}
-              >
-                <GripHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <Pin className="h-3 w-3" aria-hidden="true" />
-                <span>{t("overlay.pinned")}</span>
-              </span>
-              <div className="flex items-center gap-0.5 border-l border-white/15 pl-1">
-                {OVERLAY_TOOLBAR_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-no-drag="true"
-                    onClick={() => handleApplyPreset(preset.id)}
-                    className="rounded px-1.5 py-0.5 text-[10px] text-white/80 hover:bg-white/12 hover:text-white cursor-pointer"
-                  >
-                    {t(preset.labelKey)}
-                  </button>
-                ))}
-              </div>
-              {customAnchor ? (
-                <button
-                  type="button"
-                  data-no-drag="true"
-                  onClick={handleResetAnchor}
-                  className="inline-flex items-center gap-1 rounded border-l border-white/15 pl-2 pr-1.5 py-0.5 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  <span>{t("overlay.resetPosition")}</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                data-no-drag="true"
-                onClick={onLockInteractive}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
-              >
-                <Lock className="h-3 w-3" aria-hidden="true" />
-                <span>
-                  {toggleShortcutLabel
-                    ? `${t("overlay.lock")} (${toggleShortcutLabel})`
-                    : t("overlay.lock")}
-                </span>
-              </button>
-            </div>
+            <OverlayInteractiveToolbar
+              customAnchor={customAnchor}
+              toggleShortcutLabel={toggleShortcutLabel}
+              onApplyPreset={handleApplyPreset}
+              onResetAnchor={handleResetAnchor}
+              onLockInteractive={onLockInteractive}
+            />
           ) : null}
 
           <AnimatePresence mode="wait">
             {hud.mode === "idle" ? (
-              <m.div
+              <OverlayIdleBadge
                 key="overlay-idle"
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: interactive ? 1 : 0.45, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                transition={{ duration: 0.16, ease: "easeOut" }}
-                data-testid="overlay-idle-badge"
-                className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-xs font-medium text-white shadow-lg backdrop-blur-md"
-              >
-                <span
-                  className={cn(
-                    "h-2 w-2 rounded-full",
-                    hud.isPaused ? "bg-amber-400" : "bg-emerald-400",
-                  )}
-                  aria-hidden="true"
-                />
-                <AnimatedEventIcon
-                  variant={hud.isPaused ? "watching_paused" : "watching_live"}
-                  size={15}
-                  className={hud.isPaused ? "text-amber-300" : "text-primary"}
-                />
-                <span>
-                  {hud.isPaused
-                    ? t("overlay.idlePaused")
-                    : t("overlay.idleWatching")}
-                </span>
-                {hud.isMuted ? (
-                  <VolumeX
-                    className="h-3 w-3 text-white/75"
-                    aria-label={t("overlay.muted")}
-                  />
-                ) : null}
-              </m.div>
+                interactive={interactive}
+                isPaused={hud.isPaused}
+                isMuted={hud.isMuted}
+              />
             ) : null}
 
             {hud.mode === "recording" ? (
-              <m.div
+              <OverlayRecordingPill
                 key="overlay-recording"
-                initial={{ opacity: 0, y: -4, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                transition={{ duration: 0.14, ease: "easeOut" }}
-                data-testid="overlay-recording-pill"
-                className="flex items-center gap-2.5 rounded-full border border-emerald-400/60 bg-black/82 px-3 py-1.5 text-xs font-medium text-white shadow-[0_0_20px_rgba(52,211,153,0.28)] backdrop-blur-md"
-              >
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                  <AnimatedEventIcon
-                    variant="voice_recording"
-                    size={15}
-                    className="text-emerald-300"
-                  />
-                </span>
-                <span className="flex h-3.5 items-center gap-0.5" aria-hidden="true">
-                  <span
-                    className="overlay-wave-bar h-3 w-0.5 rounded-full bg-emerald-300"
-                    style={{ animationDelay: "0ms" }}
-                  />
-                  <span
-                    className="overlay-wave-bar h-3.5 w-0.5 rounded-full bg-emerald-300"
-                    style={{ animationDelay: "180ms" }}
-                  />
-                  <span
-                    className="overlay-wave-bar h-2.5 w-0.5 rounded-full bg-emerald-300"
-                    style={{ animationDelay: "360ms" }}
-                  />
-                </span>
-                <span>{t("overlay.listening")}</span>
-                <span className="font-mono text-[11px] tabular-nums text-emerald-200/90">
-                  {hud.recordingElapsedSeconds.toFixed(1)}s
-                </span>
-              </m.div>
+                recordingElapsedSeconds={hud.recordingElapsedSeconds}
+              />
             ) : null}
 
             {hud.mode === "thinking" && thinkingPresentation ? (
-              <m.div
+              <OverlayThinkingPill
                 key="overlay-thinking"
-                initial={{ opacity: 0, y: -4, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                transition={{ duration: 0.14, ease: "easeOut" }}
-                data-testid="overlay-thinking-pill"
-                className="flex max-w-[340px] flex-col gap-1 rounded-xl border border-primary/55 bg-black/82 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-md"
-              >
-                <div className="flex items-center gap-2 font-medium text-primary">
-                  <AnimatedEventIcon
-                    variant={thinkingPresentation.variant}
-                    size={16}
-                    className="text-primary"
-                  />
-                  <span>{thinkingPresentation.label}</span>
-                </div>
-                {hud.questionText ? (
-                  <p className="line-clamp-1 text-[11px] text-white/75">
-                    {hud.questionText}
-                  </p>
-                ) : null}
-              </m.div>
+                thinkingPresentation={thinkingPresentation}
+                questionText={hud.questionText}
+              />
             ) : null}
 
             {shouldRenderCardShell && hud.reply ? (
-              <m.article
+              <OverlayAnswerCard
                 key={`overlay-card-${hud.reply.replyId}`}
-                initial={{ opacity: 0, y: -6, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.97 }}
-                transition={{ duration: 0.16, ease: "easeOut" }}
-                data-testid="overlay-answer-card"
-                className={cn(
-                  "relative w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border bg-black/84 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-md",
-                  getReplyAccentClass(hud.reply),
-                )}
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-white/75">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <AnimatedEventIcon
-                      variant={hud.isStreaming ? "phase_streaming" : "tool_completed"}
-                      size={15}
-                      className="text-primary"
-                    />
-                    <span className="font-semibold text-white/95">
-                      {getReplyRoleTitle(hud.reply, t)}
-                    </span>
-                    {hud.reply.model ? (
-                      <span className="truncate font-mono text-[10px] text-white/55">
-                        {hud.reply.model}
-                      </span>
-                    ) : null}
-                  </div>
-                  {hud.isSpeaking ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 font-medium text-emerald-300">
-                      <AnimatedEventIcon
-                        variant="tts_speaking"
-                        size={14}
-                        className="text-emerald-300"
-                      />
-                      {t("overlay.speaking")}
-                    </span>
-                  ) : hud.remainingFadeSeconds !== null && !hud.isStreaming ? (
-                    <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/55">
-                      {Math.ceil(hud.remainingFadeSeconds)}s
-                    </span>
-                  ) : null}
-                </div>
-
-                {hud.reply.text.trim().length > 0 ? (
-                  <div className="prose-chat mt-1.5 max-h-[160px] overflow-hidden text-[13px] leading-relaxed text-white/95">
-                    <Streamdown animated isAnimating={hud.isStreaming}>
-                      {hud.reply.text}
-                    </Streamdown>
-                  </div>
-                ) : null}
-
-                {hud.reply.overlayScene ? (
-                  <SmartVisualCardView
-                    scene={hud.reply.overlayScene}
-                    surface="overlay"
-                    nowEpochSeconds={effectiveNowEpochSeconds}
-                  />
-                ) : null}
-
-                {!interactive &&
-                !hud.isStreaming &&
-                !hud.isSpeaking &&
-                hud.fadeProgress !== null ? (
-                  <div
-                    className="absolute inset-x-0 bottom-0 h-[1.5px] bg-white/15"
-                    aria-hidden="true"
-                  >
-                    <div
-                      className="h-full bg-primary transition-[width] duration-200 ease-linear"
-                      style={{ width: `${Math.round(hud.fadeProgress * 100)}%` }}
-                    />
-                  </div>
-                ) : null}
-              </m.article>
+                reply={hud.reply}
+                isCompactTimer={hud.isCompactTimer}
+                isStreaming={hud.isStreaming}
+                isSpeaking={hud.isSpeaking}
+                remainingFadeSeconds={hud.remainingFadeSeconds}
+                fadeProgress={hud.fadeProgress}
+                hideStaleProseForPlaybookStep={hideStaleProseForPlaybookStep}
+                interactive={interactive}
+                nowEpochSeconds={effectiveNowEpochSeconds}
+              />
             ) : null}
           </AnimatePresence>
 
@@ -635,164 +385,4 @@ export function OverlayApp({
   );
 }
 
-export interface OverlayRootProps {
-  sessionOptions?: UseWatchSessionOptions;
-}
-
-export function OverlayRoot({ sessionOptions }: OverlayRootProps) {
-  const [isDesktopShell] = useState(() => isTauriDesktopRuntime());
-  const [desktopBackendBaseUrl, setDesktopBackendBaseUrl] = useState<
-    string | null
-  >(null);
-  const [interactive, setInteractive] = useState(false);
-
-  const effectiveApiBaseUrl =
-    sessionOptions?.apiBaseUrl ?? desktopBackendBaseUrl ?? undefined;
-
-  const resolvedSessionOptions = useMemo<UseWatchSessionOptions>(
-    () => ({
-      ...sessionOptions,
-      apiBaseUrl: effectiveApiBaseUrl,
-    }),
-    [sessionOptions, effectiveApiBaseUrl],
-  );
-
-  const { state } = useWatchSession(resolvedSessionOptions);
-  const appSettings = useAppSettings({
-    connectionState: state.connectionState,
-    sseSettingsSnapshot: state.settingsSnapshot,
-    sseTtsVolume: state.tts.volume,
-    apiBaseUrl: effectiveApiBaseUrl,
-    fetchImplementation: sessionOptions?.fetchImplementation,
-  });
-
-  useEffect(() => {
-    if (!isDesktopShell || !state.active) {
-      setInteractive(false);
-      return;
-    }
-    let isDisposed = false;
-    let unlisten: (() => void) | null = null;
-    const pollOverlay = async () => {
-      try {
-        const snapshot = await fetchDesktopOverlayStatus();
-        if (isDisposed || !snapshot) {
-          return;
-        }
-        setInteractive(Boolean(snapshot.interactive));
-      } catch {
-        // Ignore transient IPC read errors.
-      }
-    };
-    void pollOverlay();
-    void subscribeDesktopOverlayInteractive((snapshot) => {
-      if (!isDisposed) {
-        setInteractive(Boolean(snapshot.interactive));
-      }
-    }).then((dispose) => {
-      if (isDisposed) {
-        dispose();
-      } else {
-        unlisten = dispose;
-      }
-    });
-    const intervalId = window.setInterval(() => {
-      void pollOverlay();
-    }, 800);
-    return () => {
-      isDisposed = true;
-      unlisten?.();
-      window.clearInterval(intervalId);
-    };
-  }, [isDesktopShell, state.active]);
-
-  useEffect(() => {
-    if (!isDesktopShell) {
-      return;
-    }
-    let isDisposed = false;
-    let pollTimerId: ReturnType<typeof setTimeout> | null = null;
-
-    const pollStatus = async (): Promise<void> => {
-      try {
-        const snapshot = await fetchDesktopBackendStatus();
-        if (isDisposed || !snapshot) {
-          return;
-        }
-        const trimmedBaseUrl = snapshot.base_url?.trim();
-        if (trimmedBaseUrl) {
-          setDesktopBackendBaseUrl((previous) =>
-            previous === trimmedBaseUrl ? previous : trimmedBaseUrl,
-          );
-        }
-        if (snapshot.mode === "starting") {
-          pollTimerId = setTimeout(() => {
-            pollTimerId = null;
-            void pollStatus();
-          }, 350);
-        }
-      } catch {
-        // Ignore transient IPC read errors; SSE reconnect continues independently.
-      }
-    };
-
-    void pollStatus();
-    return () => {
-      isDisposed = true;
-      if (pollTimerId !== null) {
-        clearTimeout(pollTimerId);
-      }
-    };
-  }, [isDesktopShell, state.connectionState]);
-
-  const effectiveSettingsValues =
-    state.settingsSnapshot?.values ?? appSettings.settings?.values;
-
-  useEffect(() => {
-    if (effectiveSettingsValues?.color_palette) {
-      applyColorPalette(effectiveSettingsValues.color_palette);
-    }
-  }, [effectiveSettingsValues?.color_palette]);
-
-  useEffect(() => {
-    const handleStorage = (storageEvent: StorageEvent) => {
-      if (storageEvent.key === COLOR_PALETTE_STORAGE_KEY) {
-        applyColorPalette(
-          storageEvent.newValue
-            ? normalizeColorPalette(storageEvent.newValue)
-            : loadSavedColorPalette(),
-          { persist: false },
-        );
-      }
-    };
-    window.addEventListener("storage", handleStorage);
-    return () => {
-      window.removeEventListener("storage", handleStorage);
-    };
-  }, []);
-
-  return (
-    <I18nProvider syncedLanguage={effectiveSettingsValues?.app_language ?? null}>
-      <OverlayApp
-        state={state}
-        overlayEnabled={effectiveSettingsValues?.overlay_enabled ?? true}
-        overlayOpacity={effectiveSettingsValues?.overlay_opacity ?? 0.92}
-        autoFadeSeconds={
-          effectiveSettingsValues?.overlay_auto_fade_seconds ??
-          DEFAULT_OVERLAY_AUTO_FADE_SECONDS
-        }
-        interactive={interactive}
-        toggleShortcutLabel={
-          effectiveSettingsValues?.shortcut_overlay_toggle ?? null
-        }
-        onLockInteractive={() => {
-          void setDesktopOverlayInteractive(false).then((snapshot) => {
-            setInteractive(Boolean(snapshot?.interactive));
-          });
-        }}
-      />
-    </I18nProvider>
-  );
-}
-
-export default OverlayRoot;
+export { OverlayRoot, default, type OverlayRootProps } from "./OverlayRoot";

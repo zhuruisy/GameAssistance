@@ -76,6 +76,8 @@ export function getLocalizedToolLabel(
       return t("chat.tool.control_watch_session");
     case "present_smart_overlay":
       return t("chat.tool.present_smart_overlay");
+    case "present_guided_overlay_playbook":
+      return t("chat.tool.present_guided_overlay_playbook");
     default:
       return null;
   }
@@ -235,6 +237,7 @@ export function resolveToolActivityIconVariant(
     case "control_watch_session":
       return "tool_session_control";
     case "present_smart_overlay":
+    case "present_guided_overlay_playbook":
       return "tool_overlay_present";
     default:
       return "phase_thinking";

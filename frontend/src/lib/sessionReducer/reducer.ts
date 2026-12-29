@@ -1,587 +1,28 @@
+import type { TranslationKey } from "../../i18n";
+import type { MatchStatePayload, ToolActivityItem } from "../../types/events";
 import {
-  translateMessage,
-  type TranslationKey,
-  type TranslationParams,
-} from "../i18n";
+  applySnapshotPayload,
+  findStreamingAssistantMessage,
+  findStreamingReplyId,
+  resolveNextSpeakingEndedEpoch,
+  upsertMessage,
+  upsertToolActivity,
+} from "./mappers";
+import {
+  describeDecisionPulse,
+  describeReplyPhasePulse,
+  describeStatusActivityPulse,
+  describeTickSkippedPulse,
+  describeToolActivityPulse,
+  makePulse,
+} from "./pulseDescriptors";
 import type {
-  AppSettingsViewPayload,
-  AskMode,
-  ChatHistoryItem,
-  ConnectionState,
-  ControllerSnapshotPayload,
-  DecisionEventPayload,
-  EngineTier,
-  MatchStatePayload,
-  ModelRoute,
-  OverlaySceneEventPayload,
-  PacingMode,
-  ReplyOrigin,
-  ReplyPhaseKind,
-  ReplyTokensPayload,
-  SessionSnapshotPayload,
-  SessionStatus,
-  ToolActivityEventPayload,
-  ToolActivityItem,
-  TTSStatusPayload,
-  TurnPayload,
-  TypedSSEEnvelope,
-  VoiceInputSource,
-  VoiceStatusPayload,
-} from "../types/events";
-
-export interface UserChatMessageItem {
-  itemId: string;
-  kind: "user";
-  questionId: number;
-  text: string;
-  tier: AskMode;
-  frameSequence: number | null;
-  inputSource: VoiceInputSource;
-  timestampEpoch: number;
-  timestampIso: string | null;
-}
-
-export interface AssistantChatMessageItem {
-  itemId: string;
-  kind: "assistant";
-  replyId: number;
-  origin: ReplyOrigin;
-  questionId: number | null;
-  route: ModelRoute;
-  tier: EngineTier;
-  frameSequence: number;
-  text: string;
-  status: "streaming" | "completed" | "cancelled";
-  activePhase: ReplyPhaseKind | null;
-  phaseDetail: string | null;
-  model: string | null;
-  usedVideoEscalation: boolean;
-  sceneToFirstTextSeconds: number | null;
-  sceneToDoneSeconds: number | null;
-  llmTotalSeconds: number | null;
-  tokens: ReplyTokensPayload | null;
-  toolActivities: ToolActivityItem[];
-  overlayScene: OverlaySceneEventPayload | null;
-  timestampEpoch: number;
-  timestampIso: string | null;
-  completedAtEpoch?: number | null;
-}
-
-export type ChatMessageItem = UserChatMessageItem | AssistantChatMessageItem;
-
-export interface SessionErrorNotice {
-  stage: string;
-  message: string;
-  recoverable: boolean;
-  timestampIso: string | null;
-  eventId: number | null;
-}
-
-export interface ActivityPulseDescriptor {
-  readonly key: TranslationKey;
-  readonly params?: TranslationParams;
-}
-
-export interface WatchSessionState {
-  connectionState: ConnectionState;
-  reconnectAttempt: number;
-  hasReceivedSnapshot: boolean;
-  lastEventId: number;
-  active: boolean;
-  status: SessionStatus;
-  sessionId: number | null;
-  targetLabel: string | null;
-  targetHwnd: number | null;
-  gameSlug: string | null;
-  pacingMode: PacingMode | null;
-  engine: string | null;
-  agentBackend: string | null;
-  models: Record<string, string | null>;
-  dryRun: boolean;
-  sessionLogPath: string | null;
-  subscribersCount: number;
-  tts: TTSStatusPayload;
-  voice: VoiceStatusPayload;
-  sessionSnapshot: SessionSnapshotPayload | null;
-  matchState: MatchStatePayload | null;
-  notesMarkdown: string;
-  lastStateUpdateFrame: number | null;
-  lastFrameSequence: number | null;
-  lastDecision: DecisionEventPayload | null;
-  chatMessages: ChatMessageItem[];
-  isReplyStreaming: boolean;
-  activeReplyId: number | null;
-  activityPulse: string;
-  activityPulseDescriptor: ActivityPulseDescriptor;
-  lastOverlayDismissEpoch: number | null;
-  lastError: SessionErrorNotice | null;
-  settingsSnapshot: AppSettingsViewPayload | null;
-}
-
-export type WatchSessionAction =
-  | {
-      type: "connection_state";
-      connectionState: ConnectionState;
-      reconnectAttempt?: number;
-    }
-  | {
-      type: "sse_event";
-      envelope: TypedSSEEnvelope;
-    }
-  | {
-      type: "apply_snapshot";
-      payload: ControllerSnapshotPayload;
-    }
-  | {
-      type: "apply_tts_status";
-      payload: TTSStatusPayload;
-    }
-  | {
-      type: "apply_voice_status";
-      payload: VoiceStatusPayload;
-    }
-  | {
-      type: "set_error";
-      error: SessionErrorNotice;
-    }
-  | {
-      type: "dismiss_error";
-    }
-  | {
-      type: "clear_chat";
-    };
-
-export const DEFAULT_TTS_STATUS: TTSStatusPayload = {
-  enabled: false,
-  status_reason: "idle",
-  muted: false,
-  model: null,
-  voice: null,
-  speed: null,
-  volume: 1.0,
-  output_device: null,
-  stats: null,
-};
-
-export const DEFAULT_VOICE_STATUS: VoiceStatusPayload = {
-  state: "idle",
-  trigger_mode: "hold",
-  input_device: null,
-  started_at_epoch: null,
-  duration_seconds: null,
-  rms_level: null,
-  last_transcript: null,
-  last_stt_latency_seconds: null,
-  last_stt_model: null,
-  error_message: null,
-};
-
-function makePulse(
-  key: TranslationKey,
-  params?: TranslationParams,
-): { activityPulse: string; activityPulseDescriptor: ActivityPulseDescriptor } {
-  const activityPulseDescriptor: ActivityPulseDescriptor = params
-    ? { key, params }
-    : { key };
-  return {
-    activityPulse: translateMessage("en", key, params),
-    activityPulseDescriptor,
-  };
-}
-
-export function createInitialWatchSessionState(): WatchSessionState {
-  return {
-    connectionState: "connecting",
-    reconnectAttempt: 0,
-    hasReceivedSnapshot: false,
-    lastEventId: 0,
-    active: false,
-    status: "idle",
-    sessionId: null,
-    targetLabel: null,
-    targetHwnd: null,
-    gameSlug: null,
-    pacingMode: null,
-    engine: null,
-    agentBackend: null,
-    models: {},
-    dryRun: false,
-    sessionLogPath: null,
-    subscribersCount: 0,
-    tts: { ...DEFAULT_TTS_STATUS },
-    voice: { ...DEFAULT_VOICE_STATUS },
-    sessionSnapshot: null,
-    matchState: null,
-    notesMarkdown: "",
-    lastStateUpdateFrame: null,
-    lastFrameSequence: null,
-    lastDecision: null,
-    chatMessages: [],
-    isReplyStreaming: false,
-    activeReplyId: null,
-    ...makePulse("pulse.connecting"),
-    lastOverlayDismissEpoch: null,
-    lastError: null,
-    settingsSnapshot: null,
-  };
-}
-
-function mapChatHistoryItem(item: ChatHistoryItem): ChatMessageItem {
-  if (item.kind === "user") {
-    return {
-      itemId: item.item_id,
-      kind: "user",
-      questionId: item.question_id,
-      text: item.text,
-      tier: item.tier,
-      frameSequence: item.frame_sequence,
-      inputSource: item.input_source === "voice" ? "voice" : "text",
-      timestampEpoch: item.timestamp_epoch,
-      timestampIso: item.timestamp_iso,
-    };
-  }
-  return {
-    itemId: item.item_id,
-    kind: "assistant",
-    replyId: item.reply_id,
-    origin: item.origin,
-    questionId: item.question_id,
-    route: item.route,
-    tier: item.tier,
-    frameSequence: item.frame_sequence,
-    text: item.text,
-    status: item.status,
-    activePhase: null,
-    phaseDetail: null,
-    model: item.model,
-    usedVideoEscalation: item.used_video_escalation,
-    sceneToFirstTextSeconds: item.scene_to_first_text_seconds,
-    sceneToDoneSeconds: null,
-    llmTotalSeconds: item.llm_total_seconds,
-    tokens: null,
-    toolActivities: item.tool_activities
-      ? item.tool_activities.map((activity) => ({ ...activity }))
-      : [],
-    overlayScene: item.overlay_scene ?? null,
-    timestampEpoch: item.timestamp_epoch,
-    timestampIso: item.timestamp_iso,
-  };
-}
-
-function mapFallbackRecentTurns(
-  turns: TurnPayload[],
-  startedAtEpoch: number | null,
-): ChatMessageItem[] {
-  const baseEpoch = startedAtEpoch ?? 0;
-  return turns.map((turn, turnIndex) => {
-    if (turn.role === "user") {
-      return {
-        itemId: `turn-u-${turnIndex + 1}`,
-        kind: "user",
-        questionId: turnIndex + 1,
-        text: turn.text,
-        tier: "medium",
-        frameSequence: null,
-        inputSource: "text",
-        timestampEpoch: baseEpoch,
-        timestampIso: null,
-      };
-    }
-    return {
-      itemId: `turn-a-${turnIndex + 1}`,
-      kind: "assistant",
-      replyId: turnIndex + 1,
-      origin: "proactive",
-      questionId: null,
-      route: "fast_companion",
-      tier: "fast",
-      frameSequence: 0,
-      text: turn.text,
-      status: "completed",
-      activePhase: null,
-      phaseDetail: null,
-      model: null,
-      usedVideoEscalation: false,
-      sceneToFirstTextSeconds: null,
-      sceneToDoneSeconds: null,
-      llmTotalSeconds: null,
-      tokens: null,
-      toolActivities: [],
-      overlayScene: null,
-      timestampEpoch: baseEpoch,
-      timestampIso: null,
-    };
-  });
-}
-
-function findStreamingAssistantMessage(
-  chatMessages: ChatMessageItem[],
-): AssistantChatMessageItem | null {
-  for (let index = chatMessages.length - 1; index >= 0; index -= 1) {
-    const item = chatMessages[index];
-    if (item.kind === "assistant" && item.status === "streaming") {
-      return item;
-    }
-  }
-  return null;
-}
-
-function findStreamingReplyId(chatMessages: ChatMessageItem[]): number | null {
-  const streamingItem = findStreamingAssistantMessage(chatMessages);
-  return streamingItem ? streamingItem.replyId : null;
-}
-
-function upsertToolActivity(
-  activities: ToolActivityItem[],
-  incoming: ToolActivityItem,
-): ToolActivityItem[] {
-  const existingIndex = activities.findIndex(
-    (entry) => entry.call_id === incoming.call_id,
-  );
-  if (existingIndex === -1) {
-    return [...activities, incoming];
-  }
-  const updated = activities.slice();
-  updated[existingIndex] = incoming;
-  return updated;
-}
-
-function describeReplyPhasePulse(
-  phase: ReplyPhaseKind,
-): ActivityPulseDescriptor {
-  switch (phase) {
-    case "capturing_frame":
-      return { key: "pulse.phaseCapturing" };
-    case "escalating_video":
-      return { key: "pulse.phaseEscalatingVideo" };
-    case "routing":
-      return { key: "pulse.phaseRouting" };
-    case "reasoning":
-      return { key: "pulse.phaseReasoning" };
-    case "synthesizing":
-      return { key: "pulse.phaseSynthesizing" };
-    case "streaming_text":
-      return { key: "pulse.replyAgent" };
-    case "thinking":
-    default:
-      return { key: "pulse.phaseThinking" };
-  }
-}
-
-function describeToolActivityPulse(
-  payload: ToolActivityEventPayload,
-): ActivityPulseDescriptor {
-  if (payload.status === "started" || payload.status === "progress") {
-    return { key: "pulse.toolStarted", params: { tool: payload.tool_name } };
-  }
-  if (payload.status === "failed") {
-    return { key: "pulse.toolFailed", params: { tool: payload.tool_name } };
-  }
-  return { key: "pulse.toolCompleted", params: { tool: payload.tool_name } };
-}
-
-function describeSnapshotActivityPulse(
-  payload: ControllerSnapshotPayload,
-): ActivityPulseDescriptor {
-  if (!payload.active) {
-    return {
-      key: payload.status === "stopped" ? "pulse.watchEnded" : "pulse.noWindow",
-    };
-  }
-  if (payload.status === "paused") {
-    return { key: "pulse.paused" };
-  }
-  if (payload.status === "stopping") {
-    return { key: "pulse.stopping" };
-  }
-  const latestFrame = payload.session?.last_frame_sequence;
-  if (latestFrame !== null && latestFrame !== undefined) {
-    return { key: "pulse.watchingFrame", params: { frame: latestFrame } };
-  }
-  return { key: "pulse.waitingFrames" };
-}
-
-function describeStatusActivityPulse(
-  status: SessionStatus,
-  reason: string,
-): ActivityPulseDescriptor {
-  if (reason === "window_closed") {
-    return { key: "pulse.windowClosed" };
-  }
-  if (reason === "capture_stopped") {
-    return { key: "pulse.captureStopped" };
-  }
-  if (reason === "user_pause") {
-    return { key: "pulse.paused" };
-  }
-  if (reason === "user_resume") {
-    return { key: "pulse.resumed" };
-  }
-  if (reason === "user_stop") {
-    return { key: "pulse.userStopped" };
-  }
-  if (reason === "server_shutdown") {
-    return { key: "pulse.serverShutdown" };
-  }
-  if (status === "running") {
-    return {
-      key: reason === "started" ? "pulse.waitingFrames" : "pulse.watchingLive",
-    };
-  }
-  if (status === "paused") {
-    return { key: "pulse.paused" };
-  }
-  if (status === "stopping") {
-    return { key: "pulse.stopping" };
-  }
-  if (status === "stopped") {
-    return { key: "pulse.watchEnded" };
-  }
-  return { key: "pulse.noWindow" };
-}
-
-function describeTickSkippedPulse(
-  reason: string,
-  frameSequence: number | null,
-): ActivityPulseDescriptor {
-  if (reason === "low_motion") {
-    return frameSequence !== null
-      ? { key: "pulse.lowMotionFrame", params: { frame: frameSequence } }
-      : { key: "pulse.lowMotion" };
-  }
-  if (reason === "same_frame") {
-    return frameSequence !== null
-      ? { key: "pulse.sameFrameNum", params: { frame: frameSequence } }
-      : { key: "pulse.sameFrame" };
-  }
-  if (reason === "no_frame" || reason === "no_frame_yet") {
-    return { key: "pulse.waitingScreen" };
-  }
-  return { key: "pulse.tickSkipped", params: { reason } };
-}
-
-function describeDecisionPulse(
-  payload: DecisionEventPayload,
-): ActivityPulseDescriptor {
-  const frame = payload.frame_sequence;
-  if (payload.effective_route === "none_silent") {
-    return { key: "pulse.decisionSilent", params: { frame } };
-  }
-  if (payload.effective_route === "fast_companion") {
-    return { key: "pulse.decisionFast", params: { frame } };
-  }
-  if (payload.effective_route === "tactical_advice") {
-    return { key: "pulse.decisionTactical", params: { frame } };
-  }
-  return { key: "pulse.decisionStrong", params: { frame } };
-}
-
-function upsertMessage(
-  messages: ChatMessageItem[],
-  incoming: ChatMessageItem,
-): ChatMessageItem[] {
-  const existingIndex = messages.findIndex(
-    (entry) => entry.itemId === incoming.itemId,
-  );
-  if (existingIndex === -1) {
-    return [...messages, incoming];
-  }
-  const updated = messages.slice();
-  updated[existingIndex] = incoming;
-  return updated;
-}
-
-function applySnapshotPayload(
-  state: WatchSessionState,
-  payload: ControllerSnapshotPayload,
-  nextEventId: number,
-): WatchSessionState {
-  const sessionChanged =
-    payload.session_id !== null &&
-    state.sessionId !== null &&
-    payload.session_id !== state.sessionId;
-
-  let nextMessages: ChatMessageItem[];
-  if (payload.chat_history && payload.chat_history.length > 0) {
-    nextMessages = payload.chat_history.map(mapChatHistoryItem);
-  } else if (
-    payload.session &&
-    payload.session.recent_turns &&
-    payload.session.recent_turns.length > 0
-  ) {
-    nextMessages = mapFallbackRecentTurns(
-      payload.session.recent_turns,
-      payload.session.started_at_epoch,
-    );
-  } else if (Array.isArray(payload.chat_history)) {
-    nextMessages = [];
-  } else {
-    nextMessages = state.chatMessages;
-  }
-
-  const streamingReplyId = findStreamingReplyId(nextMessages);
-  const matchState = payload.session?.match_state ?? null;
-  const notesMarkdown = matchState?.notes.markdown ?? "";
-  const lastStateUpdateFrame = matchState?.notes.frame_sequence ?? null;
-  const lastFrameSequence = payload.session?.last_frame_sequence ?? null;
-
-  let nextLastDecision = state.lastDecision;
-  if (!payload.active || sessionChanged || payload.session === null) {
-    nextLastDecision = null;
-  } else if (
-    payload.session.last_decision &&
-    nextLastDecision === null &&
-    payload.session.last_frame_sequence !== null
-  ) {
-    nextLastDecision = {
-      frame_sequence: payload.session.last_frame_sequence,
-      effective_route: payload.session.last_decision.requested_route,
-      route_reason: "",
-      frame_age_at_decision_seconds: null,
-      context_notes_markdown: notesMarkdown,
-      outcome: payload.session.last_decision,
-    };
-  }
-
-  return {
-    ...state,
-    hasReceivedSnapshot: true,
-    lastEventId: Math.max(state.lastEventId, payload.last_event_id, nextEventId),
-    active: payload.active,
-    status: payload.status,
-    sessionId: payload.session_id,
-    targetLabel: payload.target_label,
-    targetHwnd: payload.target_hwnd ?? null,
-    gameSlug: payload.game_slug,
-    pacingMode: payload.pacing_mode,
-    engine: payload.engine,
-    agentBackend: payload.agent_backend ?? state.agentBackend,
-    models: payload.models ?? {},
-    dryRun: payload.dry_run,
-    sessionLogPath: payload.session_log_path,
-    subscribersCount: payload.subscribers_count,
-    tts: payload.tts ?? { ...DEFAULT_TTS_STATUS },
-    voice: payload.voice ?? state.voice ?? { ...DEFAULT_VOICE_STATUS },
-    sessionSnapshot: payload.session,
-    matchState,
-    notesMarkdown,
-    lastStateUpdateFrame,
-    lastFrameSequence,
-    lastDecision: nextLastDecision,
-    chatMessages: nextMessages,
-    isReplyStreaming: streamingReplyId !== null,
-    activeReplyId: streamingReplyId,
-    ...makePulse(
-      describeSnapshotActivityPulse(payload).key,
-      describeSnapshotActivityPulse(payload).params,
-    ),
-    lastOverlayDismissEpoch:
-      !payload.active || sessionChanged
-        ? null
-        : state.lastOverlayDismissEpoch,
-    lastError: sessionChanged ? null : state.lastError,
-  };
-}
+  ActivityPulseDescriptor,
+  AssistantChatMessageItem,
+  UserChatMessageItem,
+  WatchSessionAction,
+  WatchSessionState,
+} from "./types";
 
 export function watchSessionReducer(
   state: WatchSessionState,
@@ -644,6 +85,12 @@ export function watchSessionReducer(
     return {
       ...state,
       tts: action.payload,
+      lastSpeakingEndedAtEpoch: resolveNextSpeakingEndedEpoch(
+        state.tts,
+        action.payload,
+        state.lastSpeakingEndedAtEpoch,
+        Date.now() / 1000,
+      ),
     };
   }
 
@@ -751,6 +198,7 @@ export function watchSessionReducer(
             : state.lastFrameSequence,
         chatMessages: upsertMessage(state.chatMessages, userMessage),
         lastOverlayDismissEpoch: null,
+        lastSpeakingEndedAtEpoch: null,
         ...makePulse(userAskPulseKey),
       };
     }
@@ -826,6 +274,8 @@ export function watchSessionReducer(
         overlayScene: existingAssistant
           ? existingAssistant.overlayScene
           : null,
+        overlayUpdatedAtEpoch: existingAssistant?.overlayUpdatedAtEpoch ?? null,
+        overlayDismissed: existingAssistant?.overlayDismissed ?? false,
         timestampEpoch: envelope.timestamp_epoch,
         timestampIso: envelope.timestamp_iso,
       };
@@ -850,6 +300,7 @@ export function watchSessionReducer(
         isReplyStreaming: true,
         activeReplyId: payload.reply_id,
         lastOverlayDismissEpoch: null,
+        lastSpeakingEndedAtEpoch: null,
         ...makePulse(replyStartKey),
       };
     }
@@ -948,6 +399,8 @@ export function watchSessionReducer(
         overlayScene: existingAssistant
           ? existingAssistant.overlayScene
           : null,
+        overlayUpdatedAtEpoch: existingAssistant?.overlayUpdatedAtEpoch ?? null,
+        overlayDismissed: existingAssistant?.overlayDismissed ?? false,
         timestampEpoch:
           existing?.timestampEpoch ?? envelope.timestamp_epoch,
         timestampIso: existing?.timestampIso ?? envelope.timestamp_iso,
@@ -1005,6 +458,7 @@ export function watchSessionReducer(
             status: "cancelled",
             activePhase: null,
             phaseDetail: null,
+            overlayDismissed: true,
             text: payload.partial_text,
           };
         }
@@ -1070,6 +524,12 @@ export function watchSessionReducer(
         ...state,
         lastEventId: nextEventId,
         tts: envelope.payload,
+        lastSpeakingEndedAtEpoch: resolveNextSpeakingEndedEpoch(
+          state.tts,
+          envelope.payload,
+          state.lastSpeakingEndedAtEpoch,
+          envelope.timestamp_epoch,
+        ),
       };
 
     case "voice_status": {
@@ -1119,6 +579,8 @@ export function watchSessionReducer(
           nextMessages[targetIndex] = {
             ...targetItem,
             overlayScene: payload,
+            overlayUpdatedAtEpoch: envelope.timestamp_epoch,
+            overlayDismissed: false,
           };
           shouldClearDismiss = true;
         }
@@ -1133,12 +595,26 @@ export function watchSessionReducer(
       };
     }
 
-    case "overlay_dismiss":
+    case "overlay_dismiss": {
+      let nextMessages = state.chatMessages;
+      for (let index = state.chatMessages.length - 1; index >= 0; index -= 1) {
+        const entry = state.chatMessages[index];
+        if (entry.kind === "assistant" && entry.status !== "cancelled") {
+          nextMessages = state.chatMessages.slice();
+          nextMessages[index] = {
+            ...entry,
+            overlayDismissed: true,
+          };
+          break;
+        }
+      }
       return {
         ...state,
         lastEventId: nextEventId,
+        chatMessages: nextMessages,
         lastOverlayDismissEpoch: envelope.timestamp_epoch,
       };
+    }
 
     case "session_error": {
       const payload = envelope.payload;

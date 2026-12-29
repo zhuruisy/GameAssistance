@@ -1,23 +1,5 @@
-import {
-  AlertTriangle,
-  KeyRound,
-  Pause,
-  Play,
-  Square,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
-import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { LazyMotion, domAnimation } from "motion/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatFeed } from "./components/ChatFeed";
 import { ConnectWindowCard } from "./components/ConnectWindowCard";
 import { GameWikiDialog } from "./components/GameWikiDialog";
@@ -28,9 +10,8 @@ import {
   SettingsView,
   type SettingsTabId,
 } from "./components/settings/SettingsView";
-import { Badge } from "./components/ui/badge";
-import { Button } from "./components/ui/button";
-import { AnimatedEventIcon } from "./components/ui/AnimatedEventIcon";
+import { AppNotificationBanners } from "./components/workbench/AppNotificationBanners";
+import { WideWorkbenchSidebar } from "./components/workbench/WideWorkbenchSidebar";
 import { useAppSettings, type UseAppSettingsResult } from "./hooks/useAppSettings";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
@@ -87,7 +68,6 @@ function AppContent({
   fetchImplementation,
 }: AppContentProps) {
   const { setLanguage, t } = useI18n();
-  const sidebarVolumeId = useId();
   const isWideLayout = useMediaQuery("(min-width: 840px)");
   const [desktopLayoutMode, setDesktopLayoutMode] =
     useState<DesktopWindowLayoutMode>(() => loadSavedDesktopLayoutMode());
@@ -388,12 +368,6 @@ function AppContent({
     appSettings.settings !== null &&
     !appSettings.settings.has_any_llm_key;
 
-  const sidebarVolumePercent = Math.round(appSettings.liveVolume * 100);
-  const sidebarVolumeProgress = `${Math.max(
-    0,
-    Math.min(100, (sidebarVolumePercent / 150) * 100),
-  )}%`;
-
   const handleToggleOverlayInteractive = useCallback(async (): Promise<void> => {
     if (!isDesktopShell) {
       return;
@@ -472,123 +446,15 @@ function AppContent({
           onStop={() => void handleStop()}
         />
 
-        <AnimatePresence>
-          {isDesktopShell &&
-          state.connectionState !== "connected" &&
-          backendStatus?.mode === "starting" ? (
-            <m.div
-              key="desktop-backend-starting"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              role="status"
-              className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-            >
-              <AnimatedEventIcon
-                variant="connecting"
-                size={15}
-                className="text-primary"
-              />
-              <span className="min-w-0 truncate">
-                {backendStatus.detail ?? t("app.backendStartingFallback")}
-              </span>
-            </m.div>
-          ) : null}
-
-          {isDesktopShell &&
-          state.connectionState !== "connected" &&
-          backendStatus?.mode === "failed" ? (
-            <m.div
-              key="desktop-backend-failed"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              role="alert"
-              className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
-            >
-              <AlertTriangle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 break-words">
-                <span className="font-mono font-medium">
-                  [backend_supervisor]
-                </span>{" "}
-                <span>
-                  {backendStatus.detail ?? t("app.backendFailedFallback")}
-                </span>
-              </div>
-            </m.div>
-          ) : null}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {shouldShowMissingKeyBanner ? (
-            <m.div
-              key="missing-api-key-onboarding"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              role="status"
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/35 bg-primary/10 px-3 py-2 text-xs text-foreground"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <KeyRound
-                  className="h-3.5 w-3.5 shrink-0 text-primary"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0">{t("app.missingKeyBanner")}</span>
-              </div>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenSettings("providers_models")}
-                className="h-7 shrink-0 px-2.5"
-              >
-                {t("app.configureApiKeys")}
-              </Button>
-            </m.div>
-          ) : null}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {state.lastError ? (
-            <m.div
-              key={state.lastError.eventId ?? state.lastError.message}
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              role="alert"
-              className="flex shrink-0 items-start justify-between gap-2 border-b border-destructive/40 bg-destructive/12 px-3 py-2 text-xs text-destructive"
-            >
-              <div className="flex min-w-0 items-start gap-2">
-                <AlertTriangle
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 break-words">
-                  <span className="font-mono font-medium">
-                    [{state.lastError.stage}]
-                  </span>{" "}
-                  <span>{state.lastError.message}</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label={t("app.dismissError")}
-                onClick={actions.dismissError}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-destructive/20 focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </m.div>
-          ) : null}
-        </AnimatePresence>
+        <AppNotificationBanners
+          isDesktopShell={isDesktopShell}
+          connectionState={state.connectionState}
+          backendStatus={backendStatus}
+          shouldShowMissingKeyBanner={shouldShowMissingKeyBanner}
+          lastError={state.lastError}
+          onConfigureApiKeys={() => handleOpenSettings("providers_models")}
+          onDismissError={actions.dismissError}
+        />
 
         {activeView === "settings" ? (
           <SettingsView
@@ -629,170 +495,23 @@ function AppContent({
         ) : (
           <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
             {isWideLayout ? (
-              <aside
-                aria-label={t("app.workbenchAriaLabel")}
-                className="flex w-80 shrink-0 flex-col border-r border-border bg-sidebar/55 min-h-0 overflow-hidden"
-              >
-                {!state.active ? (
-                  <ConnectWindowCard
-                    variant="panel"
-                    connectionState={state.connectionState}
-                    isDesktopShell={isDesktopShell}
-                    onWindowPickerOpenChange={setIsWindowPickerOpen}
-                    defaultEnableTts={savedValues?.tts_enabled_default ?? true}
-                    defaultEnableSessionLog={
-                      savedValues?.enable_session_log_default ?? true
-                    }
-                    onStartSession={actions.startSession}
-                  />
-                ) : (
-                  <div className="shrink-0 border-b border-border bg-card/55 p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[11px] text-muted-foreground">
-                          {t("app.activeWatchWindow")}
-                        </div>
-                        <div className="truncate text-sm font-semibold text-foreground">
-                          {state.targetLabel ||
-                            state.gameSlug ||
-                            t("app.connectedGameFallback")}
-                        </div>
-                      </div>
-                      <Badge
-                        variant={
-                          state.status === "paused" ? "warning" : "success"
-                        }
-                        className="shrink-0 font-mono"
-                      >
-                        {state.status === "paused" ? "PAUSED" : "RUNNING"}
-                      </Badge>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {proactiveCommentaryEnabled ||
-                      state.status === "paused" ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={
-                            isControlBusy || state.status === "stopping"
-                          }
-                          onClick={() => void handlePauseOrResume()}
-                          className="flex-1 h-8"
-                        >
-                          {state.status === "paused" ? (
-                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Pause
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                          {state.status === "paused"
-                            ? t("app.resumeWatch")
-                            : t("app.pauseAutoTalk")}
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={isControlBusy || state.status === "stopping"}
-                        onClick={() => void handleStop()}
-                        className={
-                          proactiveCommentaryEnabled ||
-                          state.status === "paused"
-                            ? "h-8 text-muted-foreground hover:text-destructive"
-                            : "flex-1 h-8 text-muted-foreground hover:text-destructive"
-                        }
-                      >
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        {t("app.stop")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Live quick TTS Volume strip always accessible in wide workbench */}
-                <div className="shrink-0 border-b border-border bg-sidebar/80 px-3 py-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <label
-                      htmlFor={sidebarVolumeId}
-                      className="flex items-center gap-1.5 font-medium text-foreground"
-                    >
-                      {state.tts.muted ? (
-                        <VolumeX
-                          className="h-3.5 w-3.5 text-destructive"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Volume2
-                          className="h-3.5 w-3.5 text-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {t("app.quickVoiceVolume")}
-                    </label>
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {sidebarVolumePercent}%
-                    </span>
-                  </div>
-                  <input
-                    id={sidebarVolumeId}
-                    type="range"
-                    min={0}
-                    max={150}
-                    step={5}
-                    value={sidebarVolumePercent}
-                    aria-valuetext={`${sidebarVolumePercent}%`}
-                    disabled={state.connectionState !== "connected"}
-                    onChange={(changeEvent) =>
-                      appSettings.setLiveVolume(
-                        Number(changeEvent.target.value) / 100,
-                        { commit: false },
-                      )
-                    }
-                    onPointerUp={(pointerEvent) =>
-                      appSettings.setLiveVolume(
-                        Number(
-                          (pointerEvent.currentTarget as HTMLInputElement).value,
-                        ) / 100,
-                        { commit: true },
-                      )
-                    }
-                    onKeyUp={(keyEvent) =>
-                      appSettings.setLiveVolume(
-                        Number(
-                          (keyEvent.currentTarget as HTMLInputElement).value,
-                        ) / 100,
-                        { commit: true },
-                      )
-                    }
-                    onBlur={(blurEvent) =>
-                      appSettings.setLiveVolume(
-                        Number(blurEvent.currentTarget.value) / 100,
-                        { commit: true },
-                      )
-                    }
-                    style={
-                      {
-                        "--slider-progress": sidebarVolumeProgress,
-                      } as CSSProperties
-                    }
-                    className="range-slider"
-                  />
-                </div>
-
-                {shouldShowMatchStateDrawer ? (
-                  <MatchStateDrawer
-                    variant="panel"
-                    matchState={state.matchState}
-                    notesMarkdown={state.notesMarkdown}
-                    lastStateUpdateFrame={state.lastStateUpdateFrame}
-                  />
-                ) : null}
-              </aside>
+              <WideWorkbenchSidebar
+                state={state}
+                isDesktopShell={isDesktopShell}
+                isControlBusy={isControlBusy}
+                proactiveCommentaryEnabled={proactiveCommentaryEnabled}
+                defaultEnableTts={savedValues?.tts_enabled_default ?? true}
+                defaultEnableSessionLog={
+                  savedValues?.enable_session_log_default ?? true
+                }
+                liveVolume={appSettings.liveVolume}
+                shouldShowMatchStateDrawer={shouldShowMatchStateDrawer}
+                onWindowPickerOpenChange={setIsWindowPickerOpen}
+                onStartSession={actions.startSession}
+                onPauseOrResume={() => void handlePauseOrResume()}
+                onStop={() => void handleStop()}
+                onLiveVolumeChange={appSettings.setLiveVolume}
+              />
             ) : null}
 
             <main className="flex min-h-0 flex-1 flex-col min-w-0">

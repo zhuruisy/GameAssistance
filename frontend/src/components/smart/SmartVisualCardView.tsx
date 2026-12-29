@@ -1,4 +1,4 @@
-import { Crosshair, Languages, Route } from "lucide-react";
+import { Crosshair, Languages, ListChecks, Route } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
 import type { OverlaySceneEventPayload } from "../../types/events";
@@ -43,6 +43,81 @@ export function SmartVisualCardView({
       data-testid={`smart-visual-scene-${surface}`}
       className={cn("space-y-2", isOverlay ? "mt-1.5" : "mt-2")}
     >
+      {scene.playbook_step ? (
+        <section
+          data-testid="smart-playbook-step-banner"
+          className={cn(
+            "rounded-lg border px-2.5 py-2 space-y-1.5",
+            isOverlay
+              ? "border-primary/50 bg-primary/14 text-white"
+              : "border-primary/40 bg-primary/10 text-foreground",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <ListChecks
+                className="h-3.5 w-3.5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span className="truncate font-semibold">
+                {scene.playbook_step.title}
+              </span>
+            </div>
+            <span
+              data-testid="smart-playbook-step-badge"
+              className={cn(
+                "shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums",
+                isOverlay
+                  ? "border-primary/60 bg-black/35 text-primary"
+                  : "border-primary/45 bg-background/70 text-primary",
+              )}
+            >
+              {t("smart.playbookStepBadge", {
+                current: scene.playbook_step.step_index,
+                total: scene.playbook_step.total_steps,
+              })}
+            </span>
+          </div>
+          <div className="flex items-center gap-1" aria-hidden="true">
+            {Array.from({ length: scene.playbook_step.total_steps }).map(
+              (_, dotIndex) => {
+                const stepNumber = dotIndex + 1;
+                const isDoneOrCurrent =
+                  stepNumber <= (scene.playbook_step?.step_index ?? 0);
+                return (
+                  <span
+                    key={`pb-dot-${stepNumber}`}
+                    className={cn(
+                      "h-1 flex-1 rounded-full transition-colors",
+                      isDoneOrCurrent
+                        ? "bg-primary"
+                        : isOverlay
+                          ? "bg-white/20"
+                          : "bg-muted",
+                    )}
+                  />
+                );
+              },
+            )}
+          </div>
+          <p className="text-[12px] font-semibold leading-snug">
+            {scene.playbook_step.instruction}
+          </p>
+          {scene.playbook_step.next_step_preview ? (
+            <p
+              className={cn(
+                "text-[10.5px] leading-snug",
+                isOverlay ? "text-white/65" : "text-muted-foreground",
+              )}
+            >
+              {t("smart.playbookNextStep", {
+                next: scene.playbook_step.next_step_preview,
+              })}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
       {scene.card?.card_type === "item_recommendation" ? (
         <ItemRecommendationCard card={scene.card} surface={surface} />
       ) : null}
